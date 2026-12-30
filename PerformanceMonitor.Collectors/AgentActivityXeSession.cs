@@ -29,7 +29,13 @@ public enum AgentActivitySessionStep
 public static partial class AgentActivityXeSession
 {
     /// <summary>The events the session captures.</summary>
-    public static readonly IReadOnlyList<string> Events = ["sql_batch_completed", "rpc_completed"];
+    public static readonly IReadOnlyList<string> Events = ["sql_batch_completed", "rpc_completed", ErrorEvent];
+
+    /// <summary>The event of an error the login received. A denied permission is severity 14.</summary>
+    public const string ErrorEvent = "error_reported";
+
+    /// <summary>The lowest severity of an error the session captures.</summary>
+    public const int MinErrorSeverity = 14;
 
     /// <summary>What a run says when this install has no id to name its own session with.</summary>
     public const string NoSessionNameMessage =
@@ -41,7 +47,9 @@ public static partial class AgentActivityXeSession
     /* Amazon RDS lets a session write its files only here: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/SQLServer.ExtendedEvents.html */
     private const string RdsFolder = @"D:\rdsdbdata\log\";
 
-    /// <summary>One row per captured event: whether the session runs, the event and its predicate.</summary>
+    private static readonly string s_errorFilter = $"severity >= {MinErrorSeverity} AND ";
+
+    /// <summary>One row per captured event: whether the session runs, the event, its predicate and what the running session has dropped.</summary>
     public const string ProbeSql = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
@@ -57,7 +65,8 @@ SELECT
             END
         ),
     event_name = sese.name,
-    sese.predicate
+    sese.predicate,
+    dropped_event_count = CONVERT(bigint, dxs.dropped_event_count)
 FROM sys.server_event_sessions AS ses
 LEFT JOIN sys.server_event_session_events AS sese
   ON sese.event_session_id = ses.event_session_id
@@ -84,10 +93,12 @@ OPTION(RECOMPILE);";
         var predicate = string.Join(
             " OR ",
             names.Select(static n => $"sqlserver.session_server_principal_name = N'{n.Replace("'", "''", StringComparison.Ordinal)}'"));
-        return predicate.Length <= MaxPredicateLength
+        /* The error event's predicate is the longest: it adds the severity and two parentheses. */
+        var longest = predicate.Length + s_errorFilter.Length + 2;
+        return longest <= MaxPredicateLength
             ? predicate
             : throw new InvalidOperationException(
-                $"The filter on this server's {names.Count} marked logins is {predicate.Length} characters, and SQL Server takes {MaxPredicateLength}. The agent activity session is unchanged. Unmark some logins to capture the rest.");
+                $"The filter on this server's {names.Count} marked logins is {longest} characters, and SQL Server takes {MaxPredicateLength}. The agent activity session is unchanged. Unmark some logins to capture the rest.");
     }
 
     public static string BuildCreateSql(string sessionName, IEnumerable<string> loginNames, bool isAwsRds)
@@ -121,6 +132,13 @@ ADD EVENT sqlserver.rpc_completed
     ({actions}
     )
     WHERE {predicate}
+),
+ADD EVENT sqlserver.{ErrorEvent}
+(
+    ACTION
+    ({actions}
+    )
+    WHERE {s_errorFilter}({predicate})
 )
 ADD TARGET package0.event_file
 (
@@ -158,7 +176,7 @@ END;";
 
     /// <summary>
     /// Compares the session with the wanted logins. <paramref name="predicates"/> holds each event's predicate as the catalog gives it,
-    /// and is null when there is no session. The catalog rewrites the operators, so only the literals are compared.
+    /// and is null when there is no session. The names and every other condition must be the ones a create gives.
     /// </summary>
     public static AgentActivitySessionStep StepFor(IReadOnlyDictionary<string, string?>? predicates, bool isRunning, IEnumerable<string> loginNames)
     {
@@ -169,10 +187,45 @@ END;";
 
         var wanted = Distinct(loginNames);
         var matches = predicates.Count == Events.Count
-            && Events.All(e => predicates.TryGetValue(e, out var predicate) && LoginNamesIn(predicate).SequenceEqual(wanted, StringComparer.Ordinal));
+            && Events.All(e => predicates.TryGetValue(e, out var predicate) && HasOwnShape(e, predicate) && LoginNamesIn(predicate).SequenceEqual(wanted, StringComparer.Ordinal));
         return !matches ? AgentActivitySessionStep.Recreate
             : isRunning ? AgentActivitySessionStep.None
             : AgentActivitySessionStep.Start;
+    }
+
+    /// <summary>
+    /// What happened to the session since the last run left it with <paramref name="lastLogins"/>, or null when it is as it was left.
+    /// A changed set of marks is not a finding, because the comparison is with the logins of that run.
+    /// </summary>
+    public static string? FindingFor(IReadOnlyDictionary<string, string?>? predicates, bool isRunning, IReadOnlyCollection<string> lastLogins)
+    {
+        ArgumentNullException.ThrowIfNull(lastLogins);
+        return lastLogins.Count == 0 ? null : StepFor(predicates, isRunning, lastLogins) switch
+        {
+            AgentActivitySessionStep.Create => "The agent activity session was missing.",
+            AgentActivitySessionStep.Start => "The agent activity session was stopped.",
+            AgentActivitySessionStep.Recreate => "The events or the filter of the agent activity session were changed.",
+            _ => null,
+        };
+    }
+
+    /* The catalog writes [source].[field]=N'x' and [severity]>=(14). Without the names and the parentheses only ORs may be left. */
+    private static bool HasOwnShape(string eventName, string? predicate)
+    {
+        var rest = LoginComparison().Replace(predicate ?? string.Empty, string.Empty)
+            .Replace("(", string.Empty, StringComparison.Ordinal).Replace(")", string.Empty, StringComparison.Ordinal);
+        if (eventName == ErrorEvent)
+        {
+            var severity = $"[severity]>={MinErrorSeverity} AND ";
+            if (!rest.StartsWith(severity, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            rest = rest[severity.Length..];
+        }
+
+        return rest.Replace(" OR ", string.Empty, StringComparison.Ordinal).Trim().Length == 0;
     }
 
     /// <summary>The login names in a predicate's text, distinct and ordered.</summary>
@@ -186,6 +239,9 @@ END;";
         AlwaysOnXeSessions.IsOwnName(sessionName, AlwaysOnXeSessionKind.AgentActivity)
             ? sessionName
             : throw new ArgumentException("Not this install's own agent activity session name.", nameof(sessionName));
+
+    [GeneratedRegex(@"\[sqlserver\]\.\[session_server_principal_name\]=N'(?:[^']|'')*'")]
+    private static partial Regex LoginComparison();
 
     [GeneratedRegex("N'((?:[^']|'')*)'")]
     private static partial Regex Literal();

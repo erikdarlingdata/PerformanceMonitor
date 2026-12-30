@@ -41,9 +41,10 @@ public sealed class AgentActivityTests
     [Fact]
     public void ASession_IsReplaced_WhenEitherEventsLoginsDiffer()
     {
-        static string Catalog(params string[] names) => string.Join(" OR ", names.Select(n =>
-            $"([sqlserver].[equal_i_sql_unicode_string]([sqlserver].[session_server_principal_name],N'{n.Replace("'", "''", StringComparison.Ordinal)}'))"));
-        static Dictionary<string, string?> Both(string? batch, string? rpc) => new() { ["sql_batch_completed"] = batch, ["rpc_completed"] = rpc };
+        static string Catalog(params string[] names) => "(" + string.Join(" OR ", names.Select(n =>
+            $"[sqlserver].[session_server_principal_name]=N'{n.Replace("'", "''", StringComparison.Ordinal)}'")) + ")";
+        static Dictionary<string, string?> Both(string? batch, string? rpc, string error = "([severity]>=(14) AND ([sqlserver].[session_server_principal_name]=N'O''Agent' OR [sqlserver].[session_server_principal_name]=N'agent_a'))") =>
+            new() { ["sql_batch_completed"] = batch, ["rpc_completed"] = rpc, ["error_reported"] = error };
         string[] wanted = ["agent_a", "O'Agent"];
         var same = Catalog("O'Agent", "agent_a");
 
@@ -53,6 +54,18 @@ public sealed class AgentActivityTests
         Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, Catalog("agent_a")), true, wanted));
         Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, null), true, wanted));
         Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(new Dictionary<string, string?> { ["rpc_completed"] = same }, true, wanted));
+
+        /* The names are all there, and another condition narrows what the session captures. */
+        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, $"({same} AND [duration]>(1000000))"), true, wanted));
+        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, same, same), true, wanted));
+        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, same, $"([severity]>=(20) AND {same})"), true, wanted));
+
+        /* A finding compares with the logins of the last run, so a changed set of marks is none. */
+        Assert.Null(AgentActivityXeSession.FindingFor(Both(same, same), true, wanted));
+        Assert.Null(AgentActivityXeSession.FindingFor(null, false, []));
+        Assert.NotNull(AgentActivityXeSession.FindingFor(null, false, wanted));
+        Assert.NotNull(AgentActivityXeSession.FindingFor(Both(same, same), false, wanted));
+        Assert.NotNull(AgentActivityXeSession.FindingFor(Both(same, Catalog("agent_a")), true, wanted));
     }
 
     [Fact]
@@ -79,6 +92,30 @@ public sealed class AgentActivityTests
 
         Assert.Null(AgentActivityCollector.Parse(Event("rpc_completed", "agent_a", "exec sp_reset_connection", objectName: "sp_reset_connection"), Logins, static t => t));
         Assert.Null(AgentActivityCollector.Parse(Event("sql_batch_completed", "someone_else", "SELECT 1"), Logins, static t => t));
+    }
+
+    [Fact]
+    public void AnError_IsARowOfItsOwnKind_WithItsNumberAndMessage()
+    {
+        const string xml = @"<event name=""error_reported"" package=""sqlserver"" timestamp=""2030-01-02T03:04:05.678Z""><data name=""error_number""><value>229</value></data><data name=""severity""><value>14</value></data><data name=""state""><value>5</value></data><data name=""message""><value>The SELECT permission was denied on the object 't'.</value></data><action name=""session_server_principal_name""><value>agent_a</value></action></event>";
+        var row = AgentActivityCollector.Parse(xml, Logins, static t => t)!;
+
+        Assert.Equal((7L, "error_reported", "Error 229, severity 14, state 5: The SELECT permission was denied on the object 't'."), (row.IdentityId, row.EventType, row.StatementText));
+        Assert.Equal((null, null), (row.RowCount, row.DurationMicroseconds));
+    }
+
+    [Fact]
+    public void AFaultThatGoesOn_KeepsItsFirstTime_AndIsNewsAgainAfterARepair()
+    {
+        var start = new DateTime(2030, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        var first = AgentActivityFinding.After(null, "no | session", isStanding: true, start)!;
+
+        Assert.Equal(first, AgentActivityFinding.Parse(first.ToString()));
+        Assert.Null(AgentActivityFinding.After(first, "no | session", isStanding: true, start.AddHours(1)));
+        var repaired = AgentActivityFinding.After(first, null, isStanding: false, start.AddHours(2))!;
+        Assert.Equal((start, false), (repaired.FoundUtc, repaired.IsStanding));
+        Assert.Null(AgentActivityFinding.After(repaired, null, isStanding: false, start.AddHours(3)));
+        Assert.Equal(start.AddHours(4), AgentActivityFinding.After(repaired, "no | session", isStanding: true, start.AddHours(4))!.FoundUtc);
     }
 
     [Fact]

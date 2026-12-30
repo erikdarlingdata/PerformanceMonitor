@@ -1472,6 +1472,21 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 _logger?.LogError(ex, "[{Server}] Agent-identity self-alert failed after {ElapsedMs} ms: {Message}", serverName, agentIdentityClock.ElapsedMilliseconds, ex.Message);
                 _readFailures?.RecordReadFailure(Key(serverId), AgentIdentityReadName, agentIdentityClock.ElapsedMilliseconds);
             }
+
+            var agentActivityClock = Stopwatch.StartNew();
+            try
+            {
+                await CheckAgentActivityAsync(postgres, serverId, serverName, cancellationToken, sweepGeneration: generation);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "[{Server}] Agent-activity self-alert failed after {ElapsedMs} ms: {Message}", serverName, agentActivityClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(Key(serverId), AgentActivityReadName, agentActivityClock.ElapsedMilliseconds);
+            }
         }
 
         /* Report Failure (#1119): off by default, so a fleet that never turned it on pays no read here. Only a SQL Server target that holds a report

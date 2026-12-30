@@ -85,6 +85,7 @@ public static class InvestigationFamily
         ["Agent Permission Escalation"] = Security,
         ["Agent Administrative Grant"] = Security,
         ["Agent Identity Changed"] = Security,
+        ["Agent Activity Capture Stopped"] = Security,
 
         ["Database State"] = Availability,
         /* #8884: an instance that restarted, or wrote a dump, is an availability question first. */

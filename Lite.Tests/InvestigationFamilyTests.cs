@@ -84,6 +84,7 @@ public sealed class InvestigationFamilyTests
     [InlineData("Agent Permission Escalation", "security")]
     [InlineData("Agent Administrative Grant", "security")]
     [InlineData("Agent Identity Changed", "security")]
+    [InlineData("Agent Activity Capture Stopped", "security")]
     [InlineData("Custom:42", "other")]
     [InlineData("External:pager:disk", "other")]
     [InlineData("Not A Metric Anyone Raises", "other")]

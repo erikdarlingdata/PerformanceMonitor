@@ -10,6 +10,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Storage;
 using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
@@ -68,8 +70,12 @@ public sealed class AgentActivityLiveSqlTests
             await command.ExecuteNonQueryAsync(ct);
         }
 
-        Task<AgentActivitySessionStep> EnsureAsync(params AgentLogin[] logins) =>
-            DarlingAgentActivitySession.EnsureAsync(connectionString!, "test", session, logins, isAwsRds: false, logger: null, ct);
+        async Task<AgentActivitySessionStep> EnsureAsync(params AgentLogin[] logins)
+        {
+            var ensure = await DarlingAgentActivitySession.EnsureAsync(connectionString!, "test", session, logins, lastFilter: null, isAwsRds: false, logger: null, ct);
+            Assert.Equal(ensure.Step == AgentActivitySessionStep.Recreate && ensure.Fault is null, ensure.Note is not null);
+            return ensure.Fault is null ? ensure.Step : throw ensure.Fault;
+        }
 
         async Task<List<AgentActivityCollector.Row>> ReadAsync(params AgentLogin[] logins)
         {
@@ -112,6 +118,7 @@ public sealed class AgentActivityLiveSqlTests
                 await rpc.ExecuteNonQueryAsync(ct);
             }
 
+            await Assert.ThrowsAsync<SqlException>(() => RunAsync(agent, "EXECUTE sys.sp_configure N'show advanced options', 1; RECONFIGURE;"));
             await RunAsync(admin, $"SELECT marker = N'other_{suffix}';");
 
             /* Replacing the session writes its buffers to the file, so the read needs no wait for the dispatch. */
@@ -129,6 +136,7 @@ public sealed class AgentActivityLiveSqlTests
             Assert.Equal(1L, batch.RowCount);
             var call = Assert.Single(first, r => r.StatementText!.Contains("rpc_" + suffix, StringComparison.Ordinal));
             Assert.Equal(("rpc_completed", "sp_executesql"), (call.EventType, call.ObjectName));
+            Assert.Contains(first, r => r.EventType == "error_reported" && r.IdentityId == 7 && r.RequestTag == "42" && r.StatementText!.StartsWith("Error ", StringComparison.Ordinal));
             Assert.DoesNotContain(first, r => r.StatementText!.Contains("other_" + suffix, StringComparison.Ordinal));
 
             await RunAsync(agent, $"SELECT marker = N'second_{suffix}';");
@@ -153,6 +161,60 @@ public sealed class AgentActivityLiveSqlTests
             {
                 await RunAsync(admin, $"EXECUTE sys.xp_delete_files N'{last.File[..(last.File.IndexOf(session, StringComparison.Ordinal) + session.Length)]}*.xel';");
             }
+        }
+    }
+
+    /* #1776 own-store: the marks, the state and the log notes live in a scratch database. */
+    [Fact]
+    public async Task ASessionDroppedByHand_IsRepaired_NotedOnTheRun_AndRaisesTheAlert()
+    {
+        var connectionString = ConnectionString();
+        var pg = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(connectionString is null || string.IsNullOrEmpty(pg), "DARLING_TEST_SQL and DARLING_TEST_PG are both needed");
+        var ct = TestContext.Current.CancellationToken;
+        const int serverId = 140861;
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var session = AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, suffix, AlwaysOnXeSessionKind.AgentActivity);
+        await using var scratch = await ScratchPostgres.CreateAsync(pg!, ct);
+        await using var store = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = "collect,config,public" }.ConnectionString);
+        await using var admin = new SqlConnection(ConnectionString(admin: true));
+        await admin.OpenAsync(ct);
+        async Task DropAsync()
+        {
+            await using var drop = new SqlCommand(AgentActivityXeSession.BuildDropIfExistsSql(session), admin);
+            await drop.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+
+        var runner = new DarlingCollectorRunner(store, new CollectorDeltaCalculator(), installId: () => suffix);
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = "agent-activity-live", Host = "127.0.0.1" }, ConnectionString = connectionString!,
+            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.SqlServer, SqlMajorVersion = 16 }, StorageName = "agent-activity-live", ServerId = serverId,
+        };
+        async Task<string> RunAsync() => (await runner.RunAsync(AgentActivityCollector.Instance, server, ct)).Note ?? string.Empty;
+        var harness = new DarlingSelfAlertTests.Harness { Now = DateTime.UtcNow };
+        var evaluator = harness.Build();
+        try
+        {
+            await AgentIdentityStore.MarkAsync(store, serverId, "no_such_agent_" + suffix, AgentIdentity.Login, null, "test", null, 30, ct);
+            Assert.DoesNotContain("not recorded", await RunAsync(), StringComparison.Ordinal);
+            Assert.Equal(AgentActivityCollector.DroppedEventsMeasurement + "=0", await RunAsync());
+
+            await AgentIdentityStore.MarkAsync(store, serverId, "no_such_agent_too_" + suffix, AgentIdentity.Login, null, "test", null, 30, ct);
+            Assert.Contains("the marked logins changed", await RunAsync(), StringComparison.Ordinal);
+            await evaluator.CheckAgentActivityAsync(store, serverId, "s", ct);
+            Assert.Empty(harness.Deliverer.Outcomes);
+
+            await DropAsync();
+            Assert.Contains("was missing", await RunAsync(), StringComparison.Ordinal);
+            harness.Now = DateTime.UtcNow.AddMinutes(10);
+            await evaluator.CheckAgentActivityAsync(store, serverId, "s", ct);
+            Assert.Equal(DarlingSelfAlertEvaluator.AgentActivityStoppedMetric, Assert.Single(harness.Deliverer.Outcomes).MetricName);
+            Assert.Equal(AgentActivityCollector.DroppedEventsMeasurement + "=0", await RunAsync());
+        }
+        finally
+        {
+            await DropAsync();
         }
     }
 }

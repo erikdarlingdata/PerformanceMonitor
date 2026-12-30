@@ -82,6 +82,8 @@ In Darling, `get_agent_permissions` and `get_agent_permission_changes` are reads
 
 The web Agent Identities tab shows the same data to every seat that is not limited to server tags. A seat limited to server tags is refused.
 
+The agent activity session on a monitored SQL Server records every batch, procedure call and error of severity 14 or higher of the marked logins. It records the full statement text, the database, the application name and the host name. The text can hold literal values, and the session files hold it before Darling's filter for sensitive statements runs. The monitoring login and anyone with CONTROL SERVER on the monitored server can read the files. So can an account that can read the instance's log folder. Anyone with ALTER ANY EVENT SESSION can stop the session, and the [Agent Activity Capture Stopped alert](darling/alerts-and-notifications.md) reports it.
+
 Custom views and custom alert rules are JSON specifications, not SQL. Every source, measure, filter and dimension is resolved against the measure catalog, and every filter value is a bound parameter. A panel runs in a read-only transaction on the `web` or `mcp` role, under that role's statement timeout, and reaches only the `collect` tables.
 
 ## The store

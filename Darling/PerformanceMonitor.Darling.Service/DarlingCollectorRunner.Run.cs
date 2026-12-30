@@ -735,14 +735,11 @@ public sealed partial class DarlingCollectorRunner
             context.AgentIdentities = await AgentIdentityStore.ReadForServerAsync(_postgres, server.ServerId, CommandTimeoutSeconds, cancellationToken);
         }
 
+        string? agentActivityNote = null;
         if (definition is AgentActivityCollector)
         {
             context.AgentLogins = await AgentIdentityStore.ReadLoginsForServerAsync(_postgres, server.ServerId, CommandTimeoutSeconds, cancellationToken);
-            if (context.AgentLogins.Count > 0)
-            {
-                await DarlingAgentActivitySession.EnsureAsync(
-                    server.ConnectionString, server.Config.DisplayName, context.AlwaysOnSessionName, context.AgentLogins, server.Target.IsAwsRds, _logger, cancellationToken);
-            }
+            agentActivityNote = await EnsureAgentActivityAsync(server, context, cancellationToken);
         }
 
         /* Two accumulators, not one contiguous read-then-write pair: the enumeration and Azure paths now
@@ -773,7 +770,7 @@ public sealed partial class DarlingCollectorRunner
         /* The collection_log note for this run (#1837) — null on every ordinary path. Only the enumeration
            branch sets it, but it is declared here so the note reaches the single success return below when
            items WERE found and merely some of their probes failed. Lite's twin is _lastCollectionNote. */
-        string? collectionNote = null;
+        var collectionNote = agentActivityNote;
         string? queryStoreReadSource = null; // #6254: the run's read_source summary, null unless a replica is set
 
         /* The engine's provider, resolved once for both branches. Resolving it only in the per-database branch handed every

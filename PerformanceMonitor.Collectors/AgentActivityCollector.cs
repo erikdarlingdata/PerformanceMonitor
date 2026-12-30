@@ -35,6 +35,15 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
     /// <summary>The state key of the file bookmark: <c>&lt;offset&gt;|&lt;file path&gt;</c>.</summary>
     public const string BookmarkStateKey = "event_file_bookmark";
 
+    /// <summary>The state key of the filter the last run left the session with. Empty when no login is marked.</summary>
+    public const string FilterStateKey = "session_filter";
+
+    /// <summary>The state key of the newest <see cref="AgentActivityFinding"/>, which the self-alert reads.</summary>
+    public const string FindingStateKey = "session_finding";
+
+    /// <summary>The count of events the running session has dropped since it started.</summary>
+    public const string DroppedEventsMeasurement = "dropped_events_since_session_start";
+
     /// <summary>The most events one run reads. More than one 4096 KB session's buffer can hold, so a full read always finishes a buffer.</summary>
     public const int MaxEventsPerRun = 10_000;
 
@@ -82,7 +91,7 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
 
     public override string? WatermarkColumn => "event_time";
 
-    public override IReadOnlyList<string> StateKeys { get; } = [BookmarkStateKey];
+    public override IReadOnlyList<string> StateKeys { get; } = [BookmarkStateKey, FilterStateKey, FindingStateKey];
 
     /// <summary>
     /// Not Azure SQL Database, where a session is database scoped, and not Managed Instance, where an event_file target takes only a
@@ -273,7 +282,9 @@ WHERE 1 = 0;";
         }
 
         var appName = Read("action", "client_app_name");
-        var text = Read("data", "batch_text") ?? Read("data", "statement");
+        var text = root.Attribute("name")!.Value == AgentActivityXeSession.ErrorEvent
+            ? $"Error {Number("data", "error_number")}, severity {Number("data", "severity")}, state {Number("data", "state")}: {Read("data", "message")}"
+            : Read("data", "batch_text") ?? Read("data", "statement");
 
         /* The filter for sensitive statements reads the whole text, so the cut comes after it. */
         var stored = text is null ? null : scrub(text);

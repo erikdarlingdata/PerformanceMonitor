@@ -37,6 +37,27 @@ Two identities can have the same name, so each row also shows the identity ID. U
 
 The tabs also list the recent firings of the three agent identity alerts, without the dismissed ones. The [alerts page](alerts-and-notifications.md) says when each one fires.
 
+### What a marked login runs (#14086)
+
+Darling also records what each marked login runs on a SQL Server. The `agent_activity` collector keeps one Extended Events session per install on each server that has a marked login, and reads its files every 5 minutes. Rows are kept for 7 days in `collect.agent_activity`. A server with no marked login has no session. Azure SQL Database, Azure SQL Managed Instance and Amazon RDS Web and Express are not covered. A contained user is not captured, because the filter is on logins.
+
+The `event_type` column says what a row is:
+
+- `sql_batch_completed` is a finished batch and `rpc_completed` is a finished procedure or parameterized call. The row has the text, the duration and the row count.
+- `error_reported` is an error of severity 14 or higher that the login received, such as a denied permission. The text column holds the error number, severity, state and message.
+
+An agent can say which investigation request its work belongs to. Put `request:<id>` in the application name of the connection, such as `my agent request:42`. Darling stores the id in the `request_tag` column. The login chooses its own application name, so the tag is a claim and not proof.
+
+SQL Server takes at most 3,000 characters in the filter of an event. That is about 30 marked logins per server when the names are near 30 characters. Past the limit the run fails with a message that says so, and the existing session keeps its old filter.
+
+The capture can miss statements, and the collection log says when:
+
+- When the marked logins change, Darling replaces the session. The note on that run says that the capture restarted.
+- `dropped_events_since_session_start` is the number of events SQL Server dropped since the session last started. A number above 0 means that rows are missing.
+- The session files hold at most 200 MB. When they roll over before Darling reads them, the oldest events are lost, and no count shows it.
+
+The **Agent Activity Capture Stopped** alert fires when someone drops, stops or changes the session, or when Darling cannot create it. Darling finds this at the next run, so the alert can come up to 10 minutes later.
+
 ## Planned change windows (#9485)
 
 A planned change that touches many servers can open one investigation request on each server it touches. A change window tells Darling that the work is planned, so those requests are held for one review instead of being worked as separate incidents.
