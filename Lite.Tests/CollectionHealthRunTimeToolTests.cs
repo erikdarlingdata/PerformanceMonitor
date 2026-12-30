@@ -445,6 +445,29 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
             e => e.GetProperty("collector").GetString() == Daily);
     }
 
+    /* #14060: the next run follows the finished run, and the cancelled one stays on the row as the last run. */
+    [Theory]
+    [InlineData(1, 1440)]
+    [InlineData(7, 10080)]
+    public async Task ACancelledRun_IsTheLastRun_AndTheNextRunFollowsTheFinishedOne(int finishedDaysAgo, int interval)
+    {
+        var now = DateTime.UtcNow;
+        /* Today's slot was five minutes ago, so a run since then moves the next one by a day. */
+        var minute = (int)(now - CollectorRunTime.Spread(_serverId) - TimeSpan.FromMinutes(5)).TimeOfDay.TotalMinutes;
+        var text = CollectorRunTime.Format(minute);
+        var finished = now.AddDays(-finishedDaysAgo).AddHours(-1);
+        var cancelled = now.AddMinutes(-1);
+        await SeedLogAsync(Daily, finished, "SUCCESS", 5000, 10);
+        await SeedLogAsync(Daily, cancelled, "CANCELLED", 900, 0);
+
+        var (rows, _) = await CallAsync(RunTimes((Daily, interval, text, true)), fullDetail: true);
+
+        Assert.Equal(cancelled, ParseUtc(rows[Daily].GetProperty("last_run")), TimeSpan.FromSeconds(1));
+        var expected = CollectorRunTime.NextDue(now, finished, minute, interval, _serverId, CollectorRunTime.LocalIsUtc);
+        Assert.NotEqual(expected, CollectorRunTime.NextDue(now, cancelled, minute, interval, _serverId, CollectorRunTime.LocalIsUtc));
+        Assert.Equal(expected, ParseUtc(rows[Daily].GetProperty("next_run_utc")), TimeSpan.FromMinutes(5));
+    }
+
     /* #13662: a run that finished after the health rows were read is no missed run, and one older than the window still is. */
     [Fact]
     public async Task ARunNewerThanTheHealthRows_IsNotListedAsMissing()
