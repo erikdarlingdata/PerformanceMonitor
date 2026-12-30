@@ -457,6 +457,31 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.Equal([("agent_user", "first_db")], await SuggestedAsync(Start.AddMinutes(45)));
     });
 
+    /// <summary>#14097: a capture stores only the mark for the server, so the fleet mark of the same user has no evidence of its own.</summary>
+    [Fact]
+    public Task AFleetMarkOfTheSameContainedUser_DoesNotHideTheUserOfThatName_InAnotherDatabase() => RunAsync(async (store, connection, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.agent_alert_marks (server_id, mark_key, alerted_at) VALUES ($1, 'baseline', $2)", ServerId, DateTime.SpecifyKind(Start.AddDays(-2), DateTimeKind.Unspecified));
+        await AgentIdentityStore.MarkAsync(store, null, "agent_user", AgentIdentity.ContainedUser, [1, 2], "test", null, 30, ct);
+        var user = await MarkAsync(store, "agent_user", AgentIdentity.ContainedUser, [1, 2], ct);
+        Assert.Equal(user.IdentityId, Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct)).IdentityId);
+        await CaptureAsync(connection, user, Start, ct,
+            new AgentGrant(AgentGrant.DatabaseUser, "first_db", ClassDesc: "SQL_USER", ObjectName: "agent_user"), new AgentGrant(AgentGrant.NoDatabaseUser, "second_db"));
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(1), ct, "second_db");
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(2), ct, "first_db");
+
+        foreach (var unrecordedOnly in new[] { false, true })
+        {
+            var suggested = await AgentIdentityStore.SuggestAsync(store, ServerId, Start, 30, ct, unrecordedOnly);
+            Assert.Equal([("agent_user", "second_db")], suggested.Select(static l => (l.LoginName, l.DatabaseName)));
+        }
+
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        var fired = Assert.Single(await PassAsync(harness, harness.Build(), store, Start.AddMinutes(5), ct));
+        Assert.Contains("New login in database second_db with", fired.DetailText, StringComparison.Ordinal);
+    });
+
     /// <summary>A database that holds the marked sid only under another name can have a different user of the marked name.</summary>
     [Fact]
     public Task AMarkedContainedUser_DoesNotHideTheUserOfThatName_WhereItsSidHasAnotherName() => RunAsync(async (store, connection, ct) =>
