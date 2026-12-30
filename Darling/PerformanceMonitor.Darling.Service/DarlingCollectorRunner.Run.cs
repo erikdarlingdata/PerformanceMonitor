@@ -480,45 +480,7 @@ public sealed partial class DarlingCollectorRunner
         /* #3936: nudged forward when it would collide with this (server, collector) pair's last stamp, so two snapshots never
            share one collection_time (see CollectionTimeClock). */
         var collectionTime = CollectionTimeClock.NextStrictlyAfter(server.ServerId, definition.Name, DateTime.UtcNow);
-        try
-        {
-            return await RunCoreAtAsync(definition, server, collectionTime, pgLogReadShiftBytes, cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException && WholeServerSnapshot.IsStoredBy(definition.Name))
-        {
-            await RemoveUnfinishedSnapshotAsync(definition, server, collectionTime);
-            throw;
-        }
-    }
 
-    /// <summary>
-    /// #14066: a run that a stop or a fault ended has stored only some databases, and its stamp would be read as the whole server. A failed
-    /// removal is logged and leaves the rows, and the next run replaces them.
-    /// </summary>
-    private async Task RemoveUnfinishedSnapshotAsync(ICollectorSchemaInfo definition, ServerRuntime server, DateTime collectionTime)
-    {
-        try
-        {
-            await WholeServerSnapshot.RemoveAsync(_postgres, definition, server.ServerId, collectionTime);
-        }
-        catch (Exception ex)
-        {
-            /* A store that goes down with the service is no fault of its own (#9794). */
-            _logger?.Log(
-                StoreStopNotice.IsStoreUnavailable(ex) ? LogLevel.Information : LogLevel.Warning,
-                "{Collector} on '{Server}' ended early and any databases it had stored could not be removed, so its newest snapshot may miss databases until the next run: {Message}",
-                definition.Name, server.Config.DisplayName, ex.Message);
-        }
-    }
-
-    /// <summary>One run under its stamp.</summary>
-    private async Task<CollectorRunResult> RunCoreAtAsync<TRow>(
-        ICollectorDefinition<TRow> definition,
-        ServerRuntime server,
-        DateTime collectionTime,
-        int pgLogReadShiftBytes,
-        CancellationToken cancellationToken)
-    {
         /* Some collectors don't exist on some targets (e.g. ring buffers on Azure SQL DB) —
            skip the cycle entirely, matching Lite. CollectorCatalog.AppliesTo composes the
            engine-dialect check over the definition's own gate, so a T-SQL definition can never be
@@ -862,7 +824,7 @@ public sealed partial class DarlingCollectorRunner
                CycleProbeFailures for why neither generalizes from the single-read plain path. */
             var cycleProbeFailures = new CycleProbeFailures(CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target));
 
-            /* One pooled store connection for the whole body; one binary COPY per database on it
+            /* One pooled store connection for the whole body; one binary COPY per database on it, or one per run (StoresPassAsOneBatch)
                (completing an importer commits that database — commit-1..N-1 semantics on abort). The watermark and state calls
                borrow it between writes (#13142), so a server holds one pool slot. */
             await using var pgConnection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(definition.Name), cancellationToken);
@@ -938,7 +900,6 @@ public sealed partial class DarlingCollectorRunner
                    that failed) folds the slice in its catch arm, as the enumerated driver's finally does, or the item count and
                    sql_duration_ms would sit on different denominators (the #2472 shape). */
                 var sliceFolded = false;
-                var writingBatch = false;
                 try
                 {
                     /* The authoritative database_name for XE rows read on this path — see
@@ -1268,7 +1229,6 @@ public sealed partial class DarlingCollectorRunner
                     else if (batch.Count > 0 || StoresEmptyBatch(definition))
                     {
                         var storageSlice = Stopwatch.StartNew();
-                        writingBatch = true;
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
 
                         /* #8994: query_stats on Azure SQL Database always captures inline. This database's rows link to their
@@ -1289,7 +1249,6 @@ public sealed partial class DarlingCollectorRunner
                             }
                         }
 
-                        writingBatch = false;
                         dbStorageMs = storageSlice.ElapsedMilliseconds;
                         storageMs += dbStorageMs;
                     }
@@ -1388,14 +1347,6 @@ public sealed partial class DarlingCollectorRunner
                     /* AHEAD of the budget arm, because ItemBudgetExpired classifies on the tokens and never looks at the exception
                        type. Otherwise an OOM thrown after the budget's timer fired (materializing a large batch, or in the store
                        write) would be logged as a routine per-database timeout. EnumeratedCollectorDriver orders it this way too. */
-                    throw;
-                }
-                catch (Exception ex) when (writingBatch && !cancellationToken.IsCancellationRequested
-                                           && WholeServerSnapshot.IsStoredBy(definition.Name))
-                {
-                    /* #14066: a write the store refuses ends the run, as on the enumerated path, so the databases before it are removed.
-                       A database that could not be read is still skipped below and named in the note. */
-                    CollectorFaultDatabase.Stamp(ex, databaseName);
                     throw;
                 }
                 catch (Exception ex) when (EnumeratedCollectorDriver.ItemBudgetExpired(dbBudget, cancellationToken))
@@ -1532,7 +1483,8 @@ public sealed partial class DarlingCollectorRunner
                 passRows = mayStore ? [.. passRows, .. remembered] : [];
             }
 
-            if (passRows is { Count: > 0 })
+            /* #10202: a run that ends as a missing grant below stores nothing, master's rows included. */
+            if (passRows is { Count: > 0 } && grantFanout.EveryUserDatabaseLacksGrant is null)
             {
                 passRows = definition.MergePassRows(passRows);
                 var passStorage = Stopwatch.StartNew();
@@ -1705,7 +1657,7 @@ public sealed partial class DarlingCollectorRunner
 
                 var itemTimeout = definition.CommandTimeoutSecondsOverride ?? CommandTimeoutSeconds;
 
-                /* One pooled store connection for the whole body: the driver writes one binary COPY per database on it, flushing
+                /* One pooled store connection for the whole body: unless the run is one write (StoresPassAsOneBatch), the driver writes one binary COPY per database on it, flushing
                    each before reading the next.
 
                    #2819: the Query Store plan and text fetches borrow this connection instead of opening their own per item
@@ -1983,6 +1935,9 @@ public sealed partial class DarlingCollectorRunner
                 }
 
                 var newestQueryStoreRun = new NewestQueryStoreRun();
+                /* #14196: the rows of every item, held for the one write after the loop. */
+                List<TRow>? passRows = definition.StoresPassAsOneBatch ? [] : null;
+
                 var driverResult = await EnumeratedCollectorDriver.RunAsync<TRow>(
                     items,
                     /* Per-database watermark refresh + the catch-up clamp, computed INSIDE the loop —
@@ -2092,7 +2047,16 @@ public sealed partial class DarlingCollectorRunner
 
                         return await ReadQueryStoreItemAsync(item, targetConnection, decision, ct);
                     },
-                    writeBatch: (batch, ct) => WriteBatchAsync(pgConnection, definition, batch, server, collectionTime, context, ct),
+                    writeBatch: (batch, ct) =>
+                    {
+                        if (passRows is null)
+                        {
+                            return WriteBatchAsync(pgConnection, definition, batch, server, collectionTime, context, ct);
+                        }
+
+                        passRows.AddRange(batch);
+                        return Task.CompletedTask;
+                    },
                     onItemComplete: (item, batchCount, itemSqlMs, itemStorageMs) =>
                     {
                         /* #2472: the per-database cost the blended collection_log row cannot carry. Counted
@@ -2285,6 +2249,14 @@ public sealed partial class DarlingCollectorRunner
                 rowsWritten = driverResult.Rows;
                 sqlMs += driverResult.SqlMs;
                 storageMs += driverResult.StorageMs;
+
+                if (passRows is { Count: > 0 })
+                {
+                    var passStorage = Stopwatch.StartNew();
+                    rowsWritten = await WriteBatchAsync(
+                        pgConnection, definition, definition.MergePassRows(passRows), server, collectionTime, context, cancellationToken);
+                    storageMs += passStorage.ElapsedMilliseconds;
+                }
 
                 if (qsRun is not null)
                 {

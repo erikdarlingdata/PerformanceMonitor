@@ -529,6 +529,9 @@ IF OBJECT_ID(N'tempdb..#sizes') IS NOT NULL DROP TABLE #sizes;";
     /// <summary>Azure SQL DB cannot cross databases — one connection per database.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
+    /// <summary>Readers take the newest snapshot as the whole server, so a run is stored in one write (#14196).</summary>
+    public override bool StoresPassAsOneBatch => true;
+
     /// <summary>
     /// Azure per-database connections run the staged body directly, followed by the grant probe (#10202): without VIEW DEFINITION in
     /// the database the body's catalog joins come back empty with no error, so the probe tells that apart from a database with no tables.

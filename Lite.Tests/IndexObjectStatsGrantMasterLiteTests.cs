@@ -165,6 +165,56 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
     }
 
     /// <summary>
+    /// #14196: while a run has read one of two databases, the index page shows the whole snapshot before it (nothing on the first run),
+    /// and the new one after the end. Edition 5 runs the Azure per-database loop, edition 3 the enumerated path.
+    /// </summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public async Task ReadsDuringARun_ShowTheWholeSnapshotBeforeIt_AndTheNewOneAfterItsEnd(int engineEdition)
+    {
+        var (service, server, serverId) = await BuildAsync(new() { ["alpha"] = "rows", ["zeta"] = "rows" }, engineEdition);
+        var data = new LocalDataService(_initializers[0]);
+        var during = new List<string>();
+        service.AzureDatabaseReaderOverrideForTests = (database, _) =>
+        {
+            if (database == "zeta")
+            {
+                during.Add(Shown(data, serverId));
+            }
+
+            return Batch("rows", database);
+        };
+        service.ServerReaderOverrideForTests = query =>
+        {
+            if (query.Text.Contains("[zeta]", StringComparison.Ordinal))
+            {
+                during.Add(Shown(data, serverId));
+            }
+
+            return EnumeratedAnswer(query);
+        };
+
+        await service.RunCollectorDefinitionAsync(IndexObjectStatsCollector.Instance, server, CancellationToken.None);
+        var first = Shown(data, serverId);
+        await service.RunCollectorDefinitionAsync(IndexObjectStatsCollector.Instance, server, CancellationToken.None);
+
+        Assert.Equal(["", first], during);
+        Assert.StartsWith("alpha,zeta at ", first, StringComparison.Ordinal);
+        Assert.StartsWith("alpha,zeta at ", Shown(data, serverId), StringComparison.Ordinal);
+        Assert.NotEqual(first, Shown(data, serverId));
+    }
+
+    /// <summary>The databases the index page lists and the time of their snapshot, or nothing. On a worker thread, because the run's own thread waits for it.</summary>
+    private static string Shown(LocalDataService data, int serverId)
+    {
+        var rows = Task.Run(() => data.GetIndexUsageAsync(serverId)).GetAwaiter().GetResult();
+        return rows.Count == 0
+            ? ""
+            : string.Join(",", rows.Select(r => r.DatabaseName).Order()) + " at " + string.Join(",", rows.Select(r => r.CollectionTime.Ticks).Distinct());
+    }
+
+    /// <summary>
     /// #14060: a stop in the second database leaves the snapshot before it as the server's newest, with both databases, and the
     /// collector stays due.
     /// </summary>

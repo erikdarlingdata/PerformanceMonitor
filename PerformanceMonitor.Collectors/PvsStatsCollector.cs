@@ -258,6 +258,9 @@ OPTION(RECOMPILE);";
     /// </summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
+    /// <summary>Readers take the newest snapshot as the whole server, so a run is stored in one write (#14196).</summary>
+    public override bool StoresPassAsOneBatch => true;
+
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
         /* MS documents pvs_off_row_page_skipped_oldest_aborted_xdesid as 2022+; every other column spans

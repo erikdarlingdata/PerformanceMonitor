@@ -28,15 +28,13 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para>A server with no watermark is backfilled once over all history, and one whose rows are all older than the window is still found
 /// through <c>collect.servers</c>. A half-done backfill stays on the all-history listing (in memory) until it finishes. After a restart,
 /// only rows in the window are listed.</para>
-/// <para>Databases are listed every tick: the collector commits one database at a time, and a pair with no watermark is invisible to the
-/// watermarks. Each snapshot is one binary COPY, so the builder never folds a partial one.</para>
+/// <para>Databases are listed every tick, because a pair with no watermark is invisible to the watermarks. A run's databases are
+/// committed together in one binary COPY (#14196), so the builder never folds a partial snapshot.</para>
 /// <para>A tick is bounded by <see cref="MaxStepsPerTick"/> and <see cref="MaxTickDuration"/>. An in-memory cursor resumes after the last
 /// pair tried, so one backlog cannot starve the rest. A pair or server that throws is logged and skipped.</para>
 /// <para>One builder per store: a session advisory lock held for the run, else skip the hour. Late rows for a folded <c>collection_time</c>
 /// cannot happen on one host: the daily run holds the <c>DetachedCollectorGate</c> slot, the at-connect run and snapshot_now take it first
 /// (<c>TryTakeInlineDailySlot</c>), and times come from <c>CollectionTimeClock.NextStrictlyAfter</c>.</para>
-/// <para>A run that ends early takes its raw rows and the steps folded from them back under the same claim
-/// (<see cref="WholeServerSnapshot"/>, #14066).</para>
 /// </summary>
 public static class ObjectUsageChainTick
 {
