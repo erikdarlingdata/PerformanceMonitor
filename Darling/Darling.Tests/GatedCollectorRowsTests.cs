@@ -781,7 +781,7 @@ public sealed class GatedCollectorRowsLiveTests
                capture whose query_store_health is disabled and whose newest role reads PRIMARY, so it is not gated), a primary, a
                server with no facts at all, a PostgreSQL target the engine gap already lists, and a secondary whose capture refreshes.
                The health route answers outside admission, so the reasons must cost a fixed number of store commands: one read of
-               the schedule rows and one set-based read of the facts, whatever the fleet's size, and none for the engine-gated server. */
+               the schedule rows and at most four set-based reads for the facts, whatever the fleet's size, and none for the engine-gated server. */
             var capture = DateTime.UtcNow.AddMinutes(-3);
             var old = DateTime.UtcNow.AddDays(-2);
             const int secondaryId = 524_931;
@@ -829,9 +829,10 @@ public sealed class GatedCollectorRowsLiveTests
             Assert.Equal(3, doc.RootElement.GetProperty("servers_with_no_run").GetInt32());
             Assert.Equal(3, doc.RootElement.GetProperty("servers_not_applicable").GetInt32());
 
-            /* The schedule rows are read once and the facts once, for the whole fleet. */
+            /* The schedule rows are read once for the whole fleet. The facts take two statements, each once more for all servers whose
+               newest rows lie before the first look back (here the bare and the frozen server). */
             Assert.Equal(1, counting.Provider.CountContaining("config_collector_schedules"));
-            Assert.Equal(1, counting.Provider.CountContaining("v_query_store_health"));
+            Assert.Equal(4, counting.Provider.CountContaining("v_query_store_health"));
         });
     }
 

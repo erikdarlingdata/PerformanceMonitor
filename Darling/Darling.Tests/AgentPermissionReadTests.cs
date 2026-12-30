@@ -91,10 +91,10 @@ VALUES ($1, $2, $3, $4, $5, 'agent', 'login', 'h', 'login_enabled', '', '', '', 
         long uncaptured = 0;
         for (var i = 0; i < DarlingMcpAgentPermissionTools.MaxIdentities; i++)
         {
-            uncaptured = await AgentIdentityStore.MarkAsync(store, ServerId, $"a{i:000}", AgentIdentity.Login, null, "test", null, 30, ct);
+            uncaptured = (await AgentIdentityStore.MarkAsync(store, ServerId, $"a{i:000}", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
         }
 
-        var captured = await AgentIdentityStore.MarkAsync(store, ServerId, "z", AgentIdentity.Login, null, "test", null, 30, ct);
+        var captured = (await AgentIdentityStore.MarkAsync(store, ServerId, "z", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
         Assert.Equal("unavailable", (string?)JsonNode.Parse(await DarlingMcpAgentPermissionTools.GetAgentPermissions(store, ServerName, cancellationToken: ct))!["status"]);
         await AddCaptureAsync(connection, ct, captured);
 
@@ -109,7 +109,7 @@ VALUES ($1, $2, $3, $4, $5, 'agent', 'login', 'h', 'login_enabled', '', '', '', 
     [Fact]
     public Task AChangeAnswer_DoesNotCallALostGrantOptionWider_AndSaysWhenItsWindowIsOlderThanTheRetention() => RunAsync(async (store, connection, ct) =>
     {
-        var id = await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        var id = (await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
         await AddCaptureAsync(connection, ct, id);
         await AddChangesAsync(connection, ct, id, "vanished", "GRANT_WITH_GRANT_OPTION", 1);
         await AddChangesAsync(connection, ct, id, "appeared", "GRANT", 2);
@@ -126,7 +126,7 @@ VALUES ($1, $2, $3, $4, $5, 'agent', 'login', 'h', 'login_enabled', '', '', '', 
     [Fact]
     public Task AnUnmarkedIdentityWithNoCaptureLeft_IsNotAnsweredAsEmpty_ForAWindowOlderThanTheRetention() => RunAsync(async (store, connection, ct) =>
     {
-        var id = await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        var id = (await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
         await AddCaptureAsync(connection, ct, id);
         await DarlingMcpAgentIdentityTools.UnmarkAsync(store, id, ct);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.agent_permission_snapshots");

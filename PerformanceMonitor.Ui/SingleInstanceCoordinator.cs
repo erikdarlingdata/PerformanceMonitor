@@ -148,7 +148,9 @@ namespace PerformanceMonitor.Ui
     /// </summary>
     public sealed class SingleInstanceCoordinator : IDisposable
     {
-        private const int GracefulWaitWithListenerMs = 20000; // old instance's own clean shutdown can take ~10s+
+        /* Must exceed the sum of the limits in Lite's MainWindow.StopServicesAndCloseStoreAsync (MCP stop, collection stop, state
+           write, sweep, store close). After this wait the old process is killed, in the middle of that work if it still runs. */
+        private const int GracefulWaitWithListenerMs = 40000;
         private const int GracefulWaitNoListenerMs = 3000;    // no listener yet → it may be mid-startup
         private const int PostKillWaitMs = 3000;
         private const int MutexAcquireTimeoutMs = 5000;

@@ -26,4 +26,4 @@
   - Clean up through `LiveStoreCleanup.RunAsync(connectionString, bodySucceeded, ...)`, with `bodySucceeded` set as the body's last statement.
   - A class that uses `ScratchPostgres` carries the `#1776 own-store` comment.
   - `ScratchPostgres.CreateAsync` returns a clone of a migrated template, so `MigrateAsync` is a no-op (#7097). A test that applies part of the ladder, stages a store shape first, asserts what `MigrateAsync` applied, or never migrates passes `emptyStore: true`.
-  - A fixture on its own database calls `_timescaledb_functions.stop_background_workers()` so it does not race TimescaleDB's scheduler.
+  - A fixture on its own database calls `ScratchPostgres.StopSchedulerAsync` so it does not race TimescaleDB's scheduler. Never send the plain `stop_background_workers()` statement: the launcher can miss it, and the test then hangs (#14077).
