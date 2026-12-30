@@ -419,7 +419,7 @@ ON CONFLICT (server_id, mark_key) DO UPDATE SET alerted_at = EXCLUDED.alerted_at
     }
 
     /// <summary>One statement under the shared lock, which the collectors' row writes take too.</summary>
-    private Task ExecuteAsync(string sql, params object?[] values) => WithReadLockAsync(async connection =>
+    private Task<int> ExecuteAsync(string sql, params object?[] values) => WithReadLockAsync(async connection =>
     {
         using var command = Command(connection, sql, values);
         return await command.ExecuteNonQueryAsync();
