@@ -78,25 +78,54 @@ public sealed class McpAgentIdentityTools
                 serverId = server.ServerId;
             }
 
-            var identityId = await new AgentIdentityStore(dataService.Database).MarkAsync(serverId, principal_name, kind, sidBytes, MarkedBy, note);
-            return new JsonObject
+            var (identityId, replaced) = await new AgentIdentityStore(dataService.Database).MarkAsync(serverId, principal_name, kind, sidBytes, MarkedBy, note);
+            var answer = new JsonObject
             {
                 ["status"] = "marked",
                 ["identity_id"] = McpAgentPermissionTools.Id(identityId),
                 ["principal_name"] = principal_name,
                 ["kind"] = kind,
                 ["scope"] = serverId is null ? "every server" : server_name,
-                ["undo"] = new JsonObject
-                {
-                    ["tool"] = "unmark_agent_identity",
-                    ["arguments"] = new JsonObject { ["identity_id"] = McpAgentPermissionTools.Id(identityId) },
-                },
-            }.ToJsonString();
+                ["undo"] = replaced is null
+                    ? new JsonObject
+                    {
+                        ["tool"] = "unmark_agent_identity",
+                        ["arguments"] = new JsonObject { ["identity_id"] = McpAgentPermissionTools.Id(identityId) },
+                    }
+                    : UndoOfRepeat(principal_name, kind, serverId is null ? null : server_name, replaced),
+            };
+            if (replaced is not null)
+            {
+                answer["undo_note"] = "The mark already existed and keeps its id. This call replaced its sid and note, who marked it and when. The undo marks it again with the earlier sid and note.";
+            }
+
+            return answer.ToJsonString();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("mark_agent_identity", ex);
         }
+    }
+
+    private static JsonObject UndoOfRepeat(string principalName, string kind, string? serverName, ReplacedAgentMark replaced)
+    {
+        var arguments = new JsonObject { ["principal_name"] = principalName, ["kind"] = kind };
+        if (serverName is not null)
+        {
+            arguments["server_name"] = serverName;
+        }
+
+        if (replaced.Sid is { } sid)
+        {
+            arguments["sid"] = "0x" + Convert.ToHexString(sid);
+        }
+
+        if (replaced.Note is not null)
+        {
+            arguments["note"] = replaced.Note;
+        }
+
+        return new JsonObject { ["tool"] = "mark_agent_identity", ["arguments"] = arguments };
     }
 
     [McpServerTool(Name = "unmark_agent_identity"), Description(
@@ -123,7 +152,7 @@ public sealed class McpAgentIdentityTools
     }
 
     [McpServerTool(Name = "list_agent_identities"), Description(
-        "Lists the principals marked as agent identities: id (as text), name, kind, sid, server (null is every server), who marked it, when, and the note.")]
+        "Lists the principals marked as agent identities: id (as text), name, kind, sid, scope (fleet is every server, server is one, removed_server is one that Lite no longer has), server, who marked it, when, and the note.")]
     public static async Task<string> ListAgentIdentities(LocalDataService dataService, ServerManager serverManager)
     {
         try
@@ -138,6 +167,7 @@ public sealed class McpAgentIdentityTools
                     ["principal_name"] = m.Identity.PrincipalName,
                     ["kind"] = m.Identity.Kind,
                     ["sid"] = m.Identity.Sid is { } sid ? "0x" + Convert.ToHexString(sid) : null,
+                    ["scope"] = m.ServerId is not { } marked ? "fleet" : servers.ContainsKey(marked) ? "server" : "removed_server",
                     ["server_id"] = m.ServerId,
                     ["server_name"] = m.ServerId is { } id ? servers.GetValueOrDefault(id) : null,
                     ["marked_by"] = m.MarkedBy,

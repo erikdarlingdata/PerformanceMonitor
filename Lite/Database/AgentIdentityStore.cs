@@ -21,6 +21,9 @@ namespace PerformanceMonitorLite.Database;
 /// <summary>One row of <c>agent_identities</c>. A null <see cref="ServerId"/> is every server.</summary>
 public sealed record MarkedAgentIdentity(AgentIdentity Identity, int? ServerId, string MarkedBy, DateTime MarkedAtUtc, string? Note);
 
+/// <summary>The sid and note a repeated mark replaced.</summary>
+internal sealed record ReplacedAgentMark(byte[]? Sid, string? Note);
+
 /// <summary>A login whose sampled sessions carry an agent-like program name.</summary>
 public sealed record SuggestedAgentLogin(string LoginName, string ProgramName, DateTime LastSeenUtc, string? DatabaseName);
 
@@ -44,9 +47,9 @@ internal sealed partial class AgentIdentityStore(DuckDbInitializer db)
 
     /// <summary>
     /// Marks an identity. Marking it again keeps its id, so its captures still compare. The exclusive lock keeps one row per mark,
-    /// because DuckDB takes no ON CONFLICT on an expression index.
+    /// because DuckDB takes no ON CONFLICT on an expression index. <c>Replaced</c> is null for a new mark.
     /// </summary>
-    internal async Task<long> MarkAsync(int? serverId, string principalName, string kind, byte[]? sid, string markedBy, string? note)
+    internal async Task<(long IdentityId, ReplacedAgentMark? Replaced)> MarkAsync(int? serverId, string principalName, string kind, byte[]? sid, string markedBy, string? note)
     {
         if (!AgentIdentity.Kinds.Contains(kind))
         {
@@ -62,31 +65,25 @@ internal sealed partial class AgentIdentityStore(DuckDbInitializer db)
         PreservedTableRestore.ThrowIfRestorePending(db.ArchivePath, "agent_identities");
         using var connection = db.CreateConnection();
         await connection.OpenAsync();
-        object? existing;
-        using (var find = Command(connection, @"
-SELECT identity_id
-FROM agent_identities
+        var existing = (await ReadMarksAsync(connection, MarkColumns + @"
 WHERE server_id IS NOT DISTINCT FROM $1
 AND   kind = $2
 AND   principal_name = $3
-AND   (kind = 'login' OR hex(sid) = $4)", serverId, kind, principalName, sid is null ? null : Convert.ToHexString(sid)))
-        {
-            existing = await find.ExecuteScalarAsync();
-        }
+AND   (kind = 'login' OR hex(sid) = $4)", serverId, kind, principalName, sid is null ? null : Convert.ToHexString(sid))).FirstOrDefault();
 
         /* An id is never used twice, so a new mark cannot compare against a removed mark's captures. */
-        var id = existing is long found ? found : CollectionIdGenerator.Next();
-        using var write = Command(connection, existing is long
+        var id = existing?.Identity.IdentityId ?? CollectionIdGenerator.Next();
+        using var write = Command(connection, existing is not null
             ? "UPDATE agent_identities SET sid = unhex($2), marked_by = $3, marked_at = $4, note = $5 WHERE identity_id = $1"
             : "INSERT INTO agent_identities (identity_id, sid, marked_by, marked_at, note, server_id, principal_name, kind) VALUES ($1, unhex($2), $3, $4, $5, $6, $7, $8)",
             id, sid is null ? null : Convert.ToHexString(sid), markedBy, Unspecified(DateTime.UtcNow), note);
-        if (existing is not long)
+        if (existing is null)
         {
             Add(write, serverId, principalName, kind);
         }
 
         await write.ExecuteNonQueryAsync();
-        return id;
+        return (id, existing is null ? null : new ReplacedAgentMark(existing.Identity.Sid, existing.Note));
     }
 
     /// <summary>Removes a mark. The captures and changes already stored stay until their retention ends.</summary>

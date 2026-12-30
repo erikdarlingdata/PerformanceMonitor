@@ -80,7 +80,7 @@ public sealed class AgentIdentityTests : IDisposable
             Assert.Equal(DuckDbInitializer.CurrentSchemaVersion.ToString(CultureInfo.InvariantCulture), Scalar(upgraded, "SELECT max(version) FROM schema_version"));
             Assert.Equal("0", Scalar(upgraded, "SELECT count(*) FROM v_agent_permission_snapshots"));
             var store = new AgentIdentityStore(upgraded);
-            var id = await store.MarkAsync(ServerId, "agent", AgentIdentity.Login, [1, 171], "test", null);
+            var id = (await store.MarkAsync(ServerId, "agent", AgentIdentity.Login, [1, 171], "test", null)).IdentityId;
             Capture(upgraded, new AgentIdentity(id, "agent", AgentIdentity.Login, [1, 171]), Start, Absent);
         }
 
@@ -94,24 +94,24 @@ public sealed class AgentIdentityTests : IDisposable
     public async Task AMark_KeepsItsIdWhenRepeated_AndTheServerMarkWins_AndANewMarkGetsANewId()
     {
         await _db.InitializeAsync();
-        var fleet = await _store.MarkAsync(null, "agent", AgentIdentity.Login, null, "a", null);
-        Assert.Equal(fleet, await _store.MarkAsync(null, "agent", AgentIdentity.Login, [1], "b", "again"));
+        var fleet = (await _store.MarkAsync(null, "agent", AgentIdentity.Login, null, "a", null)).IdentityId;
+        Assert.Equal(fleet, (await _store.MarkAsync(null, "agent", AgentIdentity.Login, [1], "b", "again")).IdentityId);
         var mark = Assert.Single(await _store.ListAsync());
         Assert.Equal((null, "b", "again"), (mark.ServerId, mark.MarkedBy, mark.Note));
         Assert.True(Assert.Single(await _store.ReadForServerAsync(ServerId)).EveryServer);
 
-        var own = await _store.MarkAsync(ServerId, "agent", AgentIdentity.Login, null, "a", null);
+        var own = (await _store.MarkAsync(ServerId, "agent", AgentIdentity.Login, null, "a", null)).IdentityId;
         Assert.Equal(own, Assert.Single(await _store.ReadForServerAsync(ServerId)).IdentityId);
         Assert.Equal(fleet, Assert.Single(await _store.ReadForServerAsync(ServerId + 1)).IdentityId);
 
         /* Two users of one name with different sids are two identities, and a user needs its sid. */
-        var first = await _store.MarkAsync(ServerId, "user", AgentIdentity.ContainedUser, [1], "a", null);
-        Assert.NotEqual(first, await _store.MarkAsync(ServerId, "user", AgentIdentity.ContainedUser, [2], "a", null));
+        var first = (await _store.MarkAsync(ServerId, "user", AgentIdentity.ContainedUser, [1], "a", null)).IdentityId;
+        Assert.NotEqual(first, (await _store.MarkAsync(ServerId, "user", AgentIdentity.ContainedUser, [2], "a", null)).IdentityId);
         await Assert.ThrowsAsync<ArgumentException>(() => _store.MarkAsync(ServerId, "user", AgentIdentity.ContainedUser, null, "a", null));
 
         Assert.True(await _store.UnmarkAsync(own));
         Assert.False(await _store.UnmarkAsync(own));
-        Assert.NotEqual(own, await _store.MarkAsync(ServerId, "agent", AgentIdentity.Login, null, "a", null));
+        Assert.NotEqual(own, (await _store.MarkAsync(ServerId, "agent", AgentIdentity.Login, null, "a", null)).IdentityId);
     }
 
     [Fact]
@@ -282,9 +282,9 @@ public sealed class AgentIdentityTests : IDisposable
     {
         await _db.InitializeAsync();
         var sid = new byte[] { 1 };
-        var login = new AgentIdentity(await _store.MarkAsync(ServerId, "agent", AgentIdentity.Login, sid, "test", null), "agent", AgentIdentity.Login, sid);
+        var login = new AgentIdentity((await _store.MarkAsync(ServerId, "agent", AgentIdentity.Login, sid, "test", null)).IdentityId, "agent", AgentIdentity.Login, sid);
         await _store.MarkAsync(null, "worker", AgentIdentity.ContainedUser, [2], "test", null);
-        var user = new AgentIdentity(await _store.MarkAsync(ServerId, "worker", AgentIdentity.ContainedUser, [2], "test", null), "worker", AgentIdentity.ContainedUser, [2]);
+        var user = new AgentIdentity((await _store.MarkAsync(ServerId, "worker", AgentIdentity.ContainedUser, [2], "test", null)).IdentityId, "worker", AgentIdentity.ContainedUser, [2]);
         Capture(login, Start, Login, new AgentGrant(AgentGrant.LoginName, ObjectName: "agent"));
         Capture(login, Start.AddHours(1), Login, new AgentGrant(AgentGrant.LoginName, ObjectName: "renamed"));
         Capture(user, Start, new AgentGrant(AgentGrant.DatabaseUser, "app", ObjectName: "worker"), new AgentGrant(AgentGrant.NoDatabaseUser, "other"));
@@ -351,7 +351,7 @@ public sealed class AgentIdentityTests : IDisposable
     }
 
     private async Task<AgentIdentity> MarkAsync(string name) =>
-        new(await _store.MarkAsync(ServerId, name, AgentIdentity.Login, null, "test", null), name, AgentIdentity.Login, null);
+        new((await _store.MarkAsync(ServerId, name, AgentIdentity.Login, null, "test", null)).IdentityId, name, AgentIdentity.Login, null);
 
     private int Capture(AgentIdentity identity, DateTime at, params AgentGrant[] grants) => Capture(_db, identity, at, grants);
 

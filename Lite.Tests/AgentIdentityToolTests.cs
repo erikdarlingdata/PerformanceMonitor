@@ -138,11 +138,11 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
             rows.Select(static r => (Text(r, "principal_name"), Text(r, "scope"), Text(r, "server_name"))));
     }
 
-    /// <summary>Darling's tools take a number here, so a call written for them sends one. The id is above 2^53.</summary>
+    /// <summary>A client that holds numbers as doubles changes an id above 2^53, so such a number could name another mark.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AnIdentityId_IsTakenAsTextAndAsANumber(bool asNumber)
+    public async Task AnIdentityId_IsTakenAsText_AndAsANumberOnlyWhenADoubleHoldsIt(bool asNumber)
     {
         var identity = await MarkAsync("agent", _alpha);
         Assert.True(identity.IdentityId > 1L << 53);
@@ -167,6 +167,21 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
             ["identity_id"] = asNumber ? identity.IdentityId : identity.IdentityId.ToString(CultureInfo.InvariantCulture),
         };
         async Task<string> CallAsync(string tool) => McpInProcessHost.TextOf(await host.Client.CallToolAsync(tool, arguments, cancellationToken: ct));
+
+        if (asNumber)
+        {
+            foreach (var tool in new[] { "get_agent_permission_changes", "unmark_agent_identity" })
+            {
+                var refused = Parse(await CallAsync(tool));
+                Assert.Equal("invalid", Text(refused, "status"));
+                Assert.Contains("string", Text(refused, "message"), StringComparison.Ordinal);
+            }
+
+            Assert.Equal(2, (await _store.ListAsync()).Count);
+            arguments["identity_id"] = 9007199254740991L;
+            Assert.Equal("not_found", Text(Parse(await CallAsync("unmark_agent_identity")), "code"));
+            return;
+        }
 
         var changes = await CallAsync("get_agent_permission_changes");
         Assert.True(changes.StartsWith('{'), changes);
@@ -444,7 +459,7 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
     private void Remove(string name) => _servers.DeleteServer(_servers.GetAllServers().Single(s => s.DisplayName == name).Id);
 
     private async Task<AgentIdentity> MarkAsync(string name, int? serverId) =>
-        new(await _store.MarkAsync(serverId, name, AgentIdentity.Login, null, "test", null), name, AgentIdentity.Login, null);
+        new((await _store.MarkAsync(serverId, name, AgentIdentity.Login, null, "test", null)).IdentityId, name, AgentIdentity.Login, null);
 
     private void Capture(AgentIdentity identity, DateTime at, params AgentGrant[] grants)
     {

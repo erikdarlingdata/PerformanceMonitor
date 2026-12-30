@@ -98,7 +98,19 @@ internal sealed class AgentIdentitiesViewModel(
                 return;
             }
 
-            Show(read, picked);
+            /* By id, because a rename keeps the server. */
+            var current = ReferenceEquals(picked, AllServers) ? AllServers : read.Servers.FirstOrDefault(s => s.ServerId == picked.ServerId);
+            if (current is null)
+            {
+                var all = PickAsync(AllServers);
+                Status = $"{NotCollected(picked.ServerName)} All servers are shown.";
+                Changed?.Invoke();
+                await all;
+                return;
+            }
+
+            Picked = current;
+            Show(read, current);
         }
         catch (Exception ex)
         {
@@ -119,8 +131,10 @@ internal sealed class AgentIdentitiesViewModel(
     /// Marks a suggestion on the picked server as one of <see cref="MarkKinds"/> and reads the lists again. The samples hold no sid, so a
     /// contained user needs the one the operator typed.
     /// </summary>
-    internal Task MarkAsync(SuggestedLoginViewRow login, string kind, string sid) => WriteAsync(
-        async () =>
+    internal Task MarkAsync(SuggestedLoginViewRow login, string kind, string sid)
+    {
+        var server = Picked.ServerName;
+        return WriteAsync(async () =>
         {
             byte[]? sidBytes = null;
             if (kind != AgentIdentity.Login && !AgentIdentityStore.TryParseSid(sid.Trim(), out sidBytes))
@@ -128,9 +142,17 @@ internal sealed class AgentIdentitiesViewModel(
                 throw new ArgumentException("A contained user needs its sid from sys.database_principals, as 0x and hexadecimal digits.");
             }
 
+            if (!(await readServers()).Any(s => s.ServerId == login.ServerId))
+            {
+                throw new InvalidOperationException(NotCollected(server));
+            }
+
             await store.MarkAsync(login.ServerId, login.Login, kind, sidBytes, MarkedBy, null);
             return $"Marked {login.Login}. Its first capture is stored within the hour.";
         });
+    }
+
+    private static string NotCollected(string server) => $"{server} is removed, disabled or not covered, so Lite does not read its agent identities.";
 
     internal Task UnmarkAsync(AgentIdentityViewRow identity) => WriteAsync(
         async () => await store.UnmarkAsync(identity.Id)
@@ -141,8 +163,10 @@ internal sealed class AgentIdentitiesViewModel(
     internal static string UnmarkQuestion(AgentIdentityViewRow identity) =>
         $"Unmark {identity.Identity} on {(identity.EveryServer ? "every server" : identity.Server)}? Lite stops its captures and alerts. Captures and changes already stored stay until their retention ends.";
 
+    /// <summary>The result is shown only while the server it was for is still picked. The lists are read again either way, as a fleet mark is on every server.</summary>
     private async Task WriteAsync(Func<Task<string>> write)
     {
+        var serverId = Picked.ServerId;
         string done;
         try
         {
@@ -151,12 +175,20 @@ internal sealed class AgentIdentitiesViewModel(
         catch (Exception ex)
         {
             AppLogger.Error("AgentIdentities", $"Could not change the agent identity: {ex.Message}", ex);
-            Status = "Nothing was changed: " + ex.Message;
-            Changed?.Invoke();
+            if (Picked.ServerId == serverId)
+            {
+                Status = "Nothing was changed: " + ex.Message;
+                Changed?.Invoke();
+            }
+
             return;
         }
 
-        Status = done;
+        if (Picked.ServerId == serverId)
+        {
+            Status = done;
+        }
+
         await LoadAsync();
     }
 
@@ -181,15 +213,7 @@ internal sealed class AgentIdentitiesViewModel(
 
     private void Show(Read read, AgentIdentityServer picked)
     {
-        /* A picked server that left the list stays in it, so the picker names what the grids show. */
-        var servers = new List<AgentIdentityServer> { AllServers };
-        servers.AddRange(read.Servers);
-        if (!servers.Contains(picked))
-        {
-            servers.Add(picked);
-        }
-
-        Servers = servers;
+        Servers = [AllServers, .. read.Servers];
         var permissions = read.Permissions;
         Identities = permissions.Identities.Select(static i => new AgentIdentityViewRow(i)).ToList();
         Grants = permissions.Identities.SelectMany(static i => i.Grants.Select(g => new AgentGrantViewRow(i, g))).ToList();
