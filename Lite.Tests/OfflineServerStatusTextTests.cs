@@ -614,7 +614,7 @@ public sealed class OfflineServerStatusTextTests
 
     private static Window HostOf(MainWindow w) => s_hosts.TryGetValue(w, out var host) ? host : throw new InvalidOperationException("not hosted");
 
-    private static T Run<T>(Func<MainWindow, T> body) =>
+    internal static T Run<T>(Func<MainWindow, T> body) =>
         StaTestThread.Run(() =>
         {
             var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

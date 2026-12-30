@@ -909,8 +909,10 @@ public partial class MainWindow : Window
             Hardcodet.Wpf.TaskbarNotification.BalloonIcon.Info);
     }
 
-    private bool _closingCleanupStarted;
-    private bool _closingCleanupDone;
+    /* Set when the closing work starts and completed when it has ended, so every way out waits for the same run (#14088). */
+    private TaskCompletionSource? _closingCleanup;
+    private bool ClosingCleanupStarted => _closingCleanup is not null;
+    private bool ClosingCleanupDone => _closingCleanup is { Task.IsCompleted: true };
 
     private async void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
@@ -919,9 +921,9 @@ public partial class MainWindow : Window
            continuations below could be abandoned mid-flight (the graceful collector stop was
            effectively dead on the common close path). Cancel this close, run the cleanup to
            completion, then Close() again; the second pass returns early and closes for real. */
-        if (_closingCleanupDone) return;
+        if (ClosingCleanupDone) return;
         e.Cancel = true;
-        if (_closingCleanupStarted) return;
+        if (ClosingCleanupStarted) return;
 
         await RunShutdownCleanupAsync();
 
@@ -931,19 +933,44 @@ public partial class MainWindow : Window
            InternalClose → VerifyNotClosing() throws "Cannot ... call Close ... while a Window is
            closing" (#1050 follow-up). BeginInvoke lets this Closing event fully unwind — clearing
            _isClosing — before the real close runs; the second pass returns early on
-           _closingCleanupDone and the window closes for real. */
+           ClosingCleanupDone and the window closes for real. */
         _ = Dispatcher.BeginInvoke(new Action(Close));
     }
 
     /// <summary>
-    /// The shutdown work: stop the tray, collection, MCP and timers, then close the store. Runs once. The window's Closing
-    /// handler runs it, and a headless instance (no window to close) runs it directly when it is asked to stop (#9142).
+    /// The shutdown work: stop the tray, collection, MCP and timers, then close the store. It runs once, and every caller
+    /// waits for the end of that run (#14088). It never throws: a failure is logged, and the exit goes on.
     /// </summary>
     internal async Task RunShutdownCleanupAsync()
     {
-        if (_closingCleanupStarted) return;
-        _closingCleanupStarted = true;
+        if (_closingCleanup is { } running)
+        {
+            await running.Task;
+            return;
+        }
 
+        var ended = new TaskCompletionSource();
+        _closingCleanup = ended;
+        try
+        {
+            await StopServicesAndCloseStoreAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("MainWindow", "The closing work failed. Lite closes anyway.", ex);
+        }
+        finally
+        {
+            ended.SetResult();
+        }
+    }
+
+    /// <summary>
+    /// The steps of <see cref="RunShutdownCleanupAsync"/>. A step that gets a longer limit here also needs a longer wait in
+    /// <c>SingleInstanceCoordinator</c>, which ends the process of an old build that is not gone in time.
+    /// </summary>
+    private async Task StopServicesAndCloseStoreAsync()
+    {
         /* Not on the tab's Unloaded, which a switch to another main tab also raises. */
         FinOpsContent.CancelIndexAnalysis();
 
@@ -1020,8 +1047,6 @@ public partial class MainWindow : Window
            it — dispose is a write-lock acquire, and by this point nothing should still be holding a read
            lock behind it. */
         _databaseInitializer.Dispose();
-
-        _closingCleanupDone = true;
     }
 
     private void ServerTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1765,7 +1790,7 @@ public partial class MainWindow : Window
         }
 
         /* #14064: the app can close during any wait of this method. The window and the store are then not to be used any more. */
-        if (_closingCleanupStarted)
+        if (ClosingCleanupStarted)
         {
             return;
         }
@@ -1815,7 +1840,7 @@ public partial class MainWindow : Window
             await serverTab.ShowIncidentAsync(first.View, first.FromUtc, first.ToUtc, reload: false);
         }
 
-        if (_closingCleanupStarted)
+        if (ClosingCleanupStarted)
         {
             return;
         }
@@ -1831,15 +1856,15 @@ public partial class MainWindow : Window
             try
             {
                 await _collectorService.StartTabOpenRunAsync(server, _backgroundCts.Token);
-                if (_closingCleanupStarted) return;
+                if (ClosingCleanupStarted) return;
                 serverTab.FirstCollectionFinished();
                 /* The collectors reached the server, so a connection status the cycle's check has not filled in yet is checked
                    now: the status bar, the Overview card and the sidebar dot then say the same thing about this server. */
                 if (_serverManager.GetConnectionStatus(server.Id).IsOnline is null)
                     await _serverManager.CheckConnectionAsync(server.Id);
-                if (_closingCleanupStarted) return;
+                if (ClosingCleanupStarted) return;
                 var collectionOff = !server.IsEnabled && !await serverTab.HasCollectedAsync();
-                if (_closingCleanupStarted) return;
+                if (ClosingCleanupStarted) return;
                 _serverStatusSuffix[server.Id] = collectionOff ? CollectionOffSuffix : "Data loaded";
                 /* #8304: worded from the connection check, so a server the check could not reach is called offline, not connected:
                    its collectors just ran and reached nothing, and the tab shows stored data. When the person has moved to another
@@ -1856,7 +1881,7 @@ public partial class MainWindow : Window
                 UpdateCollectorHealth();
                 _ = RefreshOverviewAsync();
             }
-            catch (Exception) when (_closingCleanupStarted)
+            catch (Exception) when (ClosingCleanupStarted)
             {
                 /* The close stopped the run, or closed the store under a read above: not a collection error. */
             }
@@ -1924,7 +1949,7 @@ public partial class MainWindow : Window
             // Allow interactive auth (MFA) when user explicitly opens a server
             status = await (CheckServerOnOpen?.Invoke(server.Id)
                 ?? _serverManager.CheckConnectionAsync(server.Id, allowInteractiveAuth: true));
-            if (_closingCleanupStarted)
+            if (ClosingCleanupStarted)
             {
                 return null;
             }

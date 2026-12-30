@@ -238,7 +238,7 @@ public class SystemTrayService : IDisposable
 
     private void ExitApplication()
     {
-        Application.Current.Shutdown();
+        (Application.Current as App)?.RequestShutdown();
     }
 
     /// <summary>
