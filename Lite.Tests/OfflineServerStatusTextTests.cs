@@ -469,6 +469,39 @@ public sealed class OfflineServerStatusTextTests
         Assert.Equal((1, 1, 0), (checks, open, left));
     }
 
+    /// <summary>#14064: a connection check that answers while the app closes opens no tab, for the first open and for one that waited.</summary>
+    [Fact]
+    public void AnOpenWhoseCheckAnswersDuringTheClose_MakesNoTab()
+    {
+        var (checks, open, connected) = Run(w =>
+        {
+            var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "slow-test", DisplayName = "slow-test", IsEnabled = true, LastConnected = null };
+            w.ServerManager.AddServer(server);
+            var answer = new System.Threading.Tasks.TaskCompletionSource<ServerConnectionStatus>();
+            var asked = 0;
+            w.CheckServerOnOpen = _ =>
+            {
+                asked++;
+                return answer.Task;
+            };
+
+            StaTestThread.WithDispatcherContext(() =>
+            {
+                var first = w.ConnectToServerAsync(server, null);
+                var second = w.ConnectToServerAsync(server, null);
+                var close = w.RunShutdownCleanupAsync();
+                answer.SetResult(new ServerConnectionStatus { ServerId = server.Id, IsOnline = false, UtcOffsetMinutes = 0 });
+                PageLayoutProbe.Pump(System.Threading.Tasks.Task.WhenAll(first, second, close));
+            });
+
+            var tabs = (TabControl)w.FindName("ServerTabControl");
+            return (asked, tabs.Items.OfType<TabItem>().Count(t => t.Content is ServerTab), w.ServerManager.GetServerById(server.Id)?.LastConnected);
+        });
+
+        Assert.Equal((1, 0), (checks, open));
+        Assert.Null(connected);
+    }
+
     /// <summary>#13517: the second open resumes before the first one does (a double-click after the context menu). It neither
     /// loops on the finished first open nor, when the first one failed, loses its own entry to it and lets a third open in.</summary>
     [Theory]

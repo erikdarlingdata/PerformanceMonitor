@@ -1764,6 +1764,12 @@ public partial class MainWindow : Window
             ForgetOpening(server.Id, opening);
         }
 
+        /* #14064: the app can close during any wait of this method. The window and the store are then not to be used any more. */
+        if (_closingCleanupStarted)
+        {
+            return;
+        }
+
         // Check if tab already open
         if (_openServerTabs.TryGetValue(server.Id, out var existingTab))
         {
@@ -1809,7 +1815,6 @@ public partial class MainWindow : Window
             await serverTab.ShowIncidentAsync(first.View, first.FromUtc, first.ToUtc, reload: false);
         }
 
-        /* #14064: the app can close during any wait of this method. The window and the store are then not to be used any more. */
         if (_closingCleanupStarted)
         {
             return;
@@ -1879,7 +1884,7 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Connects to a server that has no tab and adds its tab, or returns null when the person did not go on to connect.</summary>
+    /// <summary>Connects to a server that has no tab and adds its tab, or returns null when the person did not go on to connect or the app is closing.</summary>
     private async Task<(ServerTab Tab, TabItem Item)?> AddServerTabAsync(ServerConnection server)
     {
         /* A server whose host this user has not confirmed opens Edit Server instead, once, with the sentence saying what
@@ -1919,6 +1924,10 @@ public partial class MainWindow : Window
             // Allow interactive auth (MFA) when user explicitly opens a server
             status = await (CheckServerOnOpen?.Invoke(server.Id)
                 ?? _serverManager.CheckConnectionAsync(server.Id, allowInteractiveAuth: true));
+            if (_closingCleanupStarted)
+            {
+                return null;
+            }
         }
 
         var utcOffset = status.UtcOffsetMinutes ?? 0;

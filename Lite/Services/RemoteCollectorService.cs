@@ -768,9 +768,8 @@ public partial class RemoteCollectorService
     /// </summary>
     public async Task RunAllCollectorsForServerAsync(ServerConnection server, CancellationToken cancellationToken = default)
     {
-        /* THE path from #2594. MainWindow.ConnectToServer calls this on a bare Task.Run when a server tab is
-           opened, so unlike the scheduled sweep it was sequenced against nothing at all - and it runs EVERY
-           collector for the server, which is how a 55-second index_object_stats came to straddle a reset. */
+        /* #2594: a run a server tab starts is not in the background service's collect-then-archive order, so only this
+           registration keeps a size-triggered reset away from it. */
         using var collectionScope = await CollectionResetGate.BeginCollectionAsync(cancellationToken);
 
         if (LocalDatabaseIsDown())

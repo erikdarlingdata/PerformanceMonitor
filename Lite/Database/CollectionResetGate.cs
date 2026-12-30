@@ -16,7 +16,7 @@ namespace PerformanceMonitorLite.Database;
 /// Keeps the size-triggered database reset from deleting <c>monitor.duckdb</c> under a running collection (#2594).
 /// <para>Not the read/write lock: <see cref="ReaderWriterLockSlim"/> is thread-affine, cannot be held across an <c>await</c>,
 /// and would block the alert and mute stores' write lock for as long as the slowest collector runs.</para>
-/// <para><c>MainWindow.ConnectToServer</c> runs collectors on a bare <c>Task.Run</c>, outside
+/// <para>The runs that server tabs start are outside
 /// <c>CollectionBackgroundService</c>'s collect-then-archive sequence. Collections run concurrently and only a reset excludes
 /// them, so this is a many-readers/one-writer gate on <see cref="SemaphoreSlim"/>.</para>
 /// </summary>
