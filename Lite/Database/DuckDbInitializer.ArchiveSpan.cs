@@ -417,7 +417,7 @@ public partial class DuckDbInitializer
     /// <summary>
     /// For each opted-in table of <paramref name="windows"/> not read as the hot table, the relation over the hot table and only the
     /// archive files that can hold a row at or after the table's earliest start (#11617). The folder is listed once per table,
-    /// after the generation is sampled. A view that removes copies, and a listing that throws, keep the view.
+    /// after the generation is sampled. A view that removes copies or leaves out files, and a listing that throws, keep the view.
     /// <paramref name="optedIn"/> holds the plan's decision for every opted-in table, with the files listed and kept (#11657).
     /// </summary>
     private Dictionary<string, (DateTime Start, string Relation)> ArchiveFileSourcesFor(
@@ -437,6 +437,12 @@ public partial class DuckDbInitializer
             if (ArchiveViewDedups(group.Key))
             {
                 optedIn[group.Key] = new ArchiveTableFiles(group.Key, ArchiveFilesOutcome.DedupView);
+                continue;
+            }
+
+            if (ArchiveReadKeepsTheView(group.Key))
+            {
+                optedIn[group.Key] = new ArchiveTableFiles(group.Key, ArchiveFilesOutcome.UnreadableFiles);
                 continue;
             }
 
@@ -466,7 +472,7 @@ public partial class DuckDbInitializer
     /// </summary>
     internal string? ArchiveFilesRelationFrom(string table, DateTime floorUtc)
     {
-        if (ArchiveViewDedups(table))
+        if (ArchiveReadKeepsTheView(table))
         {
             return null;
         }
@@ -532,7 +538,7 @@ public partial class DuckDbInitializer
     /// </summary>
     internal List<ArchiveFileStamp>? ArchiveFilesPickedAt(string table, DateTime floorUtc)
     {
-        if (ArchiveViewDedups(table))
+        if (ArchiveReadKeepsTheView(table))
         {
             return null;
         }
@@ -706,6 +712,9 @@ internal enum ArchiveFilesOutcome
 
     /// <summary>The archive view: the folder could not be listed.</summary>
     ListingFailed,
+
+    /// <summary>The archive view: it was built without the files that cannot be read.</summary>
+    UnreadableFiles,
 }
 
 /// <summary>
@@ -749,11 +758,12 @@ internal sealed class ArchiveTableFiles(string table, ArchiveFilesOutcome outcom
             ArchiveFilesOutcome.Cut => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{Table} {Kept} of {Listed} files"),
             ArchiveFilesOutcome.HotOnly => $"{Table} hot only",
             ArchiveFilesOutcome.DedupView => $"{Table} view (the view removes copies)",
+            ArchiveFilesOutcome.UnreadableFiles => $"{Table} view (it leaves out files that cannot be read)",
             _ => $"{Table} view (listing failed)",
         };
 
         /* A table that keeps the view anyway has nothing a statement could add to that. */
-        if (Outcome is ArchiveFilesOutcome.DedupView or ArchiveFilesOutcome.ListingFailed)
+        if (Outcome is ArchiveFilesOutcome.DedupView or ArchiveFilesOutcome.ListingFailed or ArchiveFilesOutcome.UnreadableFiles)
         {
             return text;
         }

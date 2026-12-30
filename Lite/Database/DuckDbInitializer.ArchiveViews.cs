@@ -177,6 +177,10 @@ public partial class DuckDbInitializer
     internal bool ArchiveViewReads(string table, List<string> globs)
         => _viewSources.TryGetValue(table, out var source) && source == (globs.Count == 0 ? "" : ParquetSourceSql(globs));
 
+    /// <summary>True when a read of <paramref name="table"/> keeps the <c>v_</c> view and never lists files itself: the view removes copies, or it was
+    /// built without the files that cannot be read (#12596), which a list of the folder would open again (#14192).</summary>
+    private bool ArchiveReadKeepsTheView(string table) => ArchiveViewDedups(table) || !_viewSources.ContainsKey(table);
+
     private async Task CreateArchiveViewsBodyAsync()
     {
         /* Runs before anything else, on the caller's thread: a test reads the lock state here, or throws to
