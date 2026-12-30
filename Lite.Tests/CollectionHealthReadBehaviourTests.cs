@@ -701,7 +701,7 @@ public sealed class CollectionHealthCancellationLogTests : IDisposable
         }
 
         Assert.True(queued, "the read never reached the lock wait");
-        var waits = System.Text.RegularExpressions.Regex.Matches(await System.IO.File.ReadAllTextAsync(logFile, TestContext.Current.CancellationToken),
+        var waits = System.Text.RegularExpressions.Regex.Matches(ReadProfile(logFile),
                 @"FinOps-ServerInventory-Store \(lock wait (\d+) ms")
             .Select(m => double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
         Assert.Contains(waits, ms => ms > 0);
