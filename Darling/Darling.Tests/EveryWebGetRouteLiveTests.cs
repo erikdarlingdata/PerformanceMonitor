@@ -318,6 +318,8 @@ public sealed class EveryWebGetRouteLiveTests
             SELECT {SweepId}, t.at, t.at - interval '1 hour', t.at, true, 2, 2, true, '[]', '[]'
             FROM (SELECT now() AT TIME ZONE 'UTC' AS at) AS t
             """, ct);
+        await ExecAsync(owner,
+            $"INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ({SqlServerId}, '{SqlServerName}', 'every-route-host')", ct);
         var proposalId = await ScalarAsync(owner, $$"""
             INSERT INTO config.agent_action_proposals (proposal_id, request_id, claim_no, agent, tool, server_id, target, target_key, binding, proposed_at, expires_at)
             VALUES (gen_random_uuid(), '{{requestId}}', 1, 'agent-a', 'kill_session', {{SqlServerId}}, '{}', repeat('a', 64), '{}', now(), now() + interval '1 hour')
