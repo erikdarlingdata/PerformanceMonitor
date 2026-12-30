@@ -81,6 +81,18 @@ public sealed class WebDagSectionTests
     }
 
     [Fact]
+    public void AReportingServerWithASharedName_CarriesItsAddress_OnTheLinkAndOnTheCard()
+    {
+        var run = Run();
+        Assert.Equal(["Sales Reporting (sql-a.example.com)", "Sales Reporting (sql-b.example.com)", "Billing"],
+            run.GetProperty("sharedLinks").EnumerateArray().Select(e => e.GetString()!));
+        var cards = run.GetProperty("sharedCards").EnumerateArray().Select(e => e.GetString()!).ToList();
+        Assert.Contains("sql-a.example.com", cards[0], System.StringComparison.Ordinal);
+        Assert.Contains("sql-b.example.com", cards[1], System.StringComparison.Ordinal);
+        Assert.DoesNotContain("example.com", cards[2], System.StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AForwarderRowWithNoRemoteGroup_ShowsTheDagAndLocalGroupOnly_AndALagOfZeroOnADownLinkSaysSo()
     {
         var text = Run().GetProperty("fwdText").EnumerateArray().Select(e => e.GetString()!).ToList();

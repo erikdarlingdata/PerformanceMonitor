@@ -331,7 +331,8 @@ try {
       cards: [card(1, "Sales Reporting", "sql-a.example.com", []), card(2, "Sales Reporting", "sql-b.example.com", []), card(3, "Billing", "sql-c.example.com", [])],
       tags: [],
     };
-    const paint = () => side.paintServerList(list, pair, null);
+    let fleet = pair;
+    const paint = () => side.paintServerList(list, fleet, null);
     const rows = () => list.children.map((n) => ({ key: n.dataset.server, text: n.textContent, title: n.attrs.title ?? null }));
     side.initSidebarSearch(host, paint);
     paint();
@@ -340,8 +341,16 @@ try {
     input.value = "sql-b";
     fire(input, "input");
     out.searched = rows();
-    /* The Fleet page's card titles write the label in one piece, so a pasted title finds its card. */
-    out.byTitle = pair.cards.filter((c) => groups.cardMatches(c, "Sales Reporting (sql-b.example.com)")).map((c) => c.server_name);
+    /* The Fleet page's card titles write the label in one piece, so a pasted title finds its server. */
+    const found = (term) => {
+      input.value = term;
+      fire(input, "input");
+      return rows().map((r) => r.key);
+    };
+    out.byTitle = found("Sales Reporting (sql-b.example.com)");
+    /* The third server's own name is the first one's name with its address, so both labels get the address once more. */
+    fleet = { cards: [card(4, "Prod", "host-a", []), card(5, "Prod", "host-b", []), card(6, "Prod (host-a)", "host-c", [])], tags: [] };
+    out.byLongTitle = found("Prod (host-a) (host-a)");
   } else {
     throw new Error("unknown scenario " + scenario);
   }

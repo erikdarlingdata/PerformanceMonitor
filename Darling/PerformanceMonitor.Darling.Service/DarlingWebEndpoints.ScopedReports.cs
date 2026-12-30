@@ -117,7 +117,7 @@ public static partial class DarlingWebEndpoints
             {
                 ["band_transitions"] = JsonSerializer.SerializeToNode(verdicts
                     .Where(verdict => verdict.PreviousBand is not null && verdict.Band != verdict.PreviousBand)
-                    .Select(verdict => new { server = verdict.ServerName, from = verdict.PreviousBand, to = verdict.Band, reason = verdict.BandReason })),
+                    .Select(verdict => new { server = verdict.ServerName, server_id = verdict.ServerId, from = verdict.PreviousBand, to = verdict.Band, reason = verdict.BandReason })),
                 ["new_servers"] = JsonSerializer.SerializeToNode(verdicts
                     .Where(verdict => run.PreviousSweepId is not null && verdict.PreviousBand is null)
                     .Select(verdict => verdict.ServerName)),

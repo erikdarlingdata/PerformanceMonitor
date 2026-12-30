@@ -91,4 +91,9 @@ out.fwdText = texts(modules.ag.distributedSection(fwdRows, fwd));
 out.heading = all(section).filter((n) => n.tag === "h3").map((n) => n.textContent);
 out.text = texts(section);
 out.truncated = texts(modules.ag.distributedSection(rows, { distributed_ags_truncated: true, distributed_ags_total: 7 })).filter((t) => t.includes("not shown"));
+/* #14157: two servers share a display name. */
+const sharing = [["sql-a.example.com", "Sales Reporting"], ["sql-b.example.com", "Sales Reporting"], ["sql-c.example.com", "Billing"]]
+  .map(([server_name, display_name], i) => ({ server_id: i + 1, server_name, display_name }));
+out.sharedLinks = modules.ag.dagLinkRows({ distributed_ags: sharing.map((s) => view({ server_name: s.server_name })) }, sharing).map((r) => r.reported_by);
+out.sharedCards = sharing.map((s) => modules.ag.viewSubtitle({ server_name: s.server_name, collection_time: "2026-12-01T12:00:00Z" }, sharing));
 console.log(JSON.stringify(out));

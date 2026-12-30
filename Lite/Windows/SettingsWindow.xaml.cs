@@ -22,6 +22,7 @@ using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Helpers;
+using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitor.Ui;
 using PerformanceMonitor.Common;
@@ -1464,7 +1465,8 @@ public partial class SettingsWindow : Window
     private void ReviewAgentNotesButton_Click(object sender, RoutedEventArgs e)
     {
         if (_noteStore == null) return;
-        var window = new InvestigationNotesWindow(_noteStore) { Owner = this };
+        var window = new InvestigationNotesWindow(_noteStore,
+            () => ServerConnection.SharedNames(_serverManager.GetAllServers(), s => s.DisplayNameWithIntent)) { Owner = this };
         window.ShowDialog();
     }
 

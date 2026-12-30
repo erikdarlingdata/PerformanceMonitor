@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -104,10 +105,11 @@ public sealed partial class ViewerDataService
 /// <summary>One row of the Agent changes grid (#5917).</summary>
 public sealed class AgentChangeViewRow
 {
-    public AgentChangeViewRow(AgentChangeRow row)
+    public AgentChangeViewRow(AgentChangeRow row, SharedServerNames? names = null)
     {
         ArgumentNullException.ThrowIfNull(row);
         Row = row;
+        Server = (names ?? SharedServerNames.None).LabelOf(row.ServerId, row.ServerLabel);
     }
 
     /// <summary>The store row.</summary>
@@ -120,7 +122,8 @@ public sealed class AgentChangeViewRow
 
     public string WhenDisplay => ViewerTimeHelper.FormatFleetWide(Row.CalledAtUtc, "yyyy-MM-dd HH:mm");
 
-    public string Server => Row.ServerLabel;
+    /// <summary>The server's name, with its address when another server has that name (#14157).</summary>
+    public string Server { get; }
 
     /// <summary>The kind word, in plain words for the two plan force kinds (#5632) and as journaled for the rest.</summary>
     public string Kind => Row.Kind switch
@@ -169,10 +172,11 @@ public sealed class AgentChangeViewRow
 /// <summary>One row of the refusals grid (#5917).</summary>
 public sealed class AgentRefusalViewRow
 {
-    public AgentRefusalViewRow(AgentRefusalRow row)
+    public AgentRefusalViewRow(AgentRefusalRow row, SharedServerNames? names = null)
     {
         ArgumentNullException.ThrowIfNull(row);
         Row = row;
+        Server = (names ?? SharedServerNames.None).LabelOf(row.ServerId, row.ServerLabel);
     }
 
     public AgentRefusalRow Row { get; }
@@ -182,7 +186,8 @@ public sealed class AgentRefusalViewRow
 
     public string WhenDisplay => ViewerTimeHelper.FormatFleetWide(Row.AtUtc, "yyyy-MM-dd HH:mm");
 
-    public string Server => Row.ServerLabel;
+    /// <summary>The server's name, with its address when another server has that name (#14157).</summary>
+    public string Server { get; }
 
     public string Tool => Row.Tool ?? "";
 
@@ -190,5 +195,6 @@ public sealed class AgentRefusalViewRow
 
     public string Code => Row.Code ?? "";
 
-    public static IReadOnlyList<AgentRefusalViewRow> From(IEnumerable<AgentRefusalRow> rows) => rows.Select(r => new AgentRefusalViewRow(r)).ToList();
+    public static IReadOnlyList<AgentRefusalViewRow> From(IEnumerable<AgentRefusalRow> rows, SharedServerNames names) =>
+        rows.Select(r => new AgentRefusalViewRow(r, names)).ToList();
 }
