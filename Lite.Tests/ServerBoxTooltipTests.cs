@@ -50,7 +50,8 @@ public sealed class ServerBoxTooltipTests : IDisposable
 
             var recommendations = new RecommendationsTab();
             recommendations.ServerSelector.ItemsSource = servers;
-            var schedules = new CollectorScheduleEditorWindow(new ScheduleManager(_configDir), manager, "other", "Other");
+            var schedules = new CollectorScheduleEditorWindow(new ScheduleManager(_configDir), manager,
+                new ServerConnection { ServerName = "other", DisplayName = "Other" });
             try
             {
                 object?[] Tips(string address)
