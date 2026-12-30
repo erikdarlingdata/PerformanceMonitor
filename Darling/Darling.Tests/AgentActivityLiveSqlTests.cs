@@ -26,7 +26,7 @@ public sealed class AgentActivityLiveSqlTests
 {
     /* The ensure and the read under test run over the main pair, which the leg sets to the monitoring login. The login and the final
        clean-up are scaffolding and take the admin pair when it is set, and the main pair when it is not. */
-    private static string? ConnectionString(bool admin = false)
+    internal static string? ConnectionString(bool admin = false)
     {
         var host = Environment.GetEnvironmentVariable("DARLING_TEST_SQL");
         if (string.IsNullOrWhiteSpace(host) || Environment.GetEnvironmentVariable("DARLING_TEST_SQL_READONLY") == "1")

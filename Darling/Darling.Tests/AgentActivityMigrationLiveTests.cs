@@ -53,6 +53,38 @@ VALUES
         Assert.Equal([new AgentLogin(renamed, "new_name"), new AgentLogin(fleet, "fleet_agent")], await AgentIdentityStore.ReadLoginsForServerAsync(store, 1, 30, ct));
     }
 
+    [Fact]
+    public async Task AMarkBySid_FollowsTheSid_AndNeverALoginThatTookItsName()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run this live test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var bySid = await AgentIdentityStore.MarkAsync(store, 1, "agent", AgentIdentity.Login, [1], "test", null, 30, ct);
+        var byName = await AgentIdentityStore.MarkAsync(store, 1, "named", AgentIdentity.Login, null, "test", null, 30, ct);
+        Task CaptureAsync(int day, long identity, params (string RowType, string Name)[] rows) => ExecAsync(connection, $@"
+INSERT INTO collect.agent_permission_snapshots
+    (collection_id, collection_time, server_id, server_name, identity_id, principal_name, identity_kind, grant_set_hash, row_type, database_name,
+     permission_name, permission_state, class_desc, schema_name, object_name, column_name, major_id, minor_id)
+VALUES {string.Join(", ", rows.Select(r => $"({day}, '2030-01-{day:00}', 1, 's', {identity}, 'p', 'login', 'h', '{r.RowType}', '', '', '', '', '', '{r.Name}', '', 0, 0)"))}", ct);
+        async Task<AgentLogin?> LoginAsync(long identity) => (await AgentIdentityStore.ReadLoginsForServerAsync(store, 1, 30, ct)).SingleOrDefault(l => l.IdentityId == identity);
+
+        await CaptureAsync(1, bySid, (AgentGrant.Principal, "0x01"), (AgentGrant.LoginName, "agent_renamed"));
+        Assert.Equal("agent_renamed", (await LoginAsync(bySid))?.LoginName);
+
+        /* A mark moved to another sid does not use the name that belongs to the first one. */
+        Assert.Equal(bySid, await AgentIdentityStore.MarkAsync(store, 1, "agent", AgentIdentity.Login, [2], "test", null, 30, ct));
+        Assert.Equal("agent", (await LoginAsync(bySid))?.LoginName);
+
+        /* The sid is gone, so a login of the marked name is another one. A mark by name has only the name. */
+        await CaptureAsync(2, bySid, (AgentGrant.Absent, ""));
+        await CaptureAsync(2, byName, (AgentGrant.Absent, ""));
+        Assert.Null(await LoginAsync(bySid));
+        Assert.Equal("named", (await LoginAsync(byName))?.LoginName);
+    }
+
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection);

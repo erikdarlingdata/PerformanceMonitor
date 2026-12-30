@@ -147,7 +147,7 @@ public sealed class DropXeSessionsPerInstallTests
     [Theory]
     [InlineData(XeSessionScope.Server, "FROM sys.server_event_sessions AS ses", "ses")]
     [InlineData(XeSessionScope.Database, "FROM sys.database_event_sessions AS des", "des")]
-    public void TheFindOfOtherInstalls_MatchesTheFivePerInstallShapes_WithTheUnderscoresEscaped(XeSessionScope scope, string from, string alias)
+    public void TheFindOfOtherInstalls_MatchesThePerInstallShapes_WithTheUnderscoresEscaped(XeSessionScope scope, string from, string alias)
     {
         var sql = DarlingXeSessionCleanup.ComposeFindOthersSql(scope);
 
@@ -156,7 +156,7 @@ public sealed class DropXeSessionsPerInstallTests
         Assert.Contains("SELECT /* PerformanceMonitorDarling */", sql, StringComparison.Ordinal);
         var patterns = Regex.Matches(sql, "N'([^']*)'").Select(m => m.Groups[1].Value).ToArray();
         Assert.Equal(
-            new[] { "PerformanceMonitor[_]%[_]LongQueryCompletions", "PerformanceMonitor[_]%[_]Deadlock", "PerformanceMonitor[_]%[_]BlockedProcess", "PerformanceMonitor[_]%[_]Attention", "PerformanceMonitor[_]%[_]SchemaChanges" },
+            new[] { "PerformanceMonitor[_]%[_]LongQueryCompletions", "PerformanceMonitor[_]%[_]Deadlock", "PerformanceMonitor[_]%[_]BlockedProcess", "PerformanceMonitor[_]%[_]Attention", "PerformanceMonitor[_]%[_]AgentActivity", "PerformanceMonitor[_]%[_]SchemaChanges" },
             patterns);
         foreach (var pattern in patterns)
         {
