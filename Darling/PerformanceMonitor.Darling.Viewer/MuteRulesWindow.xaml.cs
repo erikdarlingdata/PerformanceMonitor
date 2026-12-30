@@ -233,7 +233,7 @@ public sealed class MuteRuleViewRow
         ArgumentNullException.ThrowIfNull(rule);
         ArgumentNullException.ThrowIfNull(names);
         Rule = rule;
-        ServerName = rule.ServerName is { } name ? names.LabelOf(rule.ServerId, name) : null;
+        ServerName = rule.ServerName is { } name ? names.CurrentLabelOf(rule.ServerId, name) : null;
         ScheduleDisplay = ScheduleAt(rule, DateTime.UtcNow);
     }
 

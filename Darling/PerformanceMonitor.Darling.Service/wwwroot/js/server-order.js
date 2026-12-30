@@ -71,15 +71,17 @@ export function distinctLabels(options) {
  */
 export function sharedNames(rows) {
   const all = (rows || []).map((r) => ({ id: r.server_id, value: r.server_name, label: r.display_name || r.server_name }));
-  const shared = new Map();
+  const known = new Map();
   distinctLabels(all).forEach((o, i) => {
-    if (o.label === all[i].label) return;
-    for (const key of [o.id, o.value]) if (key != null) shared.set(key, { name: all[i].label, label: o.label });
+    for (const key of [o.id, o.value]) if (key != null) known.set(key, { name: all[i].label, label: o.label });
   });
-  return (key, name) => {
-    const server = shared.get(key);
+  const labelOf = (key, name) => {
+    const server = known.get(key);
     return server && server.name === name ? server.label : name;
   };
+  /* For a row that acts on a server, such as a mute rule: the label of today, also after a rename. */
+  labelOf.current = (key, savedName) => (known.has(key) ? known.get(key).label : savedName);
+  return labelOf;
 }
 
 function withAddresses(options) {

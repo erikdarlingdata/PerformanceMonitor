@@ -290,7 +290,7 @@ export async function renderMuteRules(main, query) {
   const formBox = el("div", {});
   const listBox = el("div", {});
   mount(main, [headEl, formBox, listBox]);
-  live = { main, headEl, formBox, listBox, canEdit, rules: [], nameOf: (id, name) => name };
+  live = { main, headEl, formBox, listBox, canEdit, rules: [], nameOf: null };
   if (newBtn) newBtn.addEventListener("click", () => openForm({ mode: "create", values: {} }));
 
   /* A deep link from Alert History opens the create form pre-filled, once per distinct query. */
@@ -353,7 +353,7 @@ export function scheduleCell(r) {
 function scopeText(r, nameOf) {
   const summary = r.match_summary || "Every alert";
   if (r.server_id == null || !r.server_name) return summary;
-  return summary.replace("on " + r.server_name, () => "on " + nameOf(r.server_id, r.server_name));
+  return summary.replace("on " + r.server_name, () => "on " + nameOf.current(r.server_id, r.server_name));
 }
 
 function ruleRow(r, { canEdit, nameOf }) {

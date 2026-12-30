@@ -16,7 +16,7 @@ namespace PerformanceMonitor.Common;
 /// The web pages' twin is <c>sharedNames</c> in <c>server-order.js</c>.</summary>
 public sealed class SharedServerNames
 {
-    private readonly Dictionary<int, (string Name, string Label)> _shared = new();
+    private readonly Dictionary<int, (string Name, string Label)> _servers = new();
 
     private SharedServerNames()
     {
@@ -35,10 +35,7 @@ public sealed class SharedServerNames
         var names = new SharedServerNames();
         for (var i = 0; i < all.Count; i++)
         {
-            if (labels[i] != all[i].Name)
-            {
-                names._shared.TryAdd(all[i].ServerId, (all[i].Name, labels[i]));
-            }
+            names._servers.TryAdd(all[i].ServerId, (all[i].Name, labels[i]));
         }
 
         return names;
@@ -47,7 +44,13 @@ public sealed class SharedServerNames
     /// <summary>What a row shows: its name, with the server's address when another server has that name. A row whose server is not in the
     /// list, or that carries another name than the list does, keeps its name.</summary>
     public string LabelOf(int? serverId, string name) =>
-        serverId is int id && _shared.TryGetValue(id, out var server) && string.Equals(server.Name, name, StringComparison.OrdinalIgnoreCase)
+        serverId is int id && _servers.TryGetValue(id, out var server) && server.Label != server.Name
+            && string.Equals(server.Name, name, StringComparison.OrdinalIgnoreCase)
             ? server.Label
             : name;
+
+    /// <summary>What a row that acts on a server shows, such as a mute rule: the server's label of today, also when the server was renamed after
+    /// the row was saved. The saved name stays for a server that is not in the list.</summary>
+    public string CurrentLabelOf(int? serverId, string savedName) =>
+        serverId is int id && _servers.TryGetValue(id, out var server) ? server.Label : savedName;
 }
