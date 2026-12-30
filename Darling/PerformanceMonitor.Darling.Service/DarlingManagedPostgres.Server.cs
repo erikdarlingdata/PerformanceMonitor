@@ -67,14 +67,33 @@ public sealed partial class DarlingManagedPostgres
     private string PreviousRuntimeHint()
         => Path.Combine(DarlingStoreUpgrade.PreviousRuntimeRootFor(_runtimeRoot), "pgsql");
 
+    /// <summary>
+    /// <see cref="RunToolAsync"/> for a step of the bootstrap: a held program file throws a failure the bootstrap retries
+    /// (#14080). The major upgrade calls <see cref="RunToolAsync"/> itself, because it reverts on any failed tool.
+    /// </summary>
+    private static async Task<(int ExitCode, string Output)> RunBootstrapToolAsync(
+        string exePath, string arguments, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var result = await RunToolAsync(exePath, arguments, timeout, cancellationToken);
+        if (DarlingToolExitCode.IsFileHeld(result.ExitCode))
+        {
+            throw new ManagedStoreStartException(
+                $"{Path.GetFileName(exePath)} could not run (exit code {DarlingToolExitCode.Describe(result.ExitCode)})." +
+                DarlingToolExitCode.Diagnose(result.ExitCode, exePath),
+                mayPass: true);
+        }
+
+        return result;
+    }
+
     /// <summary>The bundled runtime's PostgreSQL major, from the binaries themselves rather than from a
     /// manifest that could disagree with what is on disk. The probe's exit code rides out alongside it
     /// (#2186): when the answer is "unidentifiable", that code is the ONLY evidence of why, and the
     /// refusal that consumes it used to have to assert the reason instead of showing it.</summary>
     [SupportedOSPlatform("windows")]
-    private static async Task<(int? Major, int ExitCode)> ReadRuntimeMajorAsync(string binDirectory, CancellationToken cancellationToken)
+    internal static async Task<(int? Major, int ExitCode)> ReadRuntimeMajorAsync(string binDirectory, CancellationToken cancellationToken)
     {
-        var (exitCode, output) = await RunToolAsync(
+        var (exitCode, output) = await RunBootstrapToolAsync(
             Path.Combine(binDirectory, "pg_ctl.exe"), "--version", s_statusTimeout, cancellationToken);
         return (exitCode == 0 ? DarlingStoreUpgrade.ParsePostgresMajor(output) : null, exitCode);
     }
@@ -106,10 +125,10 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>pg_ctl status: 0 = a postmaster is running on this data directory, 3 = not running, 4 = bad/inaccessible data directory.</summary>
-    private async Task<bool> IsRunningAsync(string binDirectory, CancellationToken cancellationToken)
+    internal async Task<bool> IsRunningAsync(string binDirectory, CancellationToken cancellationToken)
     {
         var pgCtl = Path.Combine(binDirectory, "pg_ctl.exe");
-        var (exitCode, output) = await RunToolAsync(
+        var (exitCode, output) = await RunBootstrapToolAsync(
             pgCtl,
             $"status -D \"{_dataDirectory}\"",
             s_statusTimeout,
