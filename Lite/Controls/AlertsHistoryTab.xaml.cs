@@ -50,8 +50,8 @@ public partial class AlertsHistoryTab : UserControl
     /* #4766: the clock of the open server tab for a server id, or null when that server has no tab open. */
     private Func<int, ServerClock?> _openTabClock = _ => null;
 
-    /// <summary>The configured servers' addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
-    internal Func<IReadOnlyDictionary<int, string>>? ServerAddresses { get; set; }
+    /// <summary>The configured servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
 
     public MuteRuleService? MuteRuleService { get; set; }
 
@@ -152,6 +152,7 @@ public partial class AlertsHistoryTab : UserControl
     /// rows the grid shows. Split out of the load so a test can drive it with rows (#5542 L6).</summary>
     internal int ShowAlerts(List<AlertHistoryRow> alerts)
     {
+        PopulateServerFilter(alerts); // first: it names the rows that the grid then sorts and filters
         _serversSeen.UnionWith(alerts.Select(a => a.ServerId));
         foreach (var row in alerts)
         {
@@ -218,7 +219,6 @@ public partial class AlertsHistoryTab : UserControl
             _lastRefreshed = DateTime.UtcNow;
             UpdateStaleDataIndicator();
 
-            PopulateServerFilter(alerts);
             ClearFailure(fromAction: false);
         }
         catch (Exception ex)
@@ -310,7 +310,7 @@ public partial class AlertsHistoryTab : UserControl
     }
 
     /// <summary>
-    /// Brings the Server filter combo up to date after a read (#7211). The list only grows
+    /// Brings the Server filter combo up to date after a read (#7211), and gives the rows the names it shows (#14148). The list only grows
     /// (<see cref="JobHistoryFilterChoices.MergeServers"/>, #5703), so a narrowed read never removes a choice.
     /// A pick that cannot be found falls back to "All Servers" rather than leaving the combo blank.
     /// </summary>
@@ -333,7 +333,15 @@ public partial class AlertsHistoryTab : UserControl
             alerts.Select(a => new JobHistoryFilterChoices.ServerChoice(a.ServerId, a.ServerName ?? string.Empty)));
 
         /* The item keeps the plain name in DataContext, because the next read merges by it. */
-        var labels = JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke());
+        var labels = JobHistoryFilterChoices.ServerLabels(servers, RegisteredServers?.Invoke());
+
+        /* A row whose own name is not the choice's name keeps its own. */
+        var labelOf = servers.Zip(labels).ToDictionary(p => p.First, p => p.Second);
+        foreach (var row in alerts)
+        {
+            if (labelOf.TryGetValue(new JobHistoryFilterChoices.ServerChoice(row.ServerId, row.ServerName), out var label)) row.ServerLabel = label;
+        }
+
         var newIds = servers.Select(s => s.ServerId.ToString()).ToList();
         var existingIds = offered.Select(o => o.ServerId.ToString()).ToList();
         if (newIds.SequenceEqual(existingIds) && ServerFilterComboBox.SelectedIndex >= 0

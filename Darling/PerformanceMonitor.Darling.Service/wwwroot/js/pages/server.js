@@ -52,6 +52,7 @@ import { captionStrip, el, mount, apiGet, apiGetFleet, setChartDataStart, onPage
 import { forgetHeaderHeight, forgetNoteHeight, getDatabaseFilter, hasDatabaseFilter, isEngineEdition, isNoteHeight, isRememberedPostgres, isRememberedReason, rememberEngine, rememberEngineEdition, rememberHeaderHeight, rememberHeaderHeightAt, rememberNoteHeight, rememberReason, rememberedEngineEdition, rememberedHeaderHeight, rememberedHeaderHeightAt, rememberedNoteHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter, isDatabaseFilterOpen } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
+import { distinctLabels } from "../server-order.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
 import { metricBands, metricBandsPending } from "./fleet.js";
 import { timeRangePicker, DEFAULT_REACH_HOURS } from "../time-range-picker.js";
@@ -455,7 +456,7 @@ export function renderServer(main, server, tabId, opts) {
   /* #8554: true while the panels and the tab bar on screen are the default set's, drawn before the card arrived (#11969). */
   let beforeCard = false;
   if (remembered) {
-    fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, remembered.card, remembered.reason);
+    fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, remembered.card, remembered.reason, remembered.heading);
     fillDatabaseFilter(dbSlot, server, remembered.card);
     painted = paintTabsKeeping(keep, tabsSlot, server, tabId, remembered.card, inPlace);
     paintedOffline = serverIsOffline(server);
@@ -508,7 +509,7 @@ export function renderServer(main, server, tabId, opts) {
       if (card && found && !found.canonical && found.kind !== "failed") {
         const exactName = cardRouteName(card);
         if (exactName && exactName !== server) {
-          lastCard.set(exactName, { card, reason, at: Date.now() });
+          lastCard.set(exactName, { card, reason, heading: found.heading, at: Date.now() });
           rememberEngine(exactName, isPostgresTarget(card));
           rememberReason(exactName, !!reason);
           rememberServerId(exactName, card.server_id);
@@ -544,13 +545,13 @@ export function renderServer(main, server, tabId, opts) {
       }
 
       if (card) {
-        lastCard.set(server, { card, reason, at: Date.now() });
+        lastCard.set(server, { card, reason, heading: found.heading, at: Date.now() });
         rememberEngine(server, isPostgresTarget(card));
         rememberReason(server, !!reason);
         rememberServerId(server, card.server_id);
         rememberEngineEdition(server, card.engine_edition);
       }
-      fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);
+      fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason, found.heading);
       if (card) rememberBandHeight(whySlot, server);
       fillDatabaseFilter(dbSlot, server, card);
       if (card && !isDatabaseFilterOpen()) rememberHeaderHeightAt(headHeightKey(server), head.offsetHeight, pageWidth());
@@ -947,7 +948,7 @@ function loadServerCard(server, onCard) {
        stapled onto the card object — and a server outside the ranking has none, which stays a null here
        rather than becoming a sentence invented in the browser. */
     const ranked = (res.data.worst_servers || []).find((w) => w.display_name === server);
-    onCard(card, ranked && ranked.reason ? ranked.reason : null, found);
+    onCard(card, ranked && ranked.reason ? ranked.reason : null, { ...found, heading: headingOf(res.data.cards, card) });
   })();
 }
 
@@ -977,6 +978,13 @@ export function resolveFleetCard(cards, name) {
   if (partial.length === 1) return one("partial", partial);
   if (partial.length > 1) return many(partial);
   return { kind: "none", card: null, matches: [] };
+}
+
+/** The heading of a card's page: its display name, with the address when another card has the same one. Null when there is no card or no name. */
+function headingOf(cards, card) {
+  if (!card || !card.display_name) return null;
+  const named = distinctLabels(cards.map((c) => ({ card: c, label: c.display_name, address: c.server_name })));
+  return named.find((o) => o.card === card).label;
 }
 
 /** The route name a card is opened by from the sidebar and the fleet page: its storage name, else its display name. */
@@ -1013,14 +1021,14 @@ function unknownServerText(name, found) {
  * rendered by fleet.js's own metricBands so there is one implementation rather than two, the reason is the same
  * sentence the fleet page shows, and the engine is the token the store recorded. A server outside the ranking
  * gets the chips and no sentence, because inventing one here is the second derivation this comment refuses. */
-export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason) {
+export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason, heading) {
   if (!card) return;
 
-  /* The title names the server the way the sidebar, the fleet cards and every other page do: by display name.
+  /* The title names the server the way the sidebar and the pickers do: by display name, with the address when two servers share it (headingOf).
      The route, the sidebar link and every /api/read call keep the KEY (for an Azure SQL Database that is
      "host:database"), so only the words on screen change. A card with no display name leaves the key already
      in the heading. */
-  if (card.display_name) title.textContent = card.display_name;
+  if (heading) title.textContent = heading;
 
   /* #7726: the unreachable-since reason has no seconds; the card's connect_down_since has them, so the strip prints the tile's own time. */
   const sinceOpts = { minutes: true, since: card.connect_down_since || null };

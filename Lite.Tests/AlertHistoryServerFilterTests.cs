@@ -50,9 +50,15 @@ public sealed class AlertHistoryServerFilterTests
     {
         StaTestThread.Run(() =>
         {
-            var tab = new AlertsHistoryTab { ServerAddresses = () => new Dictionary<int, string> { [1] = "host-a", [2] = "host-b" } };
+            var registered = new Dictionary<int, (string, string)> { [1] = ("Prod", "host-a") };
+            var tab = new AlertsHistoryTab { RegisteredServers = () => registered };
             tab.PopulateServerFilter([Row(1, "Prod")]);
             Assert.Equal(["All Servers", "Prod"], Names(tab));
+
+            /* The second server is registered and has no alert yet. */
+            registered[2] = ("Prod", "host-b");
+            tab.PopulateServerFilter([Row(1, "Prod")]);
+            Assert.Equal(["All Servers", "Prod (host-a)"], Names(tab));
 
             tab.PopulateServerFilter([Row(1, "Prod"), Row(2, "Prod")]);
             tab.ServerFilterComboBox.SelectedIndex = 2;

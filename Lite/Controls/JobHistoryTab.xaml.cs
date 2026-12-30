@@ -37,8 +37,8 @@ public partial class JobHistoryTab : UserControl
     /// alone name the servers.</summary>
     internal Func<IReadOnlyDictionary<int, string>>? OfferedServers { get; set; }
 
-    /// <summary>The configured servers' addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
-    internal Func<IReadOnlyDictionary<int, string>>? ServerAddresses { get; set; }
+    /// <summary>The configured servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
     private Func<IReadOnlyDictionary<int, ServerClock>>? _openTabClocks;
     private DataGridFilterManager<JobHistoryRow>? _filterManager;
     private readonly ScopedLoadGenerations _loads = new();
@@ -154,7 +154,7 @@ public partial class JobHistoryTab : UserControl
     /// Puts one load's rows on the grid. Synchronous on purpose: <see cref="JobHistoryLoadSteps.BindWhenCurrentAsync{T}"/> runs it
     /// straight after the last supersede check, with nothing awaited between (#5703).
     /// </summary>
-    private void BindRows(List<JobHistoryRow> all, IReadOnlyDictionary<int, ServerClock> readClocks)
+    internal void BindRows(List<JobHistoryRow> all, IReadOnlyDictionary<int, ServerClock> readClocks)
     {
         foreach (var (id, readClock) in readClocks)
         {
@@ -627,6 +627,7 @@ public partial class JobHistoryTab : UserControl
             PopulateCategoryFilter(rows);
         });
 
+    /// <summary>Brings the Server filter up to date with a read, and gives the read's rows the names it shows (#14148).</summary>
     private void PopulateServerFilter(List<JobHistoryRow> rows)
     {
         /* #5703: the choices only grow (JobHistoryFilterChoices.MergeServers): those already on offer, every configured server (a read that
@@ -652,7 +653,15 @@ public partial class JobHistoryTab : UserControl
             .ToList();
 
         /* The item keeps the plain name in DataContext, because the next read merges by it. */
-        var labels = JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke());
+        var labels = JobHistoryFilterChoices.ServerLabels(servers, RegisteredServers?.Invoke());
+
+        /* A row whose own name is not the choice's name keeps its own. */
+        var labelOf = servers.Zip(labels).ToDictionary(p => p.First, p => p.Second);
+        foreach (var row in rows)
+        {
+            if (labelOf.TryGetValue(new JobHistoryFilterChoices.ServerChoice(row.ServerId, row.ServerName), out var label)) row.ServerLabel = label;
+        }
+
         var newIds = servers.Select(s => s.ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
         if (newIds.SequenceEqual(existingIds) && labels.SequenceEqual(ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Content))) return;
 

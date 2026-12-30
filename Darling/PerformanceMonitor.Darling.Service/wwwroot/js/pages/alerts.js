@@ -24,7 +24,7 @@
  */
 
 import { countWord } from "../plain-text.js";
-import { el, mount, readTool, apiSend, buildQuery, loadingStrip, errorStrip, emptyStrip, dataClaimStrip, plainEmptyStrip, noticeStrip, disclosure,
+import { el, mount, readTool, apiGetFleet, apiSend, buildQuery, loadingStrip, errorStrip, emptyStrip, dataClaimStrip, plainEmptyStrip, noticeStrip, disclosure,
          ALERT_STATE_LABELS, applyFormat, alertDeliveryState, alertValueText, parseUtc, localizeAlertDetail, rowsUnder, storeHash, NO_MESSAGE_TEXT_PREFIX, isStateZero, fmtStatusWord } from "../util.js";
 import { VIZ, reapplyGridSort, gridRowOf, gridRowShown } from "../panels.js";
 import { copyText } from "../grid-tools.js";
@@ -54,7 +54,7 @@ function stateOrRaw(a, key) {
 
 const ALERT_COLUMNS = [
   { key: "alert_time", label: "Time", format: "time" },
-  { key: "server_name", label: "Server" },
+  { key: "server_name", label: "Server", sortValue: shownServer, display: (a) => shownServer(a) || null, copyValue: shownServer },
   { key: "metric_name", label: "Alert Type" },
   { key: "severity", label: "Severity", sortValue: (a) => (a.severity == null ? null : (SEVERITY_RANK[a.severity] ?? 9)), render: (a) => severityCell(a) },
   { key: "current_value", label: "Value", format: "num1", display: (a) => alertValueText(a, "current_value", bareNumber), copyValue: (a) => stateOrRaw(a, "current_value") },
@@ -537,6 +537,9 @@ export function trimAlertsToStart(alerts, startMs) {
  * list even when that read fails or no longer names it, so the choice stays visible. */
 let serverNames = [];
 
+/* server_id to registry server_name, from the fleet cards: an alert row carries the id and a display name, and list_servers has no id. */
+let serverKeyById = new Map();
+
 function serverRowsOf(data) {
   if (Array.isArray(data)) return data;
   if (data && Array.isArray(data.servers)) return data.servers;
@@ -547,8 +550,42 @@ async function loadServerNames() {
   const res = await readTool("list_servers", {});
   if (res.kind === "error" || res.kind === "empty") return;
   serverNames = distinctLabels(orderServers(serverRowsOf(res.data))
-    .map((r) => ({ name: r.server_name, address: r.server_name, label: r.display_name || r.server_name }))
+    .map((r) => ({ name: r.server_name, address: r.server_name, label: r.display_name || r.server_name, display: r.display_name || r.server_name }))
     .filter((r) => r.name));
+}
+
+/* The fleet read is the store's widest, so it is sent only when two servers share a name. */
+async function loadServerKeys() {
+  if (!serverNames.some((r) => r.label !== r.display)) return;
+  const res = await apiGetFleet();
+  if (res.kind !== "data") return;
+  serverKeyById = new Map((res.data.cards || []).map((c) => [c.server_id, c.server_name]));
+}
+
+/* The server as a row shows it: its name, with the address when another server has the same one. An investigation request names its server by
+   instance_name. A row of a server that is not in the list, or that carries another name than the list's, keeps its name. */
+function shownServer(row) {
+  const key = row.instance_name || serverKeyById.get(row.server_id);
+  const known = key ? serverNames.find((r) => r.name === key) : null;
+  return known && known.display === row.server_name ? known.label : row.server_name;
+}
+
+function matchesServerText(row, q) {
+  return [row.server_name, shownServer(row)].some((s) => String(s || "").toLowerCase().includes(q));
+}
+
+/* The fleet cards can land after the table is drawn. The rows whose server text they change are built again, the others keep their nodes.
+   With no table, a server search that found nothing is matched again. */
+function redrawSharedNames(state) {
+  if (!state.alerts.length) return;
+  for (const [key, tr] of state.rowMap || []) {
+    const row = gridRowOf(tr);
+    if (!row || shownServer(row) === row.server_name) continue;
+    tr.remove();
+    state.rowMap.delete(key);
+  }
+  drawAlerts(state);
+  updateDismissBar(state);
 }
 
 function pickerOptions(items) {
@@ -626,7 +663,7 @@ function updateDismissBar(state) {
  * instead of keeping a second copy of the filter rule (#7919). */
 function visibleRows(state) {
   const q = state.filter.value.trim().toLowerCase();
-  const rows = q ? state.alerts.filter((a) => String(a.server_name || "").toLowerCase().includes(q)) : state.alerts;
+  const rows = q ? state.alerts.filter((a) => matchesServerText(a, q)) : state.alerts;
   if (!state.tbody) return rows;
   const shown = new Set();
   for (const tr of state.tbody.children) {
@@ -766,6 +803,8 @@ export async function renderAlerts(main) {
   });
 
   mount(tableBox, loadingStrip("Loading alerts…"));
+  const mounted = live;
+  loadServerKeys().then(() => redrawSharedNames(mounted));
   await refreshAlerts(live);
 }
 
@@ -780,7 +819,7 @@ const INVESTIGATION_HOURS = 168;
 
 const INVESTIGATION_COLUMNS = [
   { key: "opened_at", label: "Opened", format: "time" },
-  { key: "server_name", label: "Server" },
+  { key: "server_name", label: "Server", sortValue: shownServer, display: (r) => shownServer(r) || null, copyValue: shownServer },
   { key: "family", label: "Family" },
   { key: "state", label: "State" },
   { key: "alert_count", label: "Alerts" },
@@ -848,6 +887,7 @@ export function investigationRows(listData, reportsData) {
       request_id: r.request_id,
       opened_at: r.opened_at,
       server_name: r.server_name,
+      instance_name: r.instance_name,
       family: r.family,
       state: r.state,
       alert_count: r.alert_count,
@@ -982,7 +1022,7 @@ async function refreshAlerts(state) {
  * or, the first time / after an empty or error state, builds it fresh and records tbody + rowMap for next time. */
 function drawAlerts(state) {
   const q = state.filter.value.trim().toLowerCase();
-  const rows = q ? state.alerts.filter((a) => String(a.server_name || "").toLowerCase().includes(q)) : state.alerts;
+  const rows = q ? state.alerts.filter((a) => matchesServerText(a, q)) : state.alerts;
 
   if (!rows.length) {
     state.tbody = null;

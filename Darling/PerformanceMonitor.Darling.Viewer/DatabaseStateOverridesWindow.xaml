@@ -28,7 +28,7 @@
         <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,10">
             <TextBlock Text="Server:" VerticalAlignment="Center" Margin="0,0,8,0"
                        Foreground="{DynamicResource ForegroundBrush}"/>
-            <ComboBox x:Name="ServerCombo" Width="320" VerticalAlignment="Center"
+            <ComboBox x:Name="ServerCombo" Width="320" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center"
                       DisplayMemberPath="DisplayName" SelectionChanged="ServerCombo_SelectionChanged"/>
             <Button x:Name="RefreshButton" Content="Refresh" Margin="10,0,0,0" Padding="10,3" Click="RefreshButton_Click"/>
         </StackPanel>

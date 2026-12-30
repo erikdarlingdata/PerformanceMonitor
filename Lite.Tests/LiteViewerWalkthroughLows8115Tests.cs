@@ -26,7 +26,7 @@ public sealed class LiteViewerWalkthroughLows8115Tests
 
     private sealed class ServerRow
     {
-        public string ServerName { get; set; } = "";
+        public string ServerLabel { get; set; } = "";
     }
 
     [Theory]
@@ -39,7 +39,7 @@ public sealed class LiteViewerWalkthroughLows8115Tests
         {
             FrameworkElement control = tab == "alerts" ? new AlertsHistoryTab() : new JobHistoryTab();
             var grid = (DataGrid)control.FindName(tab == "alerts" ? "AlertsDataGrid" : "JobHistoryDataGrid")!;
-            grid.ItemsSource = new List<ServerRow> { new() { ServerName = name }, new() { ServerName = "SHORT" } };
+            grid.ItemsSource = new List<ServerRow> { new() { ServerLabel = name }, new() { ServerLabel = "SHORT" } };
             var window = new Window { Content = control, Width = 1640, Height = 800, Left = 0, Top = 0 };
             StaTestThread.ShowOffScreen(window);
             try
@@ -49,7 +49,7 @@ public sealed class LiteViewerWalkthroughLows8115Tests
                 window.Dispatcher.Invoke(() => { }, DispatcherPriority.Render);
                 window.UpdateLayout();
                 var column = grid.Columns.OfType<DataGridTextColumn>()
-                    .Single(c => (c.Binding as System.Windows.Data.Binding)?.Path.Path == "ServerName");
+                    .Single(c => (c.Binding as System.Windows.Data.Binding)?.Path.Path == "ServerLabel");
                 var probe = new TextBlock { Text = name };
                 probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                 return (column.ActualWidth, probe.DesiredSize.Width);

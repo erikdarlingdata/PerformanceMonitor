@@ -46,6 +46,20 @@ export function el(tag, props = {}, children = []) {
 }
 
 /**
+ * Gives `select` a tooltip with the full text of its picked option, which a closed box can cut, and keeps it current on a
+ * change. Call it after the first value is set. Returns the select.
+ */
+export function titleFromPick(select) {
+  const sync = () => {
+    const picked = Array.from(select.children).find((o) => o.getAttribute("value") === String(select.value));
+    select.setAttribute("title", picked ? picked.textContent : "");
+  };
+  select.addEventListener("change", sync);
+  sync();
+  return select;
+}
+
+/**
  * Make a non-button element behave like a button for keyboard users: role=button, focusable, and Enter/Space
  * activate it exactly like a click. Used by the clickable-div affordances (fleet cards, band rows, sidebar
  * servers) so they get a keyboard path + a :focus-visible ring without becoming real <button>s (a11y).

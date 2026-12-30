@@ -30,7 +30,7 @@
 
         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
             <TextBlock Text="Server:" VerticalAlignment="Center" Margin="0,0,6,0"/>
-            <ComboBox x:Name="ServerBox" Width="260" Height="28" DisplayMemberPath="Display" Margin="0,0,12,0"/>
+            <ComboBox x:Name="ServerBox" Width="260" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Height="28" DisplayMemberPath="Display" Margin="0,0,12,0"/>
             <Button x:Name="RunButton" Content="_Run" Width="90" Height="28" Margin="0,0,12,0" Click="Run_Click" IsDefault="True"/>
             <TextBlock x:Name="RunStatus" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="560"/>
         </StackPanel>
