@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS collect.agent_alert_marks (
 public sealed record MarkedAgentIdentity(AgentIdentity Identity, int? ServerId, string MarkedBy, DateTime MarkedAtUtc, string? Note);
 
 /// <summary>A login whose sampled sessions carry an agent-like program name.</summary>
-public sealed record SuggestedAgentLogin(string LoginName, string ProgramName, DateTime LastSeenUtc);
+public sealed record SuggestedAgentLogin(string LoginName, string ProgramName, DateTime LastSeenUtc, string? DatabaseName);
 
 /// <summary>Reads and writes the agent identity marks (#14039).</summary>
 public static class AgentIdentityStore
@@ -147,6 +147,7 @@ RETURNING identity_id");
     /// <summary>
     /// The logins seen since <paramref name="sinceUtc"/> with an agent-like program name (<see cref="AgentProgramPatterns"/>), without
     /// the marked logins and contained users. Once a capture finds a mark's sid under another name, the marked name counts only for older samples.
+    /// A contained user's mark counts per database, under the names captures found there. Where no capture could look for the user, the marked name counts.
     /// With <paramref name="unrecordedOnly"/> a login that has an alert mark is left out too. It reads <c>query_snapshots</c>, because
     /// <c>session_stats</c> stores no login.
     /// </summary>
@@ -183,6 +184,7 @@ marked AS MATERIALIZED
 (
     SELECT n.principal_name,
            n.current_name,
+           NULL::text AS database_name,
            /* The first capture of the current name, when the newest capture found the marked sid. A capture can predate a new sid. */
            (
                SELECT min(s.collection_time)
@@ -221,42 +223,61 @@ marked AS MATERIALIZED
 
     UNION ALL
 
-    /* A contained user signs in under its user name, which can differ between the databases that hold its sid. */
-    SELECT ai.principal_name,
+    /* A contained user signs in under its user name, which can differ between the databases that hold its sid.
+       The marked name counts only in a database where a capture found the sid under it. */
+    SELECT CASE WHEN h.last_marked_at IS NOT NULL THEN h.principal_name END AS principal_name,
            u.object_name AS current_name,
-           /* The first capture of another name after the last capture of the marked one. */
+           h.database_name,
+           /* The first capture of another name, or of no user, after the last capture of the marked name in the database. */
            (
                SELECT min(s.collection_time)
                FROM collect.agent_permission_snapshots AS s
                WHERE s.server_id = $1
-               AND   s.identity_id = ai.identity_id
-               AND   s.row_type = $8
-               AND   s.collection_time > COALESCE(
-                     (
-                         SELECT max(o.collection_time)
-                         FROM collect.agent_permission_snapshots AS o
-                         WHERE o.server_id = $1
-                         AND   o.identity_id = ai.identity_id
-                         AND   o.row_type = $8
-                         AND   o.object_name = ai.principal_name
-                     ), '-infinity')
+               AND   s.identity_id = h.identity_id
+               AND   s.database_name = h.database_name
+               AND   s.row_type IN ($8, $10)
+               AND   s.collection_time > h.last_marked_at
            ) AS named_at
-    FROM config.agent_identities AS ai
+    FROM
+    (
+        SELECT ai.identity_id,
+               ai.principal_name,
+               d.database_name,
+               max(d.collection_time) FILTER (WHERE d.object_name = ai.principal_name) AS last_marked_at
+        FROM config.agent_identities AS ai
+        JOIN collect.agent_permission_snapshots AS d
+          ON  d.server_id = $1
+          AND d.identity_id = ai.identity_id
+          AND d.row_type = $8
+        WHERE ai.kind = $9
+        AND   (ai.server_id = $1 OR ai.server_id IS NULL)
+        GROUP BY ai.identity_id, ai.principal_name, d.database_name
+    ) AS h
     LEFT JOIN collect.agent_permission_snapshots AS u
       ON  u.server_id = $1
-      AND u.identity_id = ai.identity_id
+      AND u.identity_id = h.identity_id
+      AND u.database_name = h.database_name
       AND u.row_type = $8
       AND u.collection_time =
           (
               SELECT max(n.collection_time)
               FROM collect.agent_permission_snapshots AS n
               WHERE n.server_id = $1
-              AND   n.identity_id = ai.identity_id
+              AND   n.identity_id = h.identity_id
           )
-    WHERE ai.kind = $9
-    AND   (ai.server_id = $1 OR ai.server_id IS NULL)
+),
+/* The databases where a capture looked for a contained user and found it or did not. An unread database is not one. */
+evidence AS MATERIALIZED
+(
+    SELECT DISTINCT
+           e.identity_id,
+           e.database_name
+    FROM collect.agent_permission_snapshots AS e
+    WHERE e.server_id = $1
+    AND   e.identity_kind = $9
+    AND   e.row_type IN ($8, $10)
 )
-SELECT DISTINCT ON (q.login_name) q.login_name, q.program_name, q.collection_time
+SELECT DISTINCT ON (q.login_name) q.login_name, q.program_name, q.collection_time, NULLIF(q.database_name, '')
 FROM collect.query_snapshots AS q
 WHERE q.server_id = $1
 AND   q.collection_time > $2
@@ -266,8 +287,25 @@ AND   NOT EXISTS
       (
           SELECT 1
           FROM marked AS m
-          WHERE q.login_name = m.current_name
-          OR    (q.login_name = m.principal_name AND (m.named_at IS NULL OR q.collection_time <= m.named_at))
+          WHERE (m.database_name IS NULL OR q.database_name = m.database_name)
+          AND   (q.login_name = m.current_name
+                 OR (q.login_name = m.principal_name AND (m.named_at IS NULL OR q.collection_time <= m.named_at)))
+      )
+AND   NOT EXISTS
+      (
+          SELECT 1
+          FROM config.agent_identities AS ai
+          WHERE ai.kind = $9
+          AND   (ai.server_id = $1 OR ai.server_id IS NULL)
+          AND   ai.principal_name = q.login_name
+          AND   q.database_name <> ''
+          AND   NOT EXISTS
+                (
+                    SELECT 1
+                    FROM evidence AS e
+                    WHERE e.identity_id = ai.identity_id
+                    AND   e.database_name = q.database_name
+                )
       )
 AND   NOT ($5 AND EXISTS
       (
@@ -288,11 +326,13 @@ LIMIT 200");
         command.Parameters.AddWithValue(AgentGrant.Principal);
         command.Parameters.AddWithValue(AgentGrant.DatabaseUser);
         command.Parameters.AddWithValue(AgentIdentity.ContainedUser);
+        command.Parameters.AddWithValue(AgentGrant.NoDatabaseUser);
         var logins = new List<SuggestedAgentLogin>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            logins.Add(new SuggestedAgentLogin(reader.GetString(0), reader.GetString(1), DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc)));
+            logins.Add(new SuggestedAgentLogin(reader.GetString(0), reader.GetString(1), DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc),
+                reader.IsDBNull(3) ? null : reader.GetString(3)));
         }
 
         return logins;

@@ -218,6 +218,7 @@ public sealed class DarlingMcpAgentIdentityTools
                     ["login_name"] = l.LoginName,
                     ["program_name"] = l.ProgramName,
                     ["last_seen"] = l.LastSeenUtc.ToString("o"),
+                    ["database_name"] = l.DatabaseName,
                 }).ToArray()),
             }.ToJsonString(), notice);
         }

@@ -373,8 +373,10 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
             (await AgentIdentityStore.SuggestAsync(store, ServerId, Start.AddHours(-1), 30, ct)).Select(static l => l.LoginName);
 
         var user = await MarkAsync(store, "agent_user", AgentIdentity.ContainedUser, [1, 2], ct);
-        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start, ct);
-        await InsertSampleAsync(connection, "unknown_user", "mssql-mcp-server", Start, ct);
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start, ct, "app");
+        await InsertSampleAsync(connection, "unknown_user", "mssql-mcp-server", Start, ct, "app");
+
+        /* Before any capture, no evidence says the name is another user's. */
         Assert.Equal(["unknown_user"], await SuggestedAsync());
 
         var name = new AgentGrant(AgentGrant.DatabaseUser, "app", ClassDesc: "SQL_USER", ObjectName: "agent_user");
@@ -382,12 +384,103 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.Equal(["unknown_user"], await SuggestedAsync());
 
         await CaptureAsync(connection, user, Start.AddHours(2), ct, name with { ObjectName = "renamed_user" }, Reader);
-        await InsertSampleAsync(connection, "renamed_user", "mssql-mcp-server", Start.AddHours(3), ct);
+        await InsertSampleAsync(connection, "renamed_user", "mssql-mcp-server", Start.AddHours(3), ct, "app");
         Assert.Equal(["unknown_user"], await SuggestedAsync());
 
         /* A sample under the marked name after the rename is another user. */
-        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddHours(3), ct);
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddHours(3), ct, "app");
         Assert.Equal(["agent_user", "unknown_user"], await SuggestedAsync());
+    });
+
+    /// <summary>Azure SQL Database has samples but no captures, so nothing there says the marked name is another user's.</summary>
+    [Fact]
+    public Task AMarkedContainedUser_IsNotSuggestedOrAnnounced_OnAServerWithNoCapture() => RunAsync(async (store, connection, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.agent_alert_marks (server_id, mark_key, alerted_at) VALUES ($1, 'baseline', $2)", ServerId, DateTime.SpecifyKind(Start.AddDays(-2), DateTimeKind.Unspecified));
+        await MarkAsync(store, "agent_user", AgentIdentity.ContainedUser, [1, 2], ct);
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start, ct, "app");
+
+        Assert.Empty(await AgentIdentityStore.SuggestAsync(store, ServerId, Start.AddHours(-1), 30, ct));
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        Assert.Empty(await PassAsync(harness, harness.Build(), store, Start.AddMinutes(1), ct));
+    });
+
+    /// <summary>A database the monitoring login cannot enter gives no evidence. One read without the user does, for older samples too.</summary>
+    [Fact]
+    public Task AMarkedContainedUser_IsNotSuggested_InADatabaseThatCannotBeRead() => RunAsync(async (store, connection, ct) =>
+    {
+        var user = await MarkAsync(store, "agent_user", AgentIdentity.ContainedUser, [1, 2], ct);
+        await CaptureAsync(connection, user, Start, ct, new AgentGrant(AgentGrant.Unread, "app"), new AgentGrant(AgentGrant.NoDatabaseUser, "other_db"));
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(-10), ct, "app");
+        Assert.Empty(await AgentIdentityStore.SuggestAsync(store, ServerId, Start.AddHours(-1), 30, ct));
+
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(-5), ct, "other_db");
+        Assert.Equal("other_db", Assert.Single(await AgentIdentityStore.SuggestAsync(store, ServerId, Start.AddHours(-1), 30, ct)).DatabaseName);
+    });
+
+    /// <summary>Contained users of one name in two databases are two users, so a mark on one says nothing about the other.</summary>
+    [Fact]
+    public Task AMarkedContainedUser_DoesNotHideTheUserOfThatName_InAnotherDatabase() => RunAsync(async (store, connection, ct) =>
+    {
+        async Task<IEnumerable<(string, string?)>> SuggestedAsync(DateTime since) =>
+            (await AgentIdentityStore.SuggestAsync(store, ServerId, since, 30, ct)).Select(static l => (l.LoginName, l.DatabaseName));
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.agent_alert_marks (server_id, mark_key, alerted_at) VALUES ($1, 'baseline', $2)", ServerId, DateTime.SpecifyKind(Start.AddDays(-2), DateTimeKind.Unspecified));
+        var user = await MarkAsync(store, "agent_user", AgentIdentity.ContainedUser, [1, 2], ct);
+        await CaptureAsync(connection, user, Start, ct,
+            new AgentGrant(AgentGrant.DatabaseUser, "first_db", ClassDesc: "SQL_USER", ObjectName: "agent_user"), new AgentGrant(AgentGrant.NoDatabaseUser, "second_db"));
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        var evaluator = harness.Build();
+
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(1), ct, "first_db");
+        Assert.Empty(await SuggestedAsync(Start));
+        Assert.Empty(await PassAsync(harness, evaluator, store, Start.AddMinutes(5), ct));
+
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(6), ct, "second_db");
+        Assert.Equal([("agent_user", "second_db")], await SuggestedAsync(Start));
+        var fired = Assert.Single(await PassAsync(harness, evaluator, store, Start.AddMinutes(10), ct));
+        Assert.Contains("agent_user", fired.DetailText, StringComparison.Ordinal);
+        Assert.Contains("New login in database second_db with", fired.DetailText, StringComparison.Ordinal);
+
+        /* A sample that names no database matches no contained user. */
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(20), ct);
+        Assert.Equal([("agent_user", null)], await SuggestedAsync(Start.AddMinutes(15)));
+
+        /* The marked user is dropped, so a later user of its name in the same database is another one. */
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(50), ct, "first_db");
+        await CaptureAsync(connection, user, Start.AddHours(1), ct,
+            new AgentGrant(AgentGrant.Absent), new AgentGrant(AgentGrant.NoDatabaseUser, "first_db"), new AgentGrant(AgentGrant.NoDatabaseUser, "second_db"));
+        Assert.Empty(await SuggestedAsync(Start.AddMinutes(45)));
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddHours(2), ct, "first_db");
+        Assert.Equal([("agent_user", "first_db")], await SuggestedAsync(Start.AddMinutes(45)));
+    });
+
+    /// <summary>A database that holds the marked sid only under another name can have a different user of the marked name.</summary>
+    [Fact]
+    public Task AMarkedContainedUser_DoesNotHideTheUserOfThatName_WhereItsSidHasAnotherName() => RunAsync(async (store, connection, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.agent_alert_marks (server_id, mark_key, alerted_at) VALUES ($1, 'baseline', $2)", ServerId, DateTime.SpecifyKind(Start.AddDays(-2), DateTimeKind.Unspecified));
+        var user = await MarkAsync(store, "agent_user", AgentIdentity.ContainedUser, [1, 2], ct);
+        foreach (var (login, database) in new[] { ("agent_user", "first_db"), ("worker", "second_db"), ("agent_user", "second_db") })
+        {
+            await InsertSampleAsync(connection, login, "mssql-mcp-server", Start.AddMinutes(-1), ct, database);
+        }
+
+        await CaptureAsync(connection, user, Start, ct,
+            new AgentGrant(AgentGrant.DatabaseUser, "first_db", ClassDesc: "SQL_USER", ObjectName: "agent_user"),
+            new AgentGrant(AgentGrant.DatabaseUser, "second_db", ClassDesc: "SQL_USER", ObjectName: "worker"));
+
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        var fired = await PassAsync(harness, harness.Build(), store, Start.AddMinutes(1), ct);
+        var suggested = await AgentIdentityStore.SuggestAsync(store, ServerId, Start.AddHours(-1), 30, ct);
+        Assert.Equal([("agent_user", "second_db")], suggested.Select(static l => (l.LoginName, l.DatabaseName)));
+        var detail = Assert.Single(fired).DetailText;
+        Assert.Contains("agent_user", detail, StringComparison.Ordinal);
+        Assert.Contains("New login in database second_db with", detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("worker", detail, StringComparison.Ordinal);
     });
 
     [Fact]
@@ -498,10 +591,60 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.DoesNotContain("first_agent", deliverer.Sent[1].Outcome.DetailText, StringComparison.Ordinal);
     });
 
-    private static Task InsertSampleAsync(NpgsqlConnection connection, string login, string program, DateTime at, CancellationToken ct) =>
+    /// <summary>Both kinds of news share one metric, so they share one message: sent apart, the second waits a cooldown longer than its sample is read.</summary>
+    [Fact]
+    public Task ANewLogin_AndAStoredChange_HeldByOneCooldown_AreSentInOneMessage() => RunAsync(async (store, connection, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.agent_alert_marks (server_id, mark_key, alerted_at) VALUES ($1, 'baseline', $2)", ServerId, DateTime.SpecifyKind(Start.AddDays(-2), DateTimeKind.Unspecified));
+        var first = await MarkAsync(store, "first_agent", AgentIdentity.Login, null, ct);
+        var second = await MarkAsync(store, "second_agent", AgentIdentity.Login, null, ct);
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        harness.Settings.CooldownMinutes = 120;
+        var deliverer = new ThrottlingDeliverer(harness, 120);
+        harness.Deliverer.Inner = deliverer;
+        var evaluator = harness.Build();
+
+        await CaptureAsync(connection, first, Start.AddHours(-1), ct, Login);
+        await CaptureAsync(connection, second, Start.AddHours(-1), ct, Login);
+        await CaptureAsync(connection, first, Start, ct, new AgentGrant(AgentGrant.Absent));
+        await PassAsync(harness, evaluator, store, Start, ct);
+        Assert.Contains("first_agent", Assert.Single(deliverer.Sent).Outcome.DetailText, StringComparison.Ordinal);
+
+        await InsertSampleAsync(connection, "new_bot", "claude-worker", Start.AddMinutes(5), ct);
+        for (var minute = 5; minute <= 370; minute += 5)
+        {
+            if (minute == 60)
+            {
+                await CaptureAsync(connection, second, Start.AddMinutes(minute), ct, new AgentGrant(AgentGrant.Absent));
+            }
+
+            await PassAsync(harness, evaluator, store, Start.AddMinutes(minute), ct);
+        }
+
+        Assert.Contains(deliverer.Sent, static s => s.Outcome.DetailText!.Contains("new_bot", StringComparison.Ordinal));
+        Assert.Equal(2, deliverer.Sent.Count);
+        Assert.Equal(Start.AddMinutes(120), deliverer.Sent[1].At);
+        Assert.Contains("second_agent", deliverer.Sent[1].Outcome.DetailText, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task AFailedLoginRead_DoesNotHoldTheStoredChanges() => RunAsync(async (store, connection, ct) =>
+    {
+        var identity = await MarkAsync(store, "agent", AgentIdentity.Login, null, ct);
+        await CaptureAsync(connection, identity, Start.AddHours(-1), ct, Login);
+        await CaptureAsync(connection, identity, Start, ct, new AgentGrant(AgentGrant.Absent));
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.query_snapshots RENAME TO query_snapshots_away");
+
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        await Assert.ThrowsAsync<PostgresException>(() => PassAsync(harness, harness.Build(), store, Start, ct));
+        Assert.Contains("Vanished", Assert.Single(harness.Deliverer.Outcomes).DetailText, StringComparison.Ordinal);
+    });
+
+    private static Task InsertSampleAsync(NpgsqlConnection connection, string login, string program, DateTime at, CancellationToken ct, string? database = null) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
-            "INSERT INTO collect.query_snapshots (collection_id, collection_time, server_id, server_name, login_name, program_name) VALUES ($1, $2, $3, $4, $5, $6)",
-            CollectionIdGenerator.Next(), DateTime.SpecifyKind(at, DateTimeKind.Unspecified), ServerId, ServerName, login, program);
+            "INSERT INTO collect.query_snapshots (collection_id, collection_time, server_id, server_name, login_name, program_name, database_name) VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''))",
+            CollectionIdGenerator.Next(), DateTime.SpecifyKind(at, DateTimeKind.Unspecified), ServerId, ServerName, login, program, database ?? "");
 
     [Fact]
     public Task TheTools_MarkListAndUnmark_AndAUserNeedsItsSid() => RunAsync(async (store, _, ct) =>
