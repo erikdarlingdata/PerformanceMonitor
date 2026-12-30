@@ -91,10 +91,10 @@ public sealed class AgentActivityTests
         AgentLogin[] before = [new(7, "agent_a"), new(8, "gone")];
         AgentLogin[] after = [new(7, "agent_new"), new(9, "agent_a"), new(10, "theirs", StoredElsewhere: true)];
         var periods = AgentLoginPeriod.With(AgentLoginPeriod.With([], before, null), after, new(200, default));
-        Assert.False(AgentLoginPeriod.NeedsPeriod(AgentLoginPeriod.Parse(AgentLoginPeriod.Serialize(periods)), after));
+        Assert.False(AgentLoginPeriod.NeedsPeriod(AgentActivityReplicas.Parse(On(periods).Serialize()).Current.Periods, after));
 
         var context = Context(after);
-        context.AgentLoginPeriods = periods;
+        context.AgentActivityReplicas = On(periods);
         (string, long, string) In(string file, long offset, string login) => (file, offset, Event("sql_batch_completed", login, login));
         var rows = await ReadAsync(context, ct,
             In("s_0_100.xel", 1, "agent_a"), In("s_0_100.xel", 2, "gone"),
@@ -103,7 +103,7 @@ public sealed class AgentActivityTests
             In("s_0_200.xel", 1, "agent_a"), In("s_0_300.xel", 1, "agent_new"));
 
         Assert.Equal([7L, 8L, 7L, 9L, 7L], rows.Select(static r => r.IdentityId));
-        var left = Assert.Single(AgentLoginPeriod.Parse(context.StagedItemState[AgentActivityCollector.PeriodsStateKey]));
+        var left = Assert.Single(Stored(context.StagedItemState).Periods);
         Assert.Equal(200L, left.FromFile);
     }
 
@@ -116,7 +116,7 @@ public sealed class AgentActivityTests
         var periods = AgentLoginPeriod.With(AgentLoginPeriod.With([], before, null), after, new(200, new DateTime(2030, 1, 2, 4, 0, 0)));
 
         var context = Context(after);
-        context.AgentLoginPeriods = AgentLoginPeriod.Parse(AgentLoginPeriod.Serialize(periods));
+        context.AgentActivityReplicas = AgentActivityReplicas.Parse(On(periods).Serialize());
         (string, long, string) At(string file, long offset, string login, int hour) =>
             (file, offset, Event("sql_batch_completed", login, login, time: $"2030-01-02T{hour:00}:30:00.000Z"));
         var rows = await ReadAsync(context, ct,
@@ -129,11 +129,10 @@ public sealed class AgentActivityTests
         Assert.Equal([7L, 9L, 8L, 7L, 9L], rows.Select(static r => r.IdentityId));
 
         /* The cap leaves the second buffer of the next file, with an event from before the change, to the next run. */
-        var state = new Dictionary<string, string> { [AgentActivityCollector.PeriodsStateKey] = AgentLoginPeriod.Serialize(periods) };
+        var state = new Dictionary<string, string> { [AgentActivityCollector.ReplicasStateKey] = On(periods).Serialize() };
         async Task<IEnumerable<long>> NextRunAsync(params (string, long, string)[] events)
         {
             var next = Context(after, state);
-            next.AgentLoginPeriods = AgentLoginPeriod.Parse(state[AgentActivityCollector.PeriodsStateKey]);
             var stored = await ReadAsync(next, ct, events);
             foreach (var (key, value) in next.StagedItemState)
             {
@@ -149,7 +148,7 @@ public sealed class AgentActivityTests
 
         /* A file after that one means that it is read to its end, and the earlier marks go. */
         Assert.Equal([9L], await NextRunAsync(At("s_0_400.xel", 1, "agent_a", 5)));
-        Assert.Equal(200L, Assert.Single(AgentLoginPeriod.Parse(state[AgentActivityCollector.PeriodsStateKey])).FromFile);
+        Assert.Equal(200L, Assert.Single(Stored(state).Periods).FromFile);
     }
 
     [Fact]
@@ -212,7 +211,7 @@ public sealed class AgentActivityTests
 
         /* The bookmark passes a buffer that stored nothing. */
         Assert.Single(rows);
-        Assert.Equal(new AgentActivityCollector.Bookmark("f1", 1024), AgentActivityCollector.Bookmark.Parse(context.StagedItemState[AgentActivityCollector.BookmarkStateKey]));
+        Assert.Equal(new AgentActivityCollector.Bookmark("f1", 1024), AgentActivityCollector.Bookmark.Parse(Stored(context.StagedItemState).Bookmark));
 
         var next = AgentActivityCollector.Instance.BuildQuery(Context(Logins, state: new(context.StagedItemState)));
         Assert.Equal("f1", next.Parameters.Single(p => p.Name == "@bookmark_file").Value);
@@ -228,14 +227,15 @@ public sealed class AgentActivityTests
         var events = Enumerable.Range(0, AgentActivityCollector.MaxEventsPerRun).Select(i => ("f1", i < 3 ? 512L : 1024L, mine)).ToArray();
 
         Assert.Equal(3, (await ReadAsync(context, ct, events)).Count);
-        Assert.Equal("512|f1", context.StagedItemState[AgentActivityCollector.BookmarkStateKey]);
+        Assert.Equal("512|f1", Stored(context.StagedItemState).Bookmark);
     }
 
     [Fact]
     public async Task AReadThatCouldNotResume_SkipsEventsAlreadyStored()
     {
         var ct = TestContext.Current.CancellationToken;
-        var context = Context(Logins, watermark: new DateTime(2030, 1, 2, 3, 4, 5, 678));
+        var context = Context(Logins);
+        context.AgentActivityReplicas = On([], newestEvent: new DateTime(2030, 1, 2, 3, 4, 5, 678));
         using var refused = Table();
         using var all = Table(("f1", 512, Event("sql_batch_completed", "agent_a", "old"), false),
             ("f1", 512, Event("sql_batch_completed", "agent_a", "new", time: "2030-01-02T03:04:06.000Z"), false));
@@ -244,11 +244,18 @@ public sealed class AgentActivityTests
         Assert.Equal("new", Assert.Single(await AgentActivityCollector.Instance.ReadAsync(reader, context, ct)).StatementText);
     }
 
-    private static CollectorContext Context(AgentLogin[] logins, Dictionary<string, string>? state = null, DateTime? watermark = null) => new()
+    private static CollectorContext Context(AgentLogin[] logins, Dictionary<string, string>? state = null) => new()
     {
         ServerId = 1, ServerName = "s", CollectionTime = new DateTime(2030, 1, 2), Deltas = new CollectorDeltaCalculator(),
-        AlwaysOnSessionName = Session, AgentLogins = logins, State = state ?? CollectorContext.NoState, Watermark = watermark,
+        AlwaysOnSessionName = Session, AgentLogins = logins, State = state ?? CollectorContext.NoState,
+        AgentActivityReplicas = AgentActivityReplicas.Parse(state?.GetValueOrDefault(AgentActivityCollector.ReplicasStateKey)),
     };
+
+    private static AgentActivityReplicas On(IReadOnlyList<AgentLoginPeriod> periods, DateTime? newestEvent = null) =>
+        AgentActivityReplicas.None.Reach("a").WithCurrent(new("a", null, newestEvent, periods));
+
+    private static AgentActivityReplica Stored(IReadOnlyDictionary<string, string> state) =>
+        AgentActivityReplicas.Parse(state[AgentActivityCollector.ReplicasStateKey]).Current;
 
     private static async Task<List<AgentActivityCollector.Row>> ReadAsync(CollectorContext context, CancellationToken ct, params (string File, long Offset, string Xml)[] events)
     {

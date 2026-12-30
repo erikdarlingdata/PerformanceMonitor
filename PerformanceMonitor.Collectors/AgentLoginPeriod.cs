@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
 
 namespace PerformanceMonitor.Collectors;
 
@@ -25,21 +24,6 @@ public sealed record AgentSessionPosition(long File, DateTime TimeUtc);
 /// </summary>
 public sealed record AgentLoginPeriod(long FromFile, IReadOnlyList<AgentLogin> Logins, DateTime? FromTimeUtc = null)
 {
-    public static string Serialize(IReadOnlyList<AgentLoginPeriod> periods) => JsonSerializer.Serialize(periods);
-
-    /// <summary>The stored periods, oldest first. Empty for a missing or unreadable value.</summary>
-    public static IReadOnlyList<AgentLoginPeriod> Parse(string? value)
-    {
-        try
-        {
-            return string.IsNullOrEmpty(value) ? [] : JsonSerializer.Deserialize<List<AgentLoginPeriod>>(value) ?? [];
-        }
-        catch (JsonException)
-        {
-            return [];
-        }
-    }
-
     /// <summary>The number SQL Server ends a session file's name with. It grows with each file. Null when the name has none.</summary>
     public static long? FileNumber(string? path)
     {

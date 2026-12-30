@@ -48,8 +48,6 @@ public sealed partial class DarlingCollectorRunner
         /// <summary>The instance its last ensure left the session on, by the name a run reads.</summary>
         public string? SessionInstance { get; set; }
 
-        public bool IsLastRunOn(string instance) => string.Equals(OwnStamp?.Name, instance, StringComparison.OrdinalIgnoreCase);
-
         /// <summary>One stored state value of this registration: a stamp, the session's filter or the session's instance.</summary>
         public void Take(string key, string value)
         {
@@ -93,7 +91,6 @@ public sealed partial class DarlingCollectorRunner
         ServerRuntime server, DbConnection connection, CollectorContext context, CancellationToken cancellationToken)
     {
         var own = await ReadAgentLoginsAsync(connection, server.ServerId, cancellationToken);
-        context.AgentLoginPeriods = AgentLoginPeriod.Parse(context.State.GetValueOrDefault(AgentActivityCollector.PeriodsStateKey));
         context.StoreTransactionWrite = (store, transaction, token) => SaveAgentActivityBookmarkAsync(
             (NpgsqlConnection)store, (NpgsqlTransaction)transaction, server.ServerId, context, token);
 
@@ -120,19 +117,15 @@ public sealed partial class DarlingCollectorRunner
         var self = registrations.First(r => r.ServerId == server.ServerId);
         var stamp = await DarlingAgentActivitySession.InstanceStampAsync(connection, cancellationToken);
         context.AgentActivityStamp = stamp;
+        context.AgentActivityReplicas = AgentActivityReplicas.Parse(context.State.GetValueOrDefault(AgentActivityCollector.ReplicasStateKey)).Reach(stamp.Name);
+        var state = new Dictionary<string, string>(StringComparer.Ordinal) { [AgentActivityCollector.ReplicasStateKey] = context.AgentActivityReplicas.Serialize() };
         if (stamp.Name is not null)
         {
-            var state = new Dictionary<string, string>(StringComparer.Ordinal) { [AgentActivityCollector.StampStateKey] = ServerEpoch.Serialize(stamp) };
-            if (self is { IsReadOnlyIntent: true, OwnStamp: not null } && !self.IsLastRunOn(stamp.Name))
-            {
-                /* The periods number the files of the replica the last run read, and say nothing about this one's (#14134). They go with
-                   the old stamp, because the next run takes stored periods as those of the stored stamp (#14144). */
-                context.AgentLoginPeriods = [];
-                state[AgentActivityCollector.PeriodsStateKey] = string.Empty;
-            }
-
-            await SaveAgentActivityStateAsync(server.ServerId, context, state, cancellationToken);
+            state[AgentActivityCollector.StampStateKey] = ServerEpoch.Serialize(stamp);
         }
+
+        /* Other registrations leave rows to this one by its stamp, so a run that cannot save it stores nothing (#14144). */
+        await SaveRequiredCollectorStateRowsAsync(server.ServerId, ChangedAgentActivityState(context, state), cancellationToken);
 
         var instance = InstanceOf(server.ServerId, stamp, registrations);
         context.AgentLogins = await UnionOfAgentLoginsAsync(connection, self, own, instance.Siblings, cancellationToken);
@@ -372,7 +365,8 @@ AND   cs.state_value IS NOT NULL");
     private async Task<bool> SaveAgentLoginPeriodsAsync(
         DbConnection connection, int serverId, CollectorContext context, CancellationToken cancellationToken)
     {
-        var isDue = AgentLoginPeriod.NeedsPeriod(context.AgentLoginPeriods, context.AgentLogins);
+        var replica = context.AgentActivityReplicas.Current;
+        var isDue = AgentLoginPeriod.NeedsPeriod(replica.Periods, context.AgentLogins);
         var isOwnSession = context.AgentLogins.Any(static l => !l.StoredElsewhere);
         if (!isDue && isOwnSession)
         {
@@ -384,14 +378,24 @@ AND   cs.state_value IS NOT NULL");
             : null;
         if (isDue && (position is not null || isOwnSession))
         {
-            context.AgentLoginPeriods = AgentLoginPeriod.With(context.AgentLoginPeriods, context.AgentLogins, position);
-            /* Not compared with the value the run started with, because this run can have cleared that one (#14144). */
-            await SaveCollectorStateAsync(
-                serverId, AgentActivityCollector.Instance.Name,
-                new Dictionary<string, string> { [AgentActivityCollector.PeriodsStateKey] = AgentLoginPeriod.Serialize(context.AgentLoginPeriods) }, cancellationToken);
+            context.AgentActivityReplicas = context.AgentActivityReplicas.WithCurrent(
+                replica with { Periods = AgentLoginPeriod.With(replica.Periods, context.AgentLogins, position) });
+            await SaveRequiredCollectorStateRowsAsync(
+                serverId, [(AgentActivityCollector.Instance.Name, AgentActivityCollector.ReplicasStateKey, context.AgentActivityReplicas.Serialize())], cancellationToken);
         }
 
         return position is not null;
+    }
+
+    /// <summary>Adds the newest of the rows this run stores to what it stages, so it is saved with the position that passes them (#14144).</summary>
+    private static void StageNewestAgentActivity(CollectorContext context, List<AgentActivityCollector.Row> rows)
+    {
+        var replica = context.AgentActivityReplicas.Current;
+        var newest = rows.Max(static r => r.EventTime);
+        if (replica.NewestEvent is not { } known || newest > known)
+        {
+            AgentActivityCollector.StageReplica(context, replica with { NewestEvent = newest });
+        }
     }
 
     /// <summary>The rows without the events that another registration of the instance has stored.</summary>
@@ -404,6 +408,12 @@ AND   cs.state_value IS NOT NULL");
         {
             var registrations = await ReadAgentActivityRegistrationsAsync(connection, serverId, cancellationToken);
             siblings = siblings.Union(AgentActivitySiblingsOf(serverId, InstanceOf(serverId, stamp, registrations), registrations)).ToList();
+        }
+
+        if (context.AgentActivityReplicas.Current.NewestEvent is null)
+        {
+            /* This registration can have stored rows of the instance before its entry was dropped, or under the instance's earlier name (#14144). */
+            siblings = [.. siblings, serverId];
         }
 
         if (siblings.Count == 0)
@@ -471,17 +481,11 @@ AND   aa.event_time BETWEEN $2 AND $3", connection);
         return state;
     }
 
-    private Task SaveAgentActivityStateAsync(int serverId, CollectorContext context, Dictionary<string, string> state, CancellationToken cancellationToken)
-    {
-        /* Nearly every run leaves the state as it is, and then writes none. */
-        foreach (var (key, value) in state)
-        {
-            if ((context.State.GetValueOrDefault(key) ?? string.Empty) == value)
-            {
-                state.Remove(key);
-            }
-        }
+    private Task SaveAgentActivityStateAsync(int serverId, CollectorContext context, Dictionary<string, string> state, CancellationToken cancellationToken) =>
+        SaveCollectorStateRowsAsync(serverId, ChangedAgentActivityState(context, state), cancellationToken);
 
-        return SaveCollectorStateAsync(serverId, AgentActivityCollector.Instance.Name, state, cancellationToken);
-    }
+    /// <summary>The values that differ from the ones the run started with. Nearly every run leaves the state as it is, and then writes none.</summary>
+    private static List<(string CollectorName, string Key, string Value)> ChangedAgentActivityState(CollectorContext context, Dictionary<string, string> state) =>
+        state.Where(s => (context.State.GetValueOrDefault(s.Key) ?? string.Empty) != s.Value)
+            .Select(static s => (AgentActivityCollector.Instance.Name, s.Key, s.Value)).ToList();
 }

@@ -385,6 +385,34 @@ WHEN (NEW.state_key = '{AgentActivityCollector.StampStateKey}') EXECUTE FUNCTION
         Assert.Equal(["first0: 1", "other0: 1", "first1: 1", "other1: 1"], stored);
     }
 
+    /// <summary>#14144: the entry that goes is the one whose last run is the oldest, and the statements it stood for are not stored again.</summary>
+    [Fact]
+    public async Task ANinthReplica_DropsTheOneReadLongestAgo_AndItsStatementIsStoredOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: true);
+        await live.MarkAsync(Lower, live.Login);
+        var replicas = Enumerable.Range(1, AgentActivityReplicas.MaxKept + 1).Select(static n => new OtherReplica { Name = $"REPLICA_{n}" }).ToList();
+        foreach (var replica in replicas)
+        {
+            replica.AddBatch(live.Login, $"{replica.Name}_{live.Suffix}", await live.UtcNowAsync());
+        }
+
+        foreach (var replica in replicas.SkipLast(1).Append(replicas[0]).Append(replicas[^1]))
+        {
+            await live.RunOnAsync(Lower, replica);
+        }
+
+        Assert.NotNull((await live.ReplicasAsync(Lower)).Reach("REPLICA_1").Current.NewestEvent);
+        Assert.NotNull((await live.ReplicasAsync(Lower)).Reach("REPLICA_3").Current.NewestEvent);
+        Assert.Null((await live.ReplicasAsync(Lower)).Reach("REPLICA_2").Current.NewestEvent);
+
+        await live.RunOnAsync(Lower, replicas[1]);
+        await live.RunOnAsync(Lower, replicas[1]);
+        Assert.Equal(1L, await live.StoredAsync("REPLICA_2"));
+    }
+
     /// <summary>#14144: the listener's write has not committed when the direct registration, marked meanwhile, reads the same statement.</summary>
     [Fact]
     public async Task ASharedLogin_IsStoredOnce_WhenTheRunsOfBothRegistrationsWriteAtTheSameTime()
@@ -547,8 +575,9 @@ WHEN (NEW.state_key = '{AgentActivityCollector.StampStateKey}') EXECUTE FUNCTION
         await live.MarkAsync(Lower, "no_such_agent_too_" + live.Suffix);
         await live.StoreAsync($@"
 CREATE FUNCTION collect.refuse_bookmark() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
-CREATE TRIGGER refuse_bookmark BEFORE INSERT OR UPDATE ON collect.collector_state FOR EACH ROW
-WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCTION collect.refuse_bookmark();");
+CREATE TRIGGER refuse_bookmark BEFORE UPDATE ON collect.collector_state FOR EACH ROW
+WHEN (NEW.state_key = '{AgentActivityCollector.ReplicasStateKey}'
+      AND NEW.state_value::jsonb -> 0 ->> '{nameof(AgentActivityReplica.Bookmark)}' IS DISTINCT FROM OLD.state_value::jsonb -> 0 ->> '{nameof(AgentActivityReplica.Bookmark)}') EXECUTE FUNCTION collect.refuse_bookmark();");
 
         await Record.ExceptionAsync(() => live.RunAsync(Lower));
         await live.StoreAsync("DROP TRIGGER refuse_bookmark ON collect.collector_state");
@@ -658,6 +687,8 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
     {
         private readonly List<string> _events = [];
 
+        public string Name { get; init; } = "OTHER_REPLICA";
+
         /// <summary>The file its session writes to, null while the session does not run.</summary>
         public string? CurrentFile { get; set; }
 
@@ -743,7 +774,7 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
                 {
                     rows.Columns.Add("instance_name", typeof(string));
                     rows.Columns.Add("server_start_time", typeof(DateTime));
-                    rows.Rows.Add("OTHER_REPLICA", new DateTime(2030, 1, 1));
+                    rows.Rows.Add(replica.Name, new DateTime(2030, 1, 1));
                 }
                 else if (CommandText == AgentActivityXeSession.CurrentPositionSql)
                 {
@@ -859,6 +890,9 @@ VALUES ({serverId}, '{ServerEpoch.IdentityCarrierCollectors[0]}', '{ServerEpoch.
 
         public async Task<string> RunAsync(int serverId) =>
             (await Runner.RunAsync(AgentActivityCollector.Instance, ServerFor(serverId), _ct)).Note ?? string.Empty;
+
+        public async Task<AgentActivityReplicas> ReplicasAsync(int serverId) => AgentActivityReplicas.Parse(
+            (await Runner.ReadCollectorStateAsync(serverId, AgentActivityCollector.Instance.Name, _ct)).GetValueOrDefault(AgentActivityCollector.ReplicasStateKey));
 
         /// <summary>A run that reaches another replica, or the SQL Server itself when it is null.</summary>
         public async Task RunOnAsync(int serverId, OtherReplica? replica)

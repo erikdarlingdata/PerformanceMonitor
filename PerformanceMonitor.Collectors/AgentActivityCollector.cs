@@ -32,17 +32,14 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
     {
     }
 
-    /// <summary>The state key of the file bookmark: <c>&lt;offset&gt;|&lt;file path&gt;</c>.</summary>
-    public const string BookmarkStateKey = "event_file_bookmark";
+    /// <summary>The state key of the <see cref="AgentActivityReplicas"/>. One value holds a position and what it depends on, so they are saved together.</summary>
+    public const string ReplicasStateKey = "replicas";
 
     /// <summary>The state key of the filter the last run left the session with. Empty when no login is marked.</summary>
     public const string FilterStateKey = "session_filter";
 
     /// <summary>The state key of the newest <see cref="AgentActivityFinding"/>, which the self-alert reads.</summary>
     public const string FindingStateKey = "session_finding";
-
-    /// <summary>The state key of the <see cref="AgentLoginPeriod"/>s the unread files need.</summary>
-    public const string PeriodsStateKey = "login_periods";
 
     /// <summary>The state key of the instance the last run left the session on. A listener can take a connection to another one.</summary>
     public const string InstanceStateKey = "session_instance";
@@ -77,6 +74,7 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
         long? RowCount,
         long? DurationMicroseconds);
 
+    /// <summary>A position in the session's files: <c>&lt;offset&gt;|&lt;file path&gt;</c>.</summary>
     public readonly record struct Bookmark(string File, long Offset)
     {
         public override string ToString() => Offset.ToString(CultureInfo.InvariantCulture) + "|" + File;
@@ -102,9 +100,7 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
     /// <summary>Darling stores the identities and their activity. Lite has no twin.</summary>
     public override bool IsDarlingOnly => true;
 
-    public override string? WatermarkColumn => "event_time";
-
-    public override IReadOnlyList<string> StateKeys { get; } = [BookmarkStateKey, FilterStateKey, FindingStateKey, PeriodsStateKey, InstanceStateKey, StampStateKey];
+    public override IReadOnlyList<string> StateKeys { get; } = [ReplicasStateKey, FilterStateKey, FindingStateKey, InstanceStateKey, StampStateKey];
 
     /// <summary>
     /// Not Azure SQL Database, where a session is database scoped, and not Managed Instance, where an event_file target takes only a
@@ -188,7 +184,7 @@ WHERE 1 = 0;";
         var stem = AgentActivityXeSession.FileStem(
             context.AlwaysOnSessionName ?? throw new InvalidOperationException(AgentActivityXeSession.NoSessionNameMessage),
             context.Target.IsAwsRds);
-        var bookmark = StoredBookmark(context);
+        var bookmark = Bookmark.Parse(context.AgentActivityReplicas.Current.Bookmark);
         return new CollectorQuery(ReadSql, new List<CollectorParameter>
         {
             new("@file_pattern", stem + "*.xel", CollectorParameterType.NVarChar260),
@@ -198,8 +194,13 @@ WHERE 1 = 0;";
         });
     }
 
-    private static Bookmark? StoredBookmark(CollectorContext context) =>
-        context.State.TryGetValue(BookmarkStateKey, out var stored) ? Bookmark.Parse(stored) : null;
+    /// <summary>Changes what this run knows about the instance it reached, and stages it for the transaction of the run's rows.</summary>
+    public static void StageReplica(CollectorContext context, AgentActivityReplica replica)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        context.AgentActivityReplicas = context.AgentActivityReplicas.WithCurrent(replica);
+        context.StagedItemState[ReplicasStateKey] = context.AgentActivityReplicas.Serialize();
+    }
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -231,7 +232,8 @@ WHERE 1 = 0;";
         var rowsBeforeCurrent = 0;
         var events = 0;
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (StoredBookmark(context) is { } start)
+        var replica = context.AgentActivityReplicas.Current;
+        if (Bookmark.Parse(replica.Bookmark) is { } start)
         {
             files.Add(start.File);
         }
@@ -241,11 +243,11 @@ WHERE 1 = 0;";
 
         IReadOnlyList<AgentLogin> LoginsAt(string file, DateTime eventTime)
         {
-            var at = (file, AgentLoginPeriod.IndexFor(context.AgentLoginPeriods, file, eventTime));
+            var at = (file, AgentLoginPeriod.IndexFor(replica.Periods, file, eventTime));
             if (at != mapped)
             {
                 mapped = at;
-                logins = AgentLoginPeriod.LoginsFor(context.AgentLoginPeriods, at.Item2, file, context.AgentLogins);
+                logins = AgentLoginPeriod.LoginsFor(replica.Periods, at.Item2, file, context.AgentLogins);
             }
 
             return logins;
@@ -268,7 +270,7 @@ WHERE 1 = 0;";
 
                 /* A read that did not resume can return events an earlier one stored. */
                 var row = Parse(reader.GetString(2), time => LoginsAt(position.File, time), scrub.Text);
-                if (row is not null && (reader.GetBoolean(3) || context.Watermark is not { } stored || row.EventTime > stored))
+                if (row is not null && (reader.GetBoolean(3) || replica.NewestEvent is not { } stored || row.EventTime > stored))
                 {
                     rows.Add(row);
                 }
@@ -285,12 +287,11 @@ WHERE 1 = 0;";
 
         if (current is { } reached)
         {
-            context.StagedItemState[BookmarkStateKey] = reached.ToString();
-            var needed = AgentLoginPeriod.From(context.AgentLoginPeriods, reached.File, files);
-            if (needed.Count < context.AgentLoginPeriods.Count)
+            StageReplica(context, replica with
             {
-                context.StagedItemState[PeriodsStateKey] = AgentLoginPeriod.Serialize(needed);
-            }
+                Bookmark = reached.ToString(),
+                Periods = AgentLoginPeriod.From(replica.Periods, reached.File, files),
+            });
         }
 
         return rows;
