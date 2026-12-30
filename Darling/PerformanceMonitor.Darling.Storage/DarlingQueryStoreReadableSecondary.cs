@@ -25,53 +25,6 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class DarlingQueryStoreReadableSecondary
 {
     /// <summary>
-    /// The facts <see cref="CollectorRuntimePrecondition.QueryStoreReadableSecondaryMessage"/> judges, in one round trip ($1 server_id).
-    /// The newest capture time is read once and every part uses that value (#8570). The role is the local group's
-    /// (<see cref="DarlingFinOpsInventoryReader.NewestAgRoleJoin"/>, #13684). With no properties row there is no role.
-    /// </summary>
-    public const string FactsSql = @"
-WITH newest AS (
-    SELECT MAX(h.capture_time) AS capture_time FROM v_query_store_health AS h WHERE h.server_id = $1),
-counts AS (
-    SELECT COUNT(*) AS health_databases,
-           COUNT(*) FILTER (WHERE (h.readonly_reason & 8) <> 0) AS health_secondary_databases
-    FROM v_query_store_health AS h
-    WHERE h.server_id = $1 AND h.capture_time = (SELECT n.capture_time FROM newest AS n) AND h.database_name <> 'tempdb' AND UPPER(COALESCE(h.actual_state, '')) <> 'OFF')
-SELECT
-    (SELECT COALESCE(ag_role.ag_replica_role, props.ag_replica_role)
-     FROM (
-        SELECT sp.server_id, sp.collection_time, sp.ag_replica_role
-        FROM server_properties AS sp
-        WHERE sp.server_id = $1
-        ORDER BY sp.collection_time DESC
-        LIMIT 1) AS props
-" + DarlingFinOpsInventoryReader.NewestAgRoleJoin + @"),
-    (SELECT COALESCE(NULLIF(btrim(c.query_store_replica), ''), NULL) FROM config.config_monitored_servers AS c WHERE c.server_id = $1),
-    counts.health_databases,
-    counts.health_secondary_databases,
-    run.fanout_item_count::bigint,
-    run.log_id IS NOT NULL,
-    hints.rows_collected::bigint,
-    hints.age_seconds,
-    hints.note
-FROM newest
-CROSS JOIN counts
-LEFT JOIN LATERAL (
-    SELECT cl.log_id, cl.fanout_item_count
-    FROM collection_log AS cl
-    WHERE cl.server_id = $1 AND cl.collector_name = 'query_store' AND cl.status = 'SUCCESS'
-      AND cl.collection_time > COALESCE(newest.capture_time, '-infinity'::timestamp)
-    ORDER BY cl.collection_time DESC
-    LIMIT 1) AS run ON TRUE
-LEFT JOIN LATERAL (
-    SELECT cl.rows_collected, EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - cl.collection_time))::double precision AS age_seconds, cl.error_message AS note
-    FROM collection_log AS cl
-    WHERE cl.server_id = $1 AND cl.collector_name = 'query_store_hints' AND cl.status = 'SUCCESS'
-      AND cl.collection_time > COALESCE(newest.capture_time, '-infinity'::timestamp)
-    ORDER BY cl.collection_time DESC
-    LIMIT 1) AS hints ON TRUE";
-
-    /// <summary>
     /// #8541: how long a <c>query_store_hints</c> run that captured no database keeps the scheduler's gate closed over a frozen
     /// capture: one hour, the <c>query_store_health</c> refresh cadence. After it one run goes through, and its own read of each
     /// database's <c>readonly_reason</c> decides the next hour.
@@ -116,38 +69,20 @@ LEFT JOIN LATERAL (
     {
         try
         {
-            await using var command = postgres.CreateCommand(FactsSql);
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                return (null, false);
-            }
-
-            var ownRunNote = reader.IsDBNull(8) ? null : reader.GetString(8);
-            var ownRun = OwnRunCapturedNothing(
-                reader.IsDBNull(6) ? null : reader.GetInt64(6),
-                reader.IsDBNull(7) ? null : reader.GetDouble(7),
-                ownRunMaxAge,
-                ownRunNote);
-            return (Message(
-                serverName,
-                reader.IsDBNull(0) ? null : reader.GetString(0),
-                (int)reader.GetInt64(2),
-                (int)reader.GetInt64(3),
-                replicaConfigured: !reader.IsDBNull(1),
-                healthCaptureRefreshes,
-                reader.IsDBNull(4) ? null : reader.GetInt64(4),
-                reader.GetBoolean(5),
-                ownRun,
-                ownRun && OwnRunSaysSecondary(ownRunNote)), ownRun);
+            var facts = (await ReadFactsAsync(postgres, [serverId], commandTimeoutSeconds, cancellationToken))[0];
+            var ownRun = OwnRunCapturedNothing(facts.HintsRows, facts.HintsAgeSeconds, ownRunMaxAge, facts.HintsNote);
+            return (Judge(facts, serverName, healthCaptureRefreshes, ownRun), ownRun);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return (null, false);
         }
     }
+
+    private static string? Judge(ServerFacts facts, string serverName, bool healthCaptureRefreshes, bool ownRun) =>
+        Message(
+            serverName, facts.Role, (int)facts.HealthDatabases, (int)facts.HealthSecondaryDatabases, facts.ReplicaConfigured, healthCaptureRefreshes,
+            facts.RunFanout, facts.RunExists, ownRun, ownRun && OwnRunSaysSecondary(facts.HintsNote));
 
     /// <summary>
     /// #8402: the shared judgment of the scheduler's gate, <c>get_collection_health</c> and the Query Store reads. Null when the server is
@@ -230,12 +165,12 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #8361: <see cref="FactsSql"/> for a set of servers in one statement, $1 an integer array of server ids: one row per id, with
-    /// the replica role by the rule of <see cref="FactsSql"/>, whether a <c>query_store_replica</c> is named, and the newest capture's counts (0 and 0 for
+    /// #8361: the facts <see cref="Message(string, string?, int, int, bool, bool, long?, bool, bool, bool)"/> judges, $1 an array of server ids: one row per id, with
+    /// the replica role, whether a <c>query_store_replica</c> is named, and the newest capture's counts (0 and 0 for
     /// a server with no capture). One command for the whole fleet because the fleet form of <c>get_collection_health</c> answers outside
     /// admission. #8570: each server's newest capture is one index probe, not a grouping of every capture.
     /// </summary>
-    public const string FleetFactsSql = @"
+    internal const string FactsSql = @"
 WITH ids AS (SELECT unnest($1::integer[]) AS server_id),
 role AS (
     SELECT props.server_id, COALESCE(ag_role.ag_replica_role, props.ag_replica_role) AS ag_replica_role
@@ -290,13 +225,55 @@ LEFT JOIN LATERAL (
     ORDER BY cl.collection_time DESC
     LIMIT 1) AS hints ON TRUE";
 
+    /// <summary>One server's facts. The hints values are null when no such run is logged after the capture.</summary>
+    internal sealed record ServerFacts(
+        int ServerId, string? Role, bool ReplicaConfigured, long HealthDatabases, long HealthSecondaryDatabases,
+        long? RunFanout, bool RunExists, long? HintsRows, double? HintsAgeSeconds, string? HintsNote);
+
+    private static async Task<IReadOnlyList<ServerFacts>> ReadFactsAsync(
+        NpgsqlDataSource postgres, int[] serverIds, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        /* A capture or run that lands between two statements must not be in one and missing in the other. */
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+        return await ReadFactsAsync(connection, serverIds, DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified), commandTimeoutSeconds, cancellationToken);
+    }
+
+    /// <summary>One entry for each of <paramref name="serverIds"/> (distinct), at <paramref name="now"/> (naive UTC), on an open connection.</summary>
+    internal static async Task<IReadOnlyList<ServerFacts>> ReadFactsAsync(
+        NpgsqlConnection connection, int[] serverIds, DateTime now, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        _ = now;
+        var facts = new List<ServerFacts>();
+        await using var command = new NpgsqlCommand(FactsSql, connection) { CommandTimeout = commandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            facts.Add(Facts(reader));
+        }
+
+        return facts;
+    }
+
+    private static ServerFacts Facts(NpgsqlDataReader reader) => new(
+        reader.GetInt32(0),
+        reader.IsDBNull(1) ? null : reader.GetString(1),
+        reader.GetBoolean(2),
+        reader.GetInt64(3),
+        reader.GetInt64(4),
+        reader.IsDBNull(5) ? null : reader.GetInt64(5),
+        reader.GetBoolean(6),
+        reader.IsDBNull(7) ? null : reader.GetInt64(7),
+        reader.IsDBNull(8) ? null : reader.GetDouble(8),
+        reader.IsDBNull(9) ? null : reader.GetString(9));
+
     /// <summary>One server the fleet form asks about: its id, the name the sentence carries, and whether its <c>query_store_health</c> capture can refresh.</summary>
     public readonly record struct FleetServer(int ServerId, string ServerName, bool HealthCaptureRefreshes);
 
     /// <summary>
     /// #8361: the readable-secondary sentence for each of <paramref name="servers"/> that is one, under the gate's judgment
-    /// (<see cref="MessageAsync(NpgsqlDataSource, int, string, bool, int, CancellationToken)"/>), from one <see cref="FleetFactsSql"/>
-    /// round trip. A server that is not one has no entry. Empty when the read fails or there is no server to ask about.
+    /// (<see cref="MessageAsync(NpgsqlDataSource, int, string, bool, int, CancellationToken)"/>), from one read of <see cref="FactsSql"/>. A server that is not one has no entry. Empty when the read fails or there is no server to ask about.
     /// </summary>
     public static async Task<IReadOnlyDictionary<int, string>> MessagesAsync(
         NpgsqlDataSource postgres, IReadOnlyList<FleetServer> servers, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
@@ -310,35 +287,11 @@ LEFT JOIN LATERAL (
         try
         {
             var byId = servers.ToDictionary(s => s.ServerId);
-            await using var command = postgres.CreateCommand(FleetFactsSql);
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = servers.Select(s => s.ServerId).Distinct().ToArray() });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            foreach (var facts in await ReadFactsAsync(postgres, [.. byId.Keys], commandTimeoutSeconds, cancellationToken))
             {
-                if (!byId.TryGetValue(reader.GetInt32(0), out var server))
-                {
-                    continue;
-                }
-
-                var fleetNote = reader.IsDBNull(9) ? null : reader.GetString(9);
-                var fleetOwnRun = OwnRunCapturedNothing(
-                    reader.IsDBNull(7) ? null : reader.GetInt64(7),
-                    reader.IsDBNull(8) ? null : reader.GetDouble(8),
-                    maxAge: null,
-                    fleetNote);
-                var message = Message(
-                    server.ServerName,
-                    reader.IsDBNull(1) ? null : reader.GetString(1),
-                    (int)reader.GetInt64(3),
-                    (int)reader.GetInt64(4),
-                    replicaConfigured: reader.GetBoolean(2),
-                    server.HealthCaptureRefreshes,
-                    reader.IsDBNull(5) ? null : reader.GetInt64(5),
-                    reader.GetBoolean(6),
-                    fleetOwnRun,
-                    fleetOwnRun && OwnRunSaysSecondary(fleetNote));
-                if (message is not null)
+                var server = byId[facts.ServerId];
+                var ownRun = OwnRunCapturedNothing(facts.HintsRows, facts.HintsAgeSeconds, maxAge: null, facts.HintsNote);
+                if (Judge(facts, server.ServerName, server.HealthCaptureRefreshes, ownRun) is { } message)
                 {
                     messages[server.ServerId] = message;
                 }
