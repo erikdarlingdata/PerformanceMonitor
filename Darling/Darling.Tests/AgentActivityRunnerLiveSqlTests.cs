@@ -13,6 +13,7 @@ using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
@@ -319,6 +320,112 @@ public sealed class AgentActivityRunnerLiveSqlTests
 
         Assert.Equal(1L, await live.StoredAsync("stopped"));
         Assert.Equal(1L, await live.StoredAsync("stopped", $"server_id = {(isStoredByDirect ? Higher : Lower)}"));
+    }
+
+    /// <summary>#14164: read-only routing sends the second listener to the replica where the first one stored the statement before it moved on.</summary>
+    [Fact]
+    public async Task TwoListeners_StoreAStatementOnce_WhenTheSecondReachesTheReplicaTheFirstLeft()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: true);
+        await live.RegisterAsync(Higher, null, isReadOnlyIntent: true);
+        await live.MarkAsync(Lower, live.Login);
+        await live.MarkAsync(Higher, live.Login);
+        var first = new OtherReplica { Name = "REPLICA_A", CurrentFile = "other_0_1.xel" };
+        first.AddBatch(live.Login, "listeners_" + live.Suffix, await live.UtcNowAsync());
+
+        await live.RunOnAsync(Lower, first);
+        await live.RunOnAsync(Lower, new OtherReplica { Name = "REPLICA_B", CurrentFile = "other_0_1.xel" });
+        Assert.Equal(1L, await live.StoredAsync("listeners"));
+        await live.RunOnAsync(Higher, first);
+
+        Assert.Equal(1L, await live.StoredAsync("listeners"));
+    }
+
+    /// <summary>#14164: a listener reads a statement and leaves it to its owner, which is disabled or routed to another replica afterwards.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AStatementLeftToAnotherRegistration_IsStoredOnce_WhenThatOneStopsReading(bool isStoredByOwner, bool ownerMovesOn)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: ownerMovesOn);
+        await live.RegisterAsync(Higher, null, isReadOnlyIntent: true);
+        await live.MarkAsync(Lower, live.Login);
+        await live.MarkAsync(Higher, live.Login);
+        var own = "listener_agent_" + live.Suffix;
+        await live.MarkAsync(Higher, own);
+        var first = new OtherReplica { Name = "REPLICA_A", CurrentFile = "other_0_1.xel" };
+        await live.RunOnAsync(Lower, first);
+        await live.RunOnAsync(Higher, first);
+        await live.RunOnAsync(Lower, first);
+
+        first.AddBatch(live.Login, "left_" + live.Suffix, await live.UtcNowAsync());
+        first.AddBatch(own, "own_" + live.Suffix, await live.UtcNowAsync());
+        await live.RunOnAsync(Higher, first);
+        Assert.Equal((0L, 1L), (await live.StoredAsync("left"), await live.StoredAsync("own")));
+        if (isStoredByOwner)
+        {
+            await live.RunOnAsync(Lower, first);
+        }
+
+        if (ownerMovesOn)
+        {
+            await live.RunOnAsync(Lower, new OtherReplica { Name = "REPLICA_B", CurrentFile = "other_0_1.xel" });
+        }
+        else
+        {
+            await live.StoreAsync($"UPDATE config.config_monitored_servers SET is_enabled = false WHERE server_id = {Lower}");
+        }
+
+        await live.RunOnAsync(Higher, first);
+        await live.RunOnAsync(Higher, first);
+        Assert.Equal((1L, 1L), (await live.StoredAsync("left"), await live.StoredAsync("own")));
+        Assert.Equal(1L, await live.StoredAsync("left", $"server_id = {(isStoredByOwner ? Lower : Higher)}"));
+
+        /* The owner comes back and reads on from its own position. */
+        await live.StoreAsync("UPDATE config.config_monitored_servers SET is_enabled = true");
+        await live.RunOnAsync(Lower, first);
+        Assert.Equal(1L, await live.StoredAsync("left"));
+    }
+
+    /// <summary>#14164: after an interruption the files hold more events than one run reads, and the last one is the only one of its identity.</summary>
+    [Fact]
+    public async Task AnEmptyRead_IsNoAllClear_UntilTheRunsHaveReadTheWholeBacklog()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.StoreAsync($@"
+INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, engine_kind, sql_engine_edition)
+VALUES ({Lower}, 'agent-activity-{Lower}', 'agent-activity-{Lower}', true, 'sqlserver', 3);
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER (), {Lower}, 'agent-activity-{Lower}', '{AgentActivityCollector.Instance.Name}', t, 10, 'SUCCESS', 0
+FROM generate_series((now() AT TIME ZONE 'UTC') - interval '26 hours', (now() AT TIME ZONE 'UTC') - interval '3 hours', interval '5 minutes') AS t;");
+        await live.MarkAsync(Lower, live.Login);
+        var late = await live.MarkAsync(Lower, "late_agent_" + live.Suffix);
+        var replica = new OtherReplica { CurrentFile = "other_0_1.xel" };
+        var time = (await live.UtcNowAsync()).AddHours(-1);
+        for (var i = 0; i < AgentActivityCollector.MaxEventsPerRun; i++)
+        {
+            replica.AddBatch(live.Login, $"early{i}_{live.Suffix}", time);
+        }
+
+        replica.AddBatch("late_agent_" + live.Suffix, "late_" + live.Suffix, time);
+        async Task<JsonNode> ReadAsync(long? identity, string? tag) => JsonNode.Parse(await DarlingMcpAgentActivityTools.GetAgentActivity(
+            live.Store, $"agent-activity-{Lower}", identity, null, 24, null, tag, 50, null, ct))!;
+
+        await live.RunAndLogAsync(Lower, replica);
+        var behind = await ReadAsync(late, null);
+        Assert.Equal(0L, await live.StoredAsync("late"));
+        Assert.Equal("unavailable", (string?)behind["status"]);
+        Assert.Contains("was not read", (string?)behind["message"], StringComparison.Ordinal);
+
+        await live.RunAndLogAsync(Lower, replica);
+        Assert.Equal(1, (int?)(await ReadAsync(late, null))["count"]);
+        Assert.Equal("empty", (string?)(await ReadAsync(late, "43"))["status"]);
     }
 
     /// <summary>#14144: the logins are the same on both replicas, and the other one's files still need their record after the mark goes.</summary>
@@ -747,7 +854,7 @@ WHEN (NEW.state_key = '{AgentActivityCollector.ReplicasStateKey}'
 
         public DbConnection CreateConnection(string connectionString) => new Connection(this);
 
-        public DbCommand CreateCommand(CollectorQuery query, DbConnection connection, int commandTimeoutSeconds) => new Command(this) { CommandText = query.Text };
+        public DbCommand CreateCommand(CollectorQuery query, DbConnection connection, int commandTimeoutSeconds) => new Command(this) { CommandText = query.Text, Query = query };
 
         public CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout) => CollectorTargetFault.Unclassified;
 
@@ -776,6 +883,8 @@ WHEN (NEW.state_key = '{AgentActivityCollector.ReplicasStateKey}'
         private sealed class Command(OtherReplica replica) : DbCommand
         {
             private readonly SqlCommand _parameters = new();
+
+            public CollectorQuery? Query { get; init; }
 
             [AllowNull]
             public override string CommandText { get; set; } = string.Empty;
@@ -834,9 +943,12 @@ WHEN (NEW.state_key = '{AgentActivityCollector.ReplicasStateKey}'
                     rows.Columns.Add("file_offset", typeof(long));
                     rows.Columns.Add("event_data", typeof(string));
                     rows.Columns.Add("is_resumed", typeof(bool));
-                    foreach (var (data, index) in replica._events.Select(static (e, i) => (e, i)))
+                    object? Value(string name) => Query!.Parameters.Single(p => p.Name == name).Value;
+                    var bookmark = Value("@bookmark_offset") as long?;
+                    var unread = replica._events.Select(static (e, i) => (Data: e, Offset: (long)i)).Where(e => bookmark is null || e.Offset > bookmark);
+                    foreach (var (data, offset) in unread.Take(Convert.ToInt32(Value("@max_events"), CultureInfo.InvariantCulture)))
                     {
-                        rows.Rows.Add("other_0_1.xel", (long)index, data, false);
+                        rows.Rows.Add("other_0_1.xel", offset, data, bookmark is not null);
                     }
                 }
 
@@ -937,6 +1049,16 @@ VALUES ({serverId}, '{ServerEpoch.IdentityCarrierCollectors[0]}', '{ServerEpoch.
         {
             Runner.TargetProviderOverrideForTests = replica is null ? null : _ => replica;
             await RunAsync(serverId);
+        }
+
+        /// <summary>A run that reaches another replica, with the row the service logs for it.</summary>
+        public async Task RunAndLogAsync(int serverId, OtherReplica replica)
+        {
+            Runner.TargetProviderOverrideForTests = _ => replica;
+            var run = await Runner.RunAsync(AgentActivityCollector.Instance, ServerFor(serverId), _ct);
+            Assert.True(await DarlingObservability.LogCollectionAsync(
+                Store, ServerFor(serverId), AgentActivityCollector.Instance.Name, "SUCCESS", run.Rows, run.SqlMs, run.StorageMs, run.Note,
+                null, null, null, null, null, null, _ct));
         }
 
         /// <summary>A statement on the SQL Server itself, and runs until it is stored. The session buffers an event for up to its dispatch latency.</summary>
