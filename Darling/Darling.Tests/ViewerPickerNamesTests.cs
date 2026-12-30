@@ -65,11 +65,13 @@ public sealed class ViewerPickerNamesTests
     {
         var addresses = new Dictionary<int, string> { [1] = "sql-a.example.com", [2] = "sql-b.example.com", [3] = "sql-c.example.com" };
         string[] names = ["Sales Reporting", "Sales Reporting", "Billing"];
+        var service = new ViewerDataService(FastFailingStore.Endpoint + ";Username=nobody;Database=nothing;Timeout=3;Pooling=false");
         DataGrid grid;
         Action<ColumnFilterState> filter;
         if (jobs)
         {
             var tab = new JobHistoryTab { ServerAddresses = () => addresses };
+            tab.Initialize(service);
             grid = tab.JobHistoryDataGrid;
             filter = f => tab.FilterPopup_FilterApplied(null, new FilterAppliedEventArgs { FilterState = f });
             var rows = new[] { 1, 3 }.Select(id => new ViewerJobHistoryRow { ServerId = id, ServerName = names[id - 1], JobName = "nightly" }).ToList();
@@ -82,6 +84,7 @@ public sealed class ViewerPickerNamesTests
         else
         {
             var tab = new AlertsHistoryTab { ServerAddresses = () => addresses };
+            tab.Initialize(service);
             grid = tab.AlertsDataGrid;
             filter = f => tab.FilterPopup_FilterApplied(null, new FilterAppliedEventArgs { FilterState = f });
             var rows = new[] { 1, 3, 2 }.Select(id => new ViewerAlertRow
