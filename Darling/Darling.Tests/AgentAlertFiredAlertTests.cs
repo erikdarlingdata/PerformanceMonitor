@@ -238,14 +238,19 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,825,0,$2,$8,$9,$9)",
         await body(rig);
     }
 
-    /// <summary>Answers every send with one report, until the test changes it.</summary>
+    /// <summary>Answers a muted send as muted, and every other send with one report, until the test changes it.</summary>
     private sealed class Answering : IAlertDeliverer
     {
         public AlertDelivery? Answer { get; set; }
 
         public Task DeliverAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-        public Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) => Task.FromResult(Answer);
+        public Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) =>
+            Task.FromResult(outcome.Muted ? MutedReport : Answer);
+
+        private static readonly AlertDelivery MutedReport = AlertDelivery.FromFanout(
+            new EmailFanoutResult(AlertChannelOutcome.NotAttempted, null, AlertChannelOutcome.NotAttempted, null, AnyChannelConfigured: true),
+            muted: true, trayChannelPresent: false);
     }
 
     [Fact]
@@ -438,13 +443,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,825,0,$2,$8,$9,$9)",
     [Fact]
     public Task EveryFiringUnderAMute_IsMuted_AlsoInsideTheCooldown() => WithStoreAsync(async rig =>
     {
-        var answering = new Answering
-        {
-            Answer = AlertDelivery.FromFanout(
-                new EmailFanoutResult(AlertChannelOutcome.NotAttempted, null, AlertChannelOutcome.NotAttempted, null, AnyChannelConfigured: true),
-                muted: true, trayChannelPresent: false),
-        };
-        rig.H.Deliverer.Inner = answering;
+        rig.H.Deliverer.Inner = new Answering { Answer = Webhook(AlertChannelOutcome.Delivered) };
         rig.H.Settings.CooldownMinutes = 60;
         await rig.Next(5);
         rig.H.Muted = true;
@@ -452,11 +451,46 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,825,0,$2,$8,$9,$9)",
         await rig.Next(7);
 
         rig.H.Muted = false;
-        answering.Answer = Webhook(AlertChannelOutcome.Delivered);
         rig.H.Now = rig.H.Now.AddMinutes(90);
         await rig.Sweep();
         Assert.Equal(2, rig.Sent.Count);
         Assert.All(rig.Sent, o => Assert.True(o.Muted));
+    });
+
+    [Fact]
+    public Task AFiringUnderAMute_InsideTheCooldownOfAnEarlierSend_IsNotSentAfterTheMute() => WithStoreAsync(async rig =>
+    {
+        rig.H.Deliverer.Inner = new Answering { Answer = Webhook(AlertChannelOutcome.Delivered) };
+        rig.H.Settings.CooldownMinutes = 60;
+        await rig.Next(5);
+        await rig.Next(6);
+        rig.H.Muted = true;
+        await rig.Next(7);
+
+        rig.H.Muted = false;
+        rig.H.Now = rig.H.Now.AddMinutes(90);
+        await rig.Sweep();
+        Assert.Equal([false, true], rig.Sent.Select(o => o.Muted));
+    });
+
+    [Fact]
+    public Task AFiringAfterAMute_StillWaitsForTheCooldownOfTheSendBeforeIt() => WithStoreAsync(async rig =>
+    {
+        rig.H.Deliverer.Inner = new Answering { Answer = Webhook(AlertChannelOutcome.Delivered) };
+        rig.H.Settings.CooldownMinutes = 60;
+        await rig.Next(5);
+        await rig.Next(6);
+        rig.H.Muted = true;
+        await rig.Next(7);
+
+        rig.H.Muted = false;
+        await rig.Next(9);
+        Assert.Equal([false, true], rig.Sent.Select(o => o.Muted));
+
+        rig.H.Now = rig.H.Now.AddMinutes(30);
+        await rig.Sweep();
+        Assert.Equal([false, true, false], rig.Sent.Select(o => o.Muted));
+        Assert.Equal(2, rig.Sent[^1].NumericCurrentValue);
     });
 
     [Fact]

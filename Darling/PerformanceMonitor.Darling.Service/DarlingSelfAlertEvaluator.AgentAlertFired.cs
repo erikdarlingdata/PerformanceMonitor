@@ -200,14 +200,23 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     /// <summary>
     /// Sends one Agent alert's firings. False when nothing reached a reader (the alert cooldown holds it, or every channel failed, refused or
-    /// folded it), so the firing waits. A muted or held send, or one with no channel configured, is done.
+    /// folded it), so the firing waits. A muted or digest-held firing, also inside the cooldown, or one with no channel configured, is done.
     /// </summary>
     private async Task<bool> FireAgentAlertFiredAsync(
         string key, int serverId, string serverName, AgentAlertFiring firing, AgentAlertFiredState state, DateTime now, CancellationToken cancellationToken)
     {
         var stamp = AgentAlertStampKey(key, firing.Alert);
-        if (!CooldownElapsed(_lastAgentAlertFired, stamp, now)
-            || (state.RefusedAt.TryGetValue(firing.Alert, out var refused) && refused <= now && now - refused < AgentAlertFiredRetry))
+
+        /* Judged before the cooldown: a firing that waited through the mute would be sent after it. */
+        var silenced = MuteJudgment.Judge(_isAlertMuted, _digestWindowReason, new AlertMuteContext
+        {
+            ServerName = serverName,
+            ServerId = serverId,
+            MetricName = AgentAlertFiredMetric
+        }).Silenced;
+        if (!silenced
+            && (!CooldownElapsed(_lastAgentAlertFired, stamp, now)
+                || (state.RefusedAt.TryGetValue(firing.Alert, out var refused) && refused <= now && now - refused < AgentAlertFiredRetry)))
         {
             return false;
         }
@@ -216,7 +225,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var context = AgentAlertFiredCard.BuildContext(serverName, serverId, firing, SensitiveStatements.Text);
         context = AlertSampleAge.Stamp(context, "SQL Server Agent alert history", DateTime.SpecifyKind(firing.Newest.CapturedAt, DateTimeKind.Utc), now)!;
         var summary = AgentAlertFiredCard.Summary(firing);
-        _lastAgentAlertFired[stamp] = now;
+        if (!silenced)
+        {
+            /* Only a send starts the cooldown, so a silenced firing leaves the one of an earlier send running. */
+            _lastAgentAlertFired[stamp] = now;
+        }
+
         var delivery = await FireAsync(
             key, serverName, AgentAlertFiredMetric, AgentAlertFiredCard.CurrentValue(firing), AgentAlertFiredCard.ThresholdText,
             detail: AlertContextBuilders.ContextToDetailText(context) ?? summary,
@@ -237,12 +251,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
             _lastAgentAlertFired.TryRemove(stamp, out _);
             state.RefusedAt[firing.Alert] = now;
             return false;
-        }
-
-        if (delivery is { Channel: AlertDelivery.ChannelMuted or AlertDelivery.ChannelDigest })
-        {
-            /* A cooldown from a muted firing would hold the next one until after the mute, and then send it. */
-            _lastAgentAlertFired.TryRemove(stamp, out _);
         }
 
         return true;
