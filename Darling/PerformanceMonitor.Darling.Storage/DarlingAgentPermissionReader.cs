@@ -28,8 +28,9 @@ public sealed record AgentIdentityPermissions(
 /// <summary>The marks and captures of one server or the fleet. The totals, and <see cref="Captured"/>, also cover what the limits left out.</summary>
 public sealed record AgentPermissionsRead(long MarkCount, long IdentityCount, bool Captured, IReadOnlyList<AgentIdentityPermissions> Identities);
 
-/// <summary>How many marks apply to a scope, and whether any capture is stored for it.</summary>
-public sealed record AgentCaptureCoverage(long MarkCount, bool Captured);
+/// <summary>The marks of a scope, its first known capture (null when no capture is stored), and since when it is watched, which also counts
+/// the mark time of an identity that has a capture.</summary>
+public sealed record AgentCaptureCoverage(long MarkCount, DateTime? FirstCaptureUtc, DateTime? WatchedFromUtc);
 
 /// <summary>The last change of a page. The next page starts after it: many changes share one capture time, so the time alone cannot say where.</summary>
 public sealed record AgentChangeCursor(DateTime CaptureTimeUtc, long ChangeId);
@@ -139,15 +140,40 @@ SELECT EXISTS
       AND s.identity_id = p.identity_id
 )";
 
-    /* Asked of the captures alone, because they outlive the mark. */
-    private const string IdentityCapturedSql = @"
-SELECT EXISTS
+    /* #14112: a scope is watched from the earliest of its first stored capture, its first change row and its mark time. The captures have
+       the shortest retention, so the first one stored alone would call an old window unwatched after a purge. */
+    private const string WatchedSql = @"
+SELECT min(LEAST(captured.seen_at, changed.seen_at)), min(LEAST(captured.seen_at, changed.seen_at, p.marked_at AT TIME ZONE 'UTC'))
+FROM pairs AS p
+CROSS JOIN LATERAL
 (
-    SELECT 1
+    SELECT min(s.collection_time) AS seen_at
     FROM collect.agent_permission_snapshots AS s
+    WHERE s.server_id = p.server_id
+    AND   s.identity_id = p.identity_id
+) AS captured
+CROSS JOIN LATERAL
+(
+    SELECT min(COALESCE(c.previous_capture_time, c.capture_time)) AS seen_at
+    FROM collect.agent_permission_changes AS c
+    WHERE c.server_id = p.server_id
+    AND   c.identity_id = p.identity_id
+) AS changed
+WHERE captured.seen_at IS NOT NULL";
+
+    private const string ScopeWatchedSql = PairsCte + WatchedSql;
+
+    /* The servers come from the captures, because they outlive the mark. */
+    private const string IdentityWatchedSql = @"
+WITH pairs AS
+(
+    SELECT DISTINCT s.server_id, s.identity_id, ai.marked_at
+    FROM collect.agent_permission_snapshots AS s
+    LEFT JOIN config.agent_identities AS ai
+      ON ai.identity_id = s.identity_id
     WHERE ($1::integer IS NULL OR s.server_id = $1)
     AND   s.identity_id = $2
-)";
+)" + WatchedSql;
 
     /* The grants that matter most come first, so the limit cuts single object grants before roles. */
     private const string GrantsSql = @"
@@ -244,7 +270,7 @@ LIMIT $5";
         var captured = identities.Where(static i => i.CaptureTimeUtc is not null).ToList();
         if (captured.Count == 0)
         {
-            var elsewhere = total > identities.Count && await AnyCaptureAsync(store, serverId, null, timeoutSeconds, cancellationToken);
+            var elsewhere = total > identities.Count && await AnyCaptureAsync(store, serverId, timeoutSeconds, cancellationToken);
             return new AgentPermissionsRead(markCount, total, elsewhere, identities);
         }
 
@@ -273,14 +299,24 @@ LIMIT $5";
             identities.Select(i => grants.TryGetValue((i.ServerId, i.Identity.IdentityId), out var held) ? i with { Grants = held } : i).ToList());
     }
 
-    /// <summary>Whether the scope has marks and captures at all, for a read that found no change in it.</summary>
+    /// <summary>The scope's marks and since when it is watched, for a read that found no change in it.</summary>
     public static async Task<AgentCaptureCoverage> ReadCoverageAsync(
         NpgsqlDataSource store, int? serverId, long? identityId, int timeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
+        var markCount = await CountMarksAsync(store, serverId, identityId, timeoutSeconds, cancellationToken);
+        await using var command = store.CreateCommand(identityId is null ? ScopeWatchedSql : IdentityWatchedSql);
+        command.CommandTimeout = timeoutSeconds;
+        command.Parameters.Add(Nullable(serverId, NpgsqlDbType.Integer));
+        if (identityId is { } id)
+        {
+            command.Parameters.AddWithValue(id);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
         return new AgentCaptureCoverage(
-            await CountMarksAsync(store, serverId, identityId, timeoutSeconds, cancellationToken),
-            await AnyCaptureAsync(store, serverId, identityId, timeoutSeconds, cancellationToken));
+            markCount, reader.IsDBNull(0) ? null : Utc(reader.GetDateTime(0)), reader.IsDBNull(1) ? null : Utc(reader.GetDateTime(1)));
     }
 
     private static async Task<long> CountMarksAsync(NpgsqlDataSource store, int? serverId, long? identityId, int timeoutSeconds, CancellationToken cancellationToken)
@@ -296,16 +332,11 @@ AND   ($2::bigint IS NULL OR identity_id = $2)");
         return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
-    private static async Task<bool> AnyCaptureAsync(NpgsqlDataSource store, int? serverId, long? identityId, int timeoutSeconds, CancellationToken cancellationToken)
+    private static async Task<bool> AnyCaptureAsync(NpgsqlDataSource store, int? serverId, int timeoutSeconds, CancellationToken cancellationToken)
     {
-        await using var command = store.CreateCommand(identityId is null ? AnyCaptureSql : IdentityCapturedSql);
+        await using var command = store.CreateCommand(AnyCaptureSql);
         command.CommandTimeout = timeoutSeconds;
         command.Parameters.Add(Nullable(serverId, NpgsqlDbType.Integer));
-        if (identityId is { } id)
-        {
-            command.Parameters.AddWithValue(id);
-        }
-
         return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
