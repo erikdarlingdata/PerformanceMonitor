@@ -479,12 +479,13 @@ public partial class WebhookAlertService
             {
                 _cooldown.Stamp(decision);
 
-                /* #3430: clear only the roster entries this card named, so anything folded while the four
-                   posts were in flight is named by the next carrier instead of being committed away by this
-                   one. Logged at Information because it is the once-per-window aggregate — it states how
-                   many servers this single post stood in for. */
-                _repeatBudget.Commit(budget);
-                if (budget.RosterEntryCount > 0)
+                /* #3430: settles only what this card's roster held, so a pair that folded while the posts were in flight is named by
+                   the next carrier. #14179: a generic body template may leave the roster out, so that channel alone names nobody.
+                   Logged at Information because it is the once-per-window aggregate. */
+                var rosterShown = channelOutcomes.Any(o => o.Value == AlertChannelOutcome.Delivered
+                    && (o.Key != NotificationRouter.GenericChannel || TemplateShowsDetails(delivery.GenericWebhookBodyTemplate)));
+                _repeatBudget.Commit(budget, rosterShown);
+                if (rosterShown && budget.RosterEntryCount > 0)
                 {
                     _logger.LogInformation(
                         "Webhook post for {Metric} on {Server} carried {Entries} already-reported incident(s) from other servers",

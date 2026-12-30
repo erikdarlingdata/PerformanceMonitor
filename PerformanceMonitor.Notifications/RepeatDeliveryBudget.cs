@@ -152,34 +152,39 @@ public sealed class RepeatDeliveryBudget
                 state.LastCarrierUtc = cooldown.EvaluatedAtUtc;
             }
 
-            var carried = state.SnapshotKeys();
-            var roster = state.BuildRoster(carried, out var listed);
-            return Decision.Carrier(metric, cooldown.EvaluatedAtUtc, repeat, carried, roster, listed);
+            var roster = state.BuildRoster(out var carried);
+            return Decision.Carrier(metric, cooldown.EvaluatedAtUtc, repeat, carried, roster);
         }
     }
 
     /// <summary>
-    /// Clears the roster entries a successful carrier post named, and marks the tickets of the pairs it spelled out as
-    /// <see cref="RosterTicket.Named"/>. A pair first folded WHILE that send was in flight stays for the next carrier.
+    /// Settles the roster of a carrier post that went out: names the folds it spelled out (<see cref="RosterTicket.Named"/>) and clears its
+    /// entries. A pair that folded again WHILE that send was in flight stays for the next carrier.
     /// </summary>
-    public void Commit(Decision decision)
+    /// <param name="decision">The carrier's decision.</param>
+    /// <param name="rosterShown">False when no message that was delivered showed the roster. The entries are cleared, and nothing is named.</param>
+    public void Commit(Decision decision, bool rosterShown = true)
     {
         if (decision is null)
         {
             throw new ArgumentNullException(nameof(decision));
         }
 
-        if (decision.CarriedEntryKeys.Count == 0 || !_metrics.TryGetValue(decision.MetricName, out var state))
+        if (decision.Carried.Count == 0 || !_metrics.TryGetValue(decision.MetricName, out var state))
         {
             return;
         }
 
         lock (state)
         {
-            state.Remove(decision.CarriedEntryKeys);
-            foreach (var ticket in decision.CarriedTickets)
+            foreach (var carried in decision.Carried)
             {
-                ticket.MarkNamed();
+                if (rosterShown && carried.Listed)
+                {
+                    carried.Ticket.NameThrough(carried.Folds);
+                }
+
+                state.RemoveUnchanged(carried);
             }
         }
     }
@@ -219,7 +224,7 @@ public sealed class RepeatDeliveryBudget
         /// <summary>The answer for a caller that did not ask for aggregation: post, carry nothing, and hold
         /// no reservation to commit or release.</summary>
         internal static readonly Decision Unaggregated =
-            new(true, null, 0, string.Empty, default, false, Array.Empty<string>(), Array.Empty<RosterTicket>(), Array.Empty<RosterTicket>());
+            new(true, null, 0, string.Empty, default, false, Array.Empty<CarriedEntry>(), Array.Empty<RosterTicket>());
 
         private Decision(
             bool shouldSend,
@@ -228,8 +233,7 @@ public sealed class RepeatDeliveryBudget
             string metricName,
             DateTime evaluatedAtUtc,
             bool reservedWindow,
-            IReadOnlyList<string> carriedEntryKeys,
-            IReadOnlyList<RosterTicket> carriedTickets,
+            IReadOnlyList<CarriedEntry> carried,
             IReadOnlyList<RosterTicket> foldedTickets)
         {
             ShouldSend = shouldSend;
@@ -238,8 +242,7 @@ public sealed class RepeatDeliveryBudget
             MetricName = metricName;
             EvaluatedAtUtc = evaluatedAtUtc;
             ReservedWindow = reservedWindow;
-            CarriedEntryKeys = carriedEntryKeys;
-            CarriedTickets = carriedTickets;
+            Carried = carried;
             FoldedTickets = foldedTickets;
         }
 
@@ -271,28 +274,30 @@ public sealed class RepeatDeliveryBudget
         /// outside the budget entirely.</summary>
         internal bool ReservedWindow { get; }
 
-        /// <summary>The roster entry keys this post names, cleared by <see cref="Commit"/>.</summary>
-        internal IReadOnlyList<string> CarriedEntryKeys { get; }
-
-        /// <summary>The tickets of the pairs this post spells out. Entries past <see cref="MaxEnumeratedEntries"/> are only
-        /// counted in the message, so theirs are not here.</summary>
-        internal IReadOnlyList<RosterTicket> CarriedTickets { get; }
+        /// <summary>The entries this post's roster covers, as they were when it was written. Settled by <see cref="Commit"/>.</summary>
+        internal IReadOnlyList<CarriedEntry> Carried { get; }
 
         /// <summary>On a fold, one ticket per pair it recorded, which tells later whether a message named the pair. Else empty.</summary>
         public IReadOnlyList<RosterTicket> FoldedTickets { get; }
 
         internal static Decision Folded(string metricName, int rosterEntryCount, IReadOnlyList<RosterTicket> foldedTickets) =>
-            new(false, null, rosterEntryCount, metricName, default, false, Array.Empty<string>(), Array.Empty<RosterTicket>(), foldedTickets);
+            new(false, null, rosterEntryCount, metricName, default, false, Array.Empty<CarriedEntry>(), foldedTickets);
 
         internal static Decision Carrier(
             string metricName,
             DateTime evaluatedAtUtc,
             bool reservedWindow,
-            IReadOnlyList<string> carriedEntryKeys,
-            AlertDetailItem? roster,
-            IReadOnlyList<RosterTicket> carriedTickets) =>
-            new(true, roster, carriedEntryKeys.Count, metricName, evaluatedAtUtc, reservedWindow, carriedEntryKeys, carriedTickets, Array.Empty<RosterTicket>());
+            IReadOnlyList<CarriedEntry> carried,
+            AlertDetailItem? roster) =>
+            new(true, roster, carried.Count, metricName, evaluatedAtUtc, reservedWindow, carried, Array.Empty<RosterTicket>());
     }
+
+    /// <summary>One roster entry as a carrier's message holds it.</summary>
+    /// <param name="Key">The entry's key in the metric's state.</param>
+    /// <param name="Ticket">The entry's ticket, which tells it from a later entry with the same key.</param>
+    /// <param name="Folds">The entry's fold count when the roster was written.</param>
+    /// <param name="Listed">Whether the roster spells the entry out. Past <see cref="MaxEnumeratedEntries"/> it is only counted.</param>
+    internal readonly record struct CarriedEntry(string Key, EntryTicket Ticket, int Folds, bool Listed);
 
     /* One metric's aggregate state: when a repeat last posted, and every (server, fingerprint) folded since
        the last carrier named them. Guarded by locking the instance itself (see Evaluate). */
@@ -330,76 +335,55 @@ public sealed class RepeatDeliveryBudget
             return tickets;
         }
 
-        public IReadOnlyList<string> SnapshotKeys()
+        /// <param name="carried">Every entry, with whether the roster spells it out.</param>
+        public AlertDetailItem? BuildRoster(out IReadOnlyList<CarriedEntry> carried)
         {
             if (_entries.Count == 0)
             {
-                return Array.Empty<string>();
-            }
-
-            var keys = new List<string>(_entries.Count);
-            foreach (var key in _entries.Keys)
-            {
-                keys.Add(key);
-            }
-
-            return keys;
-        }
-
-        /// <param name="keys">The entries the roster covers.</param>
-        /// <param name="listed">The tickets of the entries the roster spells out.</param>
-        public AlertDetailItem? BuildRoster(IReadOnlyList<string> keys, out IReadOnlyList<RosterTicket> listed)
-        {
-            if (keys.Count == 0)
-            {
-                listed = Array.Empty<RosterTicket>();
+                carried = Array.Empty<CarriedEntry>();
                 return null;
             }
 
-            var tickets = new List<RosterTicket>();
-            listed = tickets;
+            var covered = new List<CarriedEntry>(_entries.Count);
+            carried = covered;
             var list = new StringBuilder();
-            var enumerated = 0;
-            foreach (var key in keys)
+            foreach (var pair in _entries)
             {
-                if (enumerated == MaxEnumeratedEntries)
+                var entry = pair.Value;
+                var listed = covered.Count < MaxEnumeratedEntries;
+                if (listed)
                 {
-                    break;
+                    if (covered.Count > 0)
+                    {
+                        list.Append("; ");
+                    }
+
+                    list.Append(entry.Describe());
                 }
 
-                if (!_entries.TryGetValue(key, out var entry))
-                {
-                    continue;
-                }
-
-                if (enumerated > 0)
-                {
-                    list.Append("; ");
-                }
-
-                list.Append(entry.Describe());
-                tickets.Add(entry.Ticket);
-                entry.OnCarrier = true;
-                enumerated++;
+                covered.Add(new CarriedEntry(pair.Key, entry.Ticket, entry.Folds, listed));
             }
 
             var item = new AlertDetailItem { Heading = RosterHeading };
-            item.Fields.Add((RosterCountFactName, keys.Count.ToString(CultureInfo.InvariantCulture)));
+            item.Fields.Add((RosterCountFactName, covered.Count.ToString(CultureInfo.InvariantCulture)));
             item.Fields.Add((RosterListFactName, list.ToString()));
-            if (keys.Count > enumerated)
+            if (covered.Count > MaxEnumeratedEntries)
             {
                 item.Fields.Add((RosterOmittedFactName,
-                    (keys.Count - enumerated).ToString(CultureInfo.InvariantCulture)));
+                    (covered.Count - MaxEnumeratedEntries).ToString(CultureInfo.InvariantCulture)));
             }
 
             return item;
         }
 
-        public void Remove(IReadOnlyList<string> keys)
+        /// <summary>Removes an entry a delivered message covered, unless it folded again since that message was written.</summary>
+        public void RemoveUnchanged(CarriedEntry carried)
         {
-            foreach (var key in keys)
+            if (_entries.TryGetValue(carried.Key, out var entry)
+                && ReferenceEquals(entry.Ticket, carried.Ticket)
+                && entry.Folds == carried.Folds)
             {
-                _entries.Remove(key);
+                _entries.Remove(carried.Key);
             }
         }
 
@@ -421,7 +405,10 @@ public sealed class RepeatDeliveryBudget
 
             if (stale is not null)
             {
-                Remove(stale);
+                foreach (var key in stale)
+                {
+                    _entries.Remove(key);
+                }
             }
         }
 
@@ -438,14 +425,7 @@ public sealed class RepeatDeliveryBudget
                     existing.Occurrences = occurrences;
                 }
 
-                /* A message already in flight was written before this fold, so its commit must not answer for it. */
-                if (existing.OnCarrier)
-                {
-                    existing.Ticket = new RosterTicket();
-                    existing.OnCarrier = false;
-                }
-
-                return existing.Ticket;
+                return new RosterTicket(existing.Ticket, existing.Folds);
             }
 
             /* At the cap, drop the entry quiet longest rather than refusing the new one: the roster is most
@@ -465,7 +445,7 @@ public sealed class RepeatDeliveryBudget
                 LastUtc = nowUtc
             };
             _entries[key] = added;
-            return added.Ticket;
+            return new RosterTicket(added.Ticket, added.Folds);
         }
 
         private void EvictQuietest()
@@ -520,11 +500,8 @@ public sealed class RepeatDeliveryBudget
 
         public DateTime LastUtc { get; set; }
 
-        /// <summary>What the folds since the last carrier's roster was written hold.</summary>
-        public RosterTicket Ticket { get; set; } = new();
-
-        /// <summary>Whether a carrier's roster was written with <see cref="Ticket"/> on it.</summary>
-        public bool OnCarrier { get; set; }
+        /// <summary>The entry's one ticket, for as long as the entry lives.</summary>
+        public EntryTicket Ticket { get; } = new();
 
         /// <summary>
         /// One roster line: <c>SRV-A (1a2b3c4d5e6f, 4 occurrences)</c> ("1 occurrence" for one). The fingerprint is
@@ -555,16 +532,33 @@ public sealed class RepeatDeliveryBudget
 }
 
 /// <summary>
-/// What a folded delivery keeps to learn later whether a message that went out named its (server, fingerprint) pair. An entry that expires,
-/// or is dropped at the memory cap, leaves its ticket unnamed.
+/// What a folded delivery keeps to learn later whether a message that went out named its (server, fingerprint) pair: the entry's ticket and
+/// the number of its own fold. An entry that expires, or is dropped at the memory cap, leaves its folds unnamed.
 /// </summary>
 public sealed class RosterTicket
 {
+    private readonly EntryTicket _entry;
+    private readonly int _fold;
+
+    internal RosterTicket(EntryTicket entry, int fold)
+    {
+        _entry = entry;
+        _fold = fold;
+    }
+
+    /// <summary>Whether a message that went out named the pair with this fold in it.</summary>
+    public bool Named => _entry.NamedThrough >= _fold;
+}
+
+/// <summary>How far the folds of one roster entry have been named in messages that went out.</summary>
+internal sealed class EntryTicket
+{
     /* Written under the metric's lock and read without it, from another thread. */
-    private volatile bool _named;
+    private volatile int _namedThrough;
 
-    /// <summary>Whether a message that went out named the pair.</summary>
-    public bool Named => _named;
+    /// <summary>The newest fold a delivered message named. 0 while none did.</summary>
+    public int NamedThrough => _namedThrough;
 
-    internal void MarkNamed() => _named = true;
+    /// <summary>Call under the metric's lock. An older message that is answered late never lowers the number.</summary>
+    public void NameThrough(int fold) => _namedThrough = Math.Max(_namedThrough, fold);
 }
