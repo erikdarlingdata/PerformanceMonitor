@@ -102,7 +102,9 @@ internal static class StatementFilterCensus
     /// collection that sets it cannot reach this host. <c>null</c> keeps the production default (the environment variable,
     /// read on each call), for the test that pins the real wiring.</para>
     /// <para><paramref name="pseudonymKeys"/> (#6066) is the key source the host registers the way production does: through
-    /// <c>DarlingMcpHostService.RegisterToolServices</c>'s own parameter, not a hand-written registration. Null registers none.</para></summary>
+    /// <c>DarlingMcpHostService.RegisterToolServices</c>'s own parameter, not a hand-written registration. Null registers none.</para>
+    /// <para><paramref name="sweepBudget"/> is the filter's time limit. Null is <see cref="FrozenClockBudget"/>, so a stalled runner
+    /// cannot spend it and get a clean answer withheld.</para></summary>
     public static async Task<TestServer> BuildHostAsync(
         bool? gcf = false, IPseudonymKeySource? pseudonymKeys = null, ReadLatencyAccumulator? readLatency = null,
         DarlingMcpWritePolicy.Effective writes = default, bool requireTokenWhenLoopbackOnly = false,
@@ -117,10 +119,7 @@ internal static class StatementFilterCensus
         // #5632: the mcp.dataDetail level the host serves, as the service registers it; FilterThroughHostAsync sets it per call.
         builder.Services.AddSingleton(new McpDataDetailSetting(McpDataDetail.Full));
         /* A request to the test server does not run on the caller's logical flow, so a clock of the test's own is registered (#13212). */
-        if (sweepBudget is not null)
-        {
-            builder.Services.AddSingleton(sweepBudget);
-        }
+        builder.Services.AddSingleton(sweepBudget ?? new StatementSweepBudget(FrozenClockBudget.Create));
 
         if (gcf is bool pinned)
         {
