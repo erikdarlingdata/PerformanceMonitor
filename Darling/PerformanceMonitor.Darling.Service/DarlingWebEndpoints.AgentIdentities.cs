@@ -109,7 +109,7 @@ public static partial class DarlingWebEndpoints
                     return ErrorResult("as_of must be the window_end value of an earlier answer.", StatusCodes.Status400BadRequest);
                 }
 
-                if (await AgentActivityBodyAsync(postgres, serverId, identityId, before, end, context.RequestAborted) is not { } body)
+                if (await AgentActivityBodyAsync(postgres, serverId, identityId, before, end, asOfText is null, context.RequestAborted) is not { } body)
                 {
                     return ErrorResult("No monitored server has this server_id.", StatusCodes.Status404NotFound);
                 }
@@ -126,7 +126,7 @@ public static partial class DarlingWebEndpoints
 
     /// <summary>The tool's own answer over the page's window, or null for an unknown server.</summary>
     internal static async Task<JsonObject?> AgentActivityBodyAsync(
-        NpgsqlDataSource postgres, int? serverId, long? identityId, AgentActivityCursor? before, DateTime endUtc, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int? serverId, long? identityId, AgentActivityCursor? before, DateTime endUtc, bool endsNow, CancellationToken cancellationToken)
     {
         (string, string)? server = null;
         if (serverId is { } id)
@@ -144,7 +144,7 @@ public static partial class DarlingWebEndpoints
         }
 
         var filter = new AgentActivityFilter(serverId, endUtc.AddHours(-DarlingAgentActivityReader.PageHoursBack), endUtc, identityId);
-        return JsonNode.Parse(await DarlingMcpAgentActivityTools.AnswerAsync(postgres, server, filter, before, AgentActivityRows, cancellationToken))!.AsObject();
+        return JsonNode.Parse(await DarlingMcpAgentActivityTools.AnswerAsync(postgres, server, filter, before, AgentActivityRows, endsNow, cancellationToken))!.AsObject();
     }
 
     internal static async Task<JsonObject> AgentIdentitiesBodyAsync(NpgsqlDataSource postgres, int? serverId, DateTime nowUtc, CancellationToken cancellationToken)

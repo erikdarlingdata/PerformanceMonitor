@@ -113,9 +113,9 @@ FROM generate_series(1, $8) AS g",
         Assert.Equal(4, (int)(await ReadAsync(store, ct, tag: "42"))["count"]!);
         Assert.Equal("gone", (string?)(await ReadAsync(store, ct, identityId: marked + 1))["events"]![0]!["principal_name"]);
 
-        var web = await DarlingWebEndpoints.AgentActivityBodyAsync(store, null, marked, null, Now, ct);
+        var web = await DarlingWebEndpoints.AgentActivityBodyAsync(store, null, marked, null, Now, false, ct);
         Assert.Equal(4, (int)web!["count"]!);
-        Assert.Null(await DarlingWebEndpoints.AgentActivityBodyAsync(store, 1, null, null, Now, ct));
+        Assert.Null(await DarlingWebEndpoints.AgentActivityBodyAsync(store, 1, null, null, Now, false, ct));
     });
 
     /// <summary>The mark goes and the events stay. A statement that ran as another login still belongs to the login that connected.</summary>
@@ -204,7 +204,7 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
         }
 
         Assert.Equal(status, (string?)(await ReadAsync(store, ct))["status"]);
-        Assert.Equal(status, (string?)(await DarlingWebEndpoints.AgentActivityBodyAsync(store, ServerId, null, null, Now, ct))!["status"]);
+        Assert.Equal(status, (string?)(await DarlingWebEndpoints.AgentActivityBodyAsync(store, ServerId, null, null, Now, false, ct))!["status"]);
     });
 
     /// <summary>The worker's own removal step reads the marks: the session goes with the last registration that has one.</summary>
