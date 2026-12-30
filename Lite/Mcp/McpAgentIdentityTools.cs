@@ -93,10 +93,6 @@ public sealed class McpAgentIdentityTools
                 },
             }.ToJsonString();
         }
-        catch (PendingRestoreException ex)
-        {
-            return Refuse("unavailable", ex.Message);
-        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("mark_agent_identity", ex);
@@ -119,10 +115,6 @@ public sealed class McpAgentIdentityTools
             return await new AgentIdentityStore(dataService.Database).UnmarkAsync(id)
                 ? new JsonObject { ["status"] = "unmarked", ["identity_id"] = McpAgentPermissionTools.Id(id) }.ToJsonString()
                 : Refuse("not_found", $"No agent identity has the id {McpAgentPermissionTools.Id(id)}. Nothing was changed.");
-        }
-        catch (PendingRestoreException ex)
-        {
-            return Refuse("unavailable", ex.Message);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

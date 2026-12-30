@@ -50,6 +50,9 @@ internal sealed partial class AgentIdentityStore
     /// <summary>The change rows' own retention, so the longest window.</summary>
     internal const int MaxHoursBack = ChangeRetentionDays * 24;
 
+    /// <summary>Change rows captured before this instant may be deleted, whatever window a read asks for.</summary>
+    internal static DateTime ChangesRetainedFromUtc() => DateTime.UtcNow.AddHours(-MaxHoursBack);
+
     /* These rows say how a scope was read, or that the catalog does not have the identity. They are no grants. */
     private static readonly string[] s_notGrants = [AgentGrant.Absent, AgentGrant.Unread, AgentGrant.NoDatabaseUser];
 

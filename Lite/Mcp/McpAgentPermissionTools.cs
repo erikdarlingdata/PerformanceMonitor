@@ -117,7 +117,7 @@ public sealed class McpAgentPermissionTools
         }
 
         /* Read before the window is, so the longest window ending now does not start before it. */
-        var retainedFrom = DateTime.UtcNow.AddHours(-AgentIdentityStore.MaxHoursBack);
+        var retainedFrom = AgentIdentityStore.ChangesRetainedFromUtc();
         if (McpHelpers.ValidateWindow(hours_back, as_of, AgentIdentityStore.MaxHoursBack, out var windowEnd) is { } badWindow)
         {
             return badWindow;
