@@ -62,6 +62,7 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
         string? RequestTag,
         int? SessionId,
         string? ServerPrincipalName,
+        string? SessionLoginName,
         string? ObjectName,
         string? StatementText,
         long? RowCount,
@@ -202,6 +203,7 @@ WHERE 1 = 0;";
         new CollectorColumn("request_tag", CollectorColumnType.Varchar),
         new CollectorColumn("session_id", CollectorColumnType.Integer),
         new CollectorColumn("server_principal_name", CollectorColumnType.Varchar),
+        new CollectorColumn("session_login_name", CollectorColumnType.Varchar),
         new CollectorColumn("object_name", CollectorColumnType.Varchar),
         new CollectorColumn("statement_text", CollectorColumnType.Varchar),
         new CollectorColumn("row_count", CollectorColumnType.BigInt),
@@ -307,18 +309,28 @@ WHERE 1 = 0;";
             DateTime.SpecifyKind(
                 DateTimeOffset.Parse(root.Attribute("timestamp")!.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).UtcDateTime,
                 DateTimeKind.Unspecified),
-            root.Attribute("name")!.Value,
+            EventTypeOf(root.Attribute("name")!.Value),
             Read("action", "database_name"),
             appName,
             Read("action", "client_hostname"),
             RequestTagIn(appName),
             (int?)Number("action", "session_id"),
             Read("action", "server_principal_name"),
+            loginName,
             objectName,
             stored is null ? null : Capped(stored),
             Number("data", "row_count"),
             Number("data", "duration"));
     }
+
+    /// <summary>The stored <c>event_type</c> of a session event: batch, rpc or error.</summary>
+    private static string EventTypeOf(string eventName) => eventName switch
+    {
+        AgentActivityXeSession.BatchEvent => "batch",
+        AgentActivityXeSession.RpcEvent => "rpc",
+        AgentActivityXeSession.ErrorEvent => "error",
+        _ => eventName,
+    };
 
     /* A cut inside a surrogate pair leaves half a character, which the store refuses. */
     private static string Capped(string text) =>
@@ -347,6 +359,7 @@ WHERE 1 = 0;";
             .Value(row.RequestTag)
             .Value(row.SessionId)
             .Value(row.ServerPrincipalName)
+            .Value(row.SessionLoginName)
             .Value(row.ObjectName)
             .Value(row.StatementText)
             .Value(row.RowCount)

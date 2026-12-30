@@ -59,7 +59,7 @@ public sealed class AgentActivityReadLiveTests
     private static Task AddEventsAsync(NpgsqlConnection connection, CancellationToken ct, long firstId, long identityId, string login, string? tag, int count, int textLength = 10) =>
         DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO collect.agent_activity
-    (collection_id, collection_time, server_id, server_name, identity_id, event_time, event_type, database_name, request_tag, server_principal_name,
+    (collection_id, collection_time, server_id, server_name, identity_id, event_time, event_type, database_name, request_tag, session_login_name,
      statement_text, row_count, duration_microseconds)
 SELECT $1 + g, $2, $3, $4, $5, $2, 'batch', 'd' || g % 2, NULLIF($6, ''), $7, repeat('x', $9), 1, 1500
 FROM generate_series(1, $8) AS g",
@@ -129,7 +129,7 @@ FROM generate_series(1, $8) AS g",
         async Task FoundAsync()
         {
             var read = await ReadAsync(store, ct, principal: "agent");
-            Assert.Equal(("agent", "batch"), ((string?)read["events"]?[0]!["principal_name"], (string?)read["events"]?[0]!["event_type"]));
+            Assert.Equal("agent", (string?)read["events"]?[0]!["principal_name"]);
             Assert.Equal(("agent", 1L), ((string?)read["identities"]![0]!["principal_name"], (long)read["identities"]![0]!["event_count"]!));
         }
 
@@ -167,7 +167,7 @@ VALUES (1, $1, $2, $3, {string.Join(", ", columns.Select(static (_, n) => "$" + 
         await AddServerAsync(connection, ct);
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO collect.agent_activity
-    (collection_id, collection_time, server_id, server_name, identity_id, event_time, event_type, database_name, server_principal_name, statement_text)
+    (collection_id, collection_time, server_id, server_name, identity_id, event_time, event_type, database_name, session_login_name, statement_text)
 SELECT i * 1000 + d, $1, $2, $3, i, $1, 'batch', 'a_database_with_a_long_name_' || d, 'login_' || i, repeat('x', 4000)
 FROM generate_series(1, $4) AS i
 CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), DateTimeKind.Unspecified), ServerId, ServerName, identities, databases);

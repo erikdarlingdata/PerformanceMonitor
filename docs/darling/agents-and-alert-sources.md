@@ -43,8 +43,10 @@ Darling also records what each marked login runs on a SQL Server. The `agent_act
 
 The `event_type` column says what a row is:
 
-- `sql_batch_completed` is a finished batch and `rpc_completed` is a finished procedure or parameterized call. The row has the text, the duration and the row count.
-- `error_reported` is an error of severity 14 or higher that the login received, such as a denied permission. The text column holds the error number, severity, state and message.
+- `batch` is a finished batch and `rpc` is a finished procedure or parameterized call. The row has the text, the duration and the row count.
+- `error` is an error of severity 14 or higher that the login received, such as a denied permission. The text column holds the error number, severity, state and message.
+
+The `session_login_name` column holds the login that connected. The `server_principal_name` column holds the login the statement ended as, which differs after `EXECUTE AS`. The reads show the name of the mark, or the login that connected once the mark is gone.
 
 An agent can say which investigation request its work belongs to. Put `request:<id>` in the application name of the connection, such as `my agent request:42`. Darling stores the id in the `request_tag` column. The login chooses its own application name, so the tag is a claim and not proof.
 
@@ -62,7 +64,7 @@ Three places show these rows:
 
 - The **Agent Identities** tab of the web Admin page has an **Activity in the Last 7 Days** section. It lists the newest rows for the picked server, and for one identity if you pick one. **Load more** reads older rows.
 - The same tab in the Viewer has an activity grid with the newest 200 rows. The full text is in the tooltip of the Text column.
-- The MCP tool `get_agent_activity` answers for one server. It filters by identity, principal name and request tag, and gives a summary line per identity. When it cuts its answer, pass its `next_before` value as `before` to read the next page.
+- The MCP tool `get_agent_activity` answers for one server. It filters by identity, principal name and request tag, and its first page gives a summary line per identity. `summary_truncated` says that the summary leaves out identities or database names. When it cuts its answer, pass its `next_before` value as `before` to read the next page.
 
 ## Planned change windows (#9485)
 
