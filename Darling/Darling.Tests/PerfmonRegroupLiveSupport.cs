@@ -61,7 +61,7 @@ internal static class PerfmonRegroupLiveSupport
     {
         await PgMigrations.MigrateAsync(connection, ct);
         Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(connectionString, ct), "TimescaleDB is not available on this cluster.");
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         Assert.SkipUnless(
             await ScalarAsync<bool>(connection, "SELECT to_regclass('timescaledb_information.chunk_compression_settings') IS NOT NULL", ct),
             "this TimescaleDB has no timescaledb_information.chunk_compression_settings (before 2.14.1).");

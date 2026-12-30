@@ -432,8 +432,7 @@ job_stats AS (
         if (await LiveTimescaleProbe.TryEnableAsync(connectionString, ct))
         {
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-            await stop.ExecuteNonQueryAsync(ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
     }
 

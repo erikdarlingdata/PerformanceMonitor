@@ -193,9 +193,9 @@ public sealed class PgCapacityCeilingWorkerLiveTests
         try
         {
             await using var source = NpgsqlDataSource.Create(storeString);
-            await using (var stop = source.CreateCommand("SELECT _timescaledb_functions.stop_background_workers()"))
+            await using (var stop = await source.OpenConnectionAsync(ct))
             {
-                await stop.ExecuteNonQueryAsync(ct);
+                await ScratchPostgres.StopSchedulerAsync(stop, ct);
             }
 
             await using (var connection = new NpgsqlConnection(storeString))

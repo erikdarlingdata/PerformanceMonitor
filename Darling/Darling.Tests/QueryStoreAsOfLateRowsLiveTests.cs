@@ -124,7 +124,7 @@ public sealed class QueryStoreAsOfLateRowsLiveTests
         Assert.SkipWhen(!scratch.TimescaleEnabled, "The store has no TimescaleDB, so there are no compressed chunks to read.");
         await ExecAsync(connection, "SELECT create_hypertable('collect.query_store_stats', by_range('collection_time', INTERVAL '1 day'), if_not_exists => true, migrate_data => true)", ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql("collect.query_store_stats"), ct);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         var end = End();
         var first = end.AddMinutes(-30);

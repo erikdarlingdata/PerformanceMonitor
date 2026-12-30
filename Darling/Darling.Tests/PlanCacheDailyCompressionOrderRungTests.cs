@@ -76,7 +76,7 @@ WHERE ca.view_schema = 'collect'
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct);
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
             /* A fresh store gets the hash order from the builder on the live plan cache daily. The store under test is then put back to what a
                store from before V324 has: both of the rung's plan cache dailies compressed in the bucket order. */

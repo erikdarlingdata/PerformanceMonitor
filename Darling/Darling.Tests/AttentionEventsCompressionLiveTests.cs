@@ -351,7 +351,7 @@ public sealed class AttentionEventsCompressionLiveTests
         Assert.True(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "TimescaleDB must be available for the attention compression tests");
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         if (convert)
         {
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);

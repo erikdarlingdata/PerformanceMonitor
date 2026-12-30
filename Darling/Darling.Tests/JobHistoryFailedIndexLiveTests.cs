@@ -122,7 +122,7 @@ ORDER BY g DESC, s;";
                 Assert.True(reader.GetBoolean(1), "the failed outcome index is not partial");
             }
 
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             var end = LiveClock.AnchoredEnd();
             await ExecAsync(connection, Seed, ct, end);

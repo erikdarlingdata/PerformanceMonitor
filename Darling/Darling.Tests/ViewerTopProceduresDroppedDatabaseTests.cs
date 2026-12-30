@@ -108,10 +108,7 @@ public sealed class ViewerTopProceduresDroppedDatabaseTests
         Assert.SkipWhen(!timescaleEnabled, "The live Viewer dropped-database hourly test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         const string serverName = "viewer-dropped-hourly";
         var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);

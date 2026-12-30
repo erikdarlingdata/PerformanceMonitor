@@ -66,7 +66,7 @@ public sealed class PgDeadlockRemaskAlertPagingLiveTests
         var timescale = await TimescaleSupport.TryEnableAsync(connection, null, ct);
         Assert.SkipWhen(!timescale, "The compressed report page test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         /* Two servers at one time sort across segments. A second day's chunk is what makes TimescaleDB push the limit down. */
         await DarlingMcpTestData.ExecAsync(connection, ct,

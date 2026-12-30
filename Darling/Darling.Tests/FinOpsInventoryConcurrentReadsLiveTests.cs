@@ -96,7 +96,7 @@ public sealed class FinOpsInventoryConcurrentReadsLiveTests
         Assert.SkipWhen(!timescaleEnabled, "The routed read needs TimescaleDB: the stitched rollup only exists once the continuous aggregates are built.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         /* A fixed instant, so the seed does not depend on the wall clock: the idle cutoff (now - 7 days) sits 27 minutes into 2020-06-01 07:00. */
         var now = new DateTime(2020, 6, 8, 7, 33, 0, DateTimeKind.Unspecified);

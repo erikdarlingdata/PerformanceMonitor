@@ -57,7 +57,7 @@ public sealed class QueryStoreLegacyRowIndexLiveTests
         if (timescaleEnabled)
         {
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             /* Narrow chunks so the three-day seed spans several, with the older ones compressible. */
             await Exec(connection, "SELECT set_chunk_time_interval('collect.query_store_stats', INTERVAL '1 day')", ct);
         }

@@ -69,7 +69,7 @@ public sealed class FileIoTrendOneDatabaseLiveTests
             Assert.SkipUnless(
                 await ScalarAsync<bool>(c, "SELECT to_regclass('timescaledb_information.chunk_compression_settings') IS NOT NULL", ct),
                 "this TimescaleDB has no timescaledb_information.chunk_compression_settings (before 2.14.1).");
-            await ExecAsync(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(c, ct);
             await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
             await ExecAsync(c, "ALTER TABLE file_io_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id')", ct);
 

@@ -434,7 +434,7 @@ FROM (VALUES (1, $3::timestamp, 'Batch', 5), (2, $3::timestamp, 'App', 90), (3, 
         /* #1922: the probe enables on its own connection, so an unpreloaded TimescaleDB cannot kill the one this test keeps using. */
         Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The compressed plan read test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-        await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(c, ct);
         await DarlingMcpTestData.ExecAsync(c, ct, "SELECT set_chunk_time_interval('collect.query_stats', INTERVAL '1 day')");
         await DarlingMcpTestData.ExecAsync(c, ct, TimescaleSupport.EnableCompressionSql(QueryStatsCollector.Instance));
         await PgTableTuning.ApplyAsync(c, NullLogger.Instance, ct);

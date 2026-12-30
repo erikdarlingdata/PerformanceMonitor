@@ -178,7 +178,7 @@ public sealed class AttentionPlainTableTests
         if (timescale)
         {
             /* No background policy job reshapes the tables under the assertions. */
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         var bodySucceeded = false;

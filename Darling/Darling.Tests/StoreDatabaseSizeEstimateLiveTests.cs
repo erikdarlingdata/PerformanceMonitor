@@ -121,8 +121,7 @@ public sealed class StoreDatabaseSizeEstimateLiveTests
             {
                 /* The scheduler runs jobs on this database from its own connections: park it so no statement but the
                    test's own reaches pg_stat_statements inside the counted window. */
-                await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-                await stop.ExecuteNonQueryAsync(ct);
+                await ScratchPostgres.StopSchedulerAsync(connection, ct);
             }
 
             await using (var extCmd = new NpgsqlCommand("CREATE EXTENSION IF NOT EXISTS pg_stat_statements", connection))

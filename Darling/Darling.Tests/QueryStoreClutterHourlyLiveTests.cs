@@ -997,7 +997,7 @@ SELECT s, h, 'DbA', 4 FROM unnest(ARRAY[@a, @b]) AS s CROSS JOIN generate_series
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         if (tiered)
         {
             await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(connection, TimescaleSupport.CreateHypertableSql("collect.query_store_stats", "collection_time"), ct);

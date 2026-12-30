@@ -127,10 +127,7 @@ public sealed class ComposeRollupDataFloorLiveTests
 
         /* The scratch database's own scheduler stops before the ensure sweep creates its refresh policies: a policy
            run would refresh the superseded hourly over the scoped server's rows, which this test keeps out of it. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, StitchedDeepServerId, StitchedDeepServerName, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, StitchedScopedServerId, StitchedScopedServerName, ct);

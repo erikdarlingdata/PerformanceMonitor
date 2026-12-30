@@ -53,10 +53,7 @@ public sealed class ViewerExecutionTrendStitchLiveTests
 
         /* Stop the scratch database's own scheduler before the ensure sweep creates refresh policies: the test refreshes each view
            over exactly the span it wants, and an auto-fired policy run would refresh the frozen legacy view past it. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 

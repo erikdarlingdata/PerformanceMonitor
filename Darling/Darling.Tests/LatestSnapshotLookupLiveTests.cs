@@ -268,10 +268,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         /* No background policy job reshapes the chunks under the plan assertion. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await using var postgres = NpgsqlDataSource.Create(connectionString);
         await DarlingMcpTestData.RegisterServerAsync(connection, FreshId, FreshName, ct);

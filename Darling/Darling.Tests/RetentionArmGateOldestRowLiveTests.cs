@@ -566,7 +566,7 @@ public sealed class RetentionArmGateOldestRowLiveTests
             await connection.OpenAsync();
             var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, default);
             Assert.SkipWhen(!timescaleEnabled, "The live #10567 arm gate tests need TimescaleDB.");
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(connection, TestContext.Current.CancellationToken);
             await ExecuteAsync(connection, "CREATE SCHEMA IF NOT EXISTS collect");
 
             await body(connection);

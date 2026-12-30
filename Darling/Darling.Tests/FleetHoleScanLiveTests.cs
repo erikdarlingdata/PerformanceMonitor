@@ -250,10 +250,7 @@ FROM unnest($3::int[]) AS h, generate_series(1, $4) AS g", connection);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
         await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct);
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         var bodySucceeded = false;
         try

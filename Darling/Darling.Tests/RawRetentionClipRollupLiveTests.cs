@@ -63,7 +63,7 @@ public sealed class RawRetentionClipRollupLiveTests
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await ExecAsync(connection, "SET search_path = " + PgSchemaGenerator.SearchPath, ct);
         await ExecAsync(connection, "INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES ($1, $2, TRUE) ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct,
             P(NpgsqlDbType.Integer, ServerId), P(NpgsqlDbType.Text, ServerName));

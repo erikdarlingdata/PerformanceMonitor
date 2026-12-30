@@ -74,7 +74,7 @@ public sealed class ProcedureStatsTotalsWriterLiveTests
                    background jobs stopped so no policy compresses or drops a chunk under the test. */
                 Assert.True(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "TimescaleDB must be available for the compressed-chunk retention pin");
                 await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-                await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+                await ScratchPostgres.StopSchedulerAsync(connection, ct);
             }
 
             var deltas = new CollectorDeltaCalculator();

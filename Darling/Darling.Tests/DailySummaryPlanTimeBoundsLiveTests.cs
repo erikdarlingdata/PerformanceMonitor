@@ -360,7 +360,7 @@ public sealed class DailySummaryPlanTimeBoundsLiveTests
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "The #11722 tests need TimescaleDB on DARLING_TEST_PG.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         foreach (var server in new[] { WaitServer, WaitServer + 100, QueryServerLegacyRun, QueryServerIntervalRun, QueryServerOther, QueryServerNoDaily })
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, server, "a11722-server-" + server.ToString(CultureInfo.InvariantCulture), ct);
@@ -487,11 +487,5 @@ public sealed class DailySummaryPlanTimeBoundsLiveTests
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = ms });
             await command.ExecuteNonQueryAsync(ct);
         }
-    }
-
-    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(ct);
     }
 }

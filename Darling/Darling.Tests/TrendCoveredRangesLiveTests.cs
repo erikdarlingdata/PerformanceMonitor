@@ -197,8 +197,7 @@ VALUES ($1, $2, $3, $4, $5, 100, $6, NULL, 0, 80, 20)",
         if (await LiveTimescaleProbe.TryEnableAsync(connectionString, ct))
         {
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-            await stop.ExecuteNonQueryAsync(ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
     }
 

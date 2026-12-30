@@ -54,8 +54,7 @@ public sealed class StoreMetricsExactSweepBuffersLiveTests
         if (scratch.TimescaleEnabled)
         {
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-            await stop.ExecuteNonQueryAsync(ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         await PgTableTuning.ApplyAsync(connection, null, ct);

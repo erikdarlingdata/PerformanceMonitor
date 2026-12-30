@@ -61,7 +61,7 @@ FROM generate_series(1, 2) s, generate_series(0, 287) sl, generate_series(1, 40)
         await PgMigrations.MigrateAsync(connection, ct);
         var version = await TimescaleSupport.ReadTimescaleVersionAsync(connection, null, ct);
         Assert.SkipWhen(version is null || version < TimescaleSupport.RestartRowSparseIndexMinVersion, "The sparse_index setting needs TimescaleDB 2.27 or later.");
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await ExecAsync(connection, "ALTER TABLE collect.procedure_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id', "
             + $"timescaledb.compress_orderby = 'collection_time DESC', timescaledb.sparse_index = '{TimescaleSupport.ProcedureStatsSparseIndex}')", ct);
@@ -118,7 +118,7 @@ FROM generate_series(1, 2) s, generate_series(0, 287) sl, generate_series(1, 40)
             await PgMigrations.MigrateAsync(connection, ct);
             var version = await TimescaleSupport.ReadTimescaleVersionAsync(connection, null, ct);
             Assert.SkipWhen(version is null || version < TimescaleSupport.RestartRowSparseIndexMinVersion, "The sparse_index setting needs TimescaleDB 2.27 or later.");
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             await ExecAsync(connection, $"SELECT set_chunk_time_interval('collect.{table}', interval '1 day')", ct);
             await ExecAsync(connection, TimescaleSupport.EnableCompressionSql("collect." + table), ct);

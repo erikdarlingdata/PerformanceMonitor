@@ -53,7 +53,7 @@ public sealed class QueryStatsHostHourlyLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         await ExecuteAsync(connection, "INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (@id, 'hourly-9164', TRUE) ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct,
@@ -115,7 +115,7 @@ public sealed class QueryStatsHostHourlyLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         await EnableServersAsync(connection, ct);
@@ -156,7 +156,7 @@ public sealed class QueryStatsHostHourlyLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         await EnableServersAsync(connection, ct);
@@ -206,7 +206,7 @@ public sealed class QueryStatsHostHourlyLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         await EnableServersAsync(connection, ct);
@@ -368,7 +368,7 @@ WHERE (SELECT count(DISTINCT q.query_text_digest) FILTER (WHERE {Honest}) FROM c
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         await EnableServersAsync(connection, ct);
@@ -416,7 +416,7 @@ WHERE (SELECT count(DISTINCT q.query_text_digest) FILTER (WHERE {Honest}) FROM c
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         await EnableServersAsync(connection, ct);
@@ -445,7 +445,7 @@ WHERE (SELECT count(DISTINCT q.query_text_digest) FILTER (WHERE {Honest}) FROM c
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         await EnableServersAsync(connection, ct);
@@ -479,7 +479,7 @@ WHERE (SELECT count(DISTINCT q.query_text_digest) FILTER (WHERE {Honest}) FROM c
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         await EnableServersAsync(connection, ct);
@@ -535,7 +535,7 @@ WHERE (SELECT count(DISTINCT q.query_text_digest) FILTER (WHERE {Honest}) FROM c
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         await EnableServersAsync(connection, ct);
@@ -850,7 +850,7 @@ CROSS JOIN generate_series(@from::timestamp, @from::timestamp + (@hours - 1) * i
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         if (tiered)
         {
             await ExecuteAsync(connection, TimescaleSupport.CreateHypertableSql("collect.query_stats", "collection_time"), ct);

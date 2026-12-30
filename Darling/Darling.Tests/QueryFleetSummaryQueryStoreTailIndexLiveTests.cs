@@ -64,7 +64,7 @@ public sealed class QueryFleetSummaryQueryStoreTailIndexLiveTests
             Assert.SkipWhen(!timescaleEnabled, "The live #9223 tests need TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             for (var s = 1; s <= ServerCount; s++)
             {
                 await DarlingMcpTestData.RegisterServerAsync(connection, -924000 - s, "p9223t-" + s, ct);

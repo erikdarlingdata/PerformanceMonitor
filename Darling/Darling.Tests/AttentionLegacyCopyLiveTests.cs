@@ -60,7 +60,7 @@ public sealed class AttentionLegacyCopyLiveTests
         if (timescale)
         {
             Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "TimescaleDB is not available on this PostgreSQL.");
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);

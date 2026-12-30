@@ -97,7 +97,7 @@ public sealed class DatabaseSizeStatsObjectiveRungTests
         var timescale = await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct);
         Assert.SkipWhen(!timescale, "TimescaleDB is not available on the live store, so no chunk can be compressed.");
         await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-        await ExecAsync(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(c, ct);
 
         /* The store as it was one rung short: view and columns gone, the version row gone. */
         await ExecAsync(c, "DROP VIEW IF EXISTS collect.v_database_size_stats", ct);

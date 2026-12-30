@@ -127,7 +127,7 @@ public sealed class CollectionLogHourlyCoverLiveTests
 
         var now = LiveClock.Now();
         var currentHour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await ExecAsync(connection, $"""
             INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
             SELECT row_number() OVER (ORDER BY g.ts, c.name), {ServerId}, 'srv', c.name, g.ts, 100,

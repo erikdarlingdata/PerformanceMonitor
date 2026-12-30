@@ -51,7 +51,7 @@ public sealed class RetentionHoldContinuousAggregateLiveTests
             Assert.SkipWhen(!enabled, "The live #5858 tests need TimescaleDB.");
 
             /* The scheduler must not run the retention jobs this test creates: a run drops the chunks it counts. */
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(connection, TestContext.Current.CancellationToken);
 
             return (connection, scratch);
         }

@@ -41,7 +41,7 @@ public sealed class AgentPermissionReadLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         if (scratch.TimescaleEnabled)
         {
-            await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         await DarlingMcpTestData.ExecAsync(connection, ct,

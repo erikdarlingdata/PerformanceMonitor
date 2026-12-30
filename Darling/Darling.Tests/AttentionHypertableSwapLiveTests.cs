@@ -50,7 +50,7 @@ public sealed class AttentionHypertableSwapLiveTests
         {
             timescale = await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct);
             Assert.SkipUnless(timescale, "TimescaleDB is not available on this PostgreSQL.");
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         var bodySucceeded = false;

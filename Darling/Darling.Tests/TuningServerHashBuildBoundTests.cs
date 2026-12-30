@@ -140,7 +140,7 @@ public sealed class TuningServerHashBuildBoundTests
                     Assert.SkipWhen(!enabled, "The hypertable variant needs TimescaleDB.");
                     await TimescaleSupport.ConvertToHypertablesAsync(body, null, ct);
                     Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(body, null, ct));
-                    await ExecAsync(body, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+                    await ScratchPostgres.StopSchedulerAsync(body, ct);
                 }
 
                 await DarlingMcpTestData.RegisterServerAsync(body, -925001, "p9289t-1", ct);
