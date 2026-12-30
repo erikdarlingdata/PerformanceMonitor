@@ -721,7 +721,7 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
             (_connectionString, _scratch, _admin, _ct) = (connectionString, scratch, admin, ct);
             Login = "agent_login_" + Suffix;
             Session = AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, Suffix, AlwaysOnXeSessionKind.AgentActivity);
-            Store = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = "collect,config,public" }.ConnectionString);
+            Store = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = "collect,config,public", ApplicationName = StoreSessionNames.ServicePrefix }.ConnectionString);
             Runner = new DarlingCollectorRunner(Store, new CollectorDeltaCalculator(), installId: () => Suffix);
         }
 
