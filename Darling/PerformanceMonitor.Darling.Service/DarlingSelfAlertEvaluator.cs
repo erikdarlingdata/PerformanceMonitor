@@ -1456,6 +1456,24 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
         }
 
+        if (engine != CollectorTargetEngine.PostgreSql)
+        {
+            var agentIdentityClock = Stopwatch.StartNew();
+            try
+            {
+                await CheckAgentIdentitiesAsync(postgres, serverId, serverName, cancellationToken, sweepGeneration: generation);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "[{Server}] Agent-identity self-alert failed after {ElapsedMs} ms: {Message}", serverName, agentIdentityClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(Key(serverId), AgentIdentityReadName, agentIdentityClock.ElapsedMilliseconds);
+            }
+        }
+
         /* Report Failure (#1119): off by default, so a fleet that never turned it on pays no read here. Only a SQL Server target that holds a report
            server catalog writes rows (the ssrs_execution_log collector ships off too), so a server with none reads nothing and fires nothing. */
         if (_reportFailureEnabled() && engine != CollectorTargetEngine.PostgreSql)

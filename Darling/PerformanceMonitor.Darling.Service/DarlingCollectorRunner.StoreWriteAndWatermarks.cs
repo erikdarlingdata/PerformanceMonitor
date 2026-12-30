@@ -120,6 +120,21 @@ public sealed partial class DarlingCollectorRunner
             return 0;
         }
 
+        /* #14039: only the identities whose grant set changed, or whose newest capture is a day old, are stored. Their change rows
+           join the COPY's transaction. */
+        if ((object)rows is List<AgentPermissionSnapshotsCollector.Row> grantRows)
+        {
+            var batch = await AgentPermissionGate.PrepareAsync(
+                pgConnection, server.ServerId, server.StorageName, grantRows, collectionTime, CommandTimeoutSeconds, cancellationToken);
+            if (batch.Rows.Count == 0)
+            {
+                return 0;
+            }
+
+            rows = (List<TRow>)(object)batch.Rows;
+            context.StoreTransactionWrite = batch.WriteChangesAsync;
+        }
+
         /* #12116: the pg_cron job list is stored, with one marker row that says a list was taken, when it differs from the newest
            stored list or that list is an hour old or more. Run rows always pass. An empty read reaches here too, so a list that
            became empty stores its marker alone. Before the #3099 retry loop, so a re-attempt reuses the decision. */
@@ -622,7 +637,7 @@ public sealed partial class DarlingCollectorRunner
                text and plans, so the ledger term adds no transaction, but it keeps the ledger upsert from being left without the
                transaction its atomicity with the COPY needs. server_properties diverts nothing, so its term opens one for the stamp,
                which runs behind its own savepoint and never fails the batch. */
-            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch || hostFactsBatch || sizeObjectiveBatch
+            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch || hostFactsBatch || sizeObjectiveBatch || context.StoreTransactionWrite is not null
                 ? await pgConnection.BeginTransactionAsync(cancellationToken)
                 : null;
 

@@ -465,6 +465,9 @@ public sealed class CollectorContext
     /// <summary>Wait types excluded from collection (Lite: ignored_wait_types.json — #1240).</summary>
     public IReadOnlySet<string> IgnoredWaitTypes { get; init; } = s_emptySet;
 
+    /// <summary>The agent identities marked for this server (#14039). Only agent_permission_snapshots reads it.</summary>
+    public IReadOnlyList<AgentIdentity> AgentIdentities { get; set; } = System.Array.Empty<AgentIdentity>();
+
     /// <summary>Per-server excluded database names (spliced via <see cref="DatabaseExclusionFilter"/>).</summary>
     public IReadOnlyList<string> ExcludedDatabases { get; init; } = System.Array.Empty<string>();
 

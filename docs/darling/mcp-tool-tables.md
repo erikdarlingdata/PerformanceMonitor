@@ -274,6 +274,8 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `list_investigation_requests` | `config.investigation_requests`<br>`config.investigation_request_alerts`<br>`config.investigation_change_windows`<br>`collect.servers` |
 | `list_query_tag_rules` | `config.query_tag_rules`<br>`config.query_tags`<br>`config.query_tag_state` |
 | `list_query_tags` | `config.query_tags`<br>`config.query_tag_assignments`<br>`config.query_tag_rules`<br>`config.query_tag_state`<br>`collect.servers` |
+| `list_agent_identities` | `config.agent_identities`<br>`config.config_monitored_servers` |
+| `suggest_agent_identities` | `collect.query_snapshots`<br>`config.agent_identities`<br>`config.config_monitored_servers` |
 | `list_servers` | `collect.servers`<br>`config.config_monitored_servers`<br>`collect.collection_log`<br>`collect.v_collection_log` |
 | `measure_store_table` | `collect.store_metrics`<br>TimescaleDB's `timescaledb_information.hypertables` and `timescaledb_information.chunks`, measured with `pgstattuple` |
 | `validate_custom_alert_rule` | None. It checks the definition that you pass in. |
@@ -329,6 +331,8 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `kill_session` | `collect.server_properties`<br>`collect.dmv_blocking_snapshots` (through the view `collect.v_dmv_blocking_snapshots`)<br>`collect.blocked_process_reports` |
 | `mark_perfcast_problem_resolved` | `config.perfcast_problem_marks` (insert) |
 | `merge_deadlock_signatures` | `config.investigation_signature_merges`<br>`config.investigation_signature_days` |
+| `mark_agent_identity` | `config.agent_identities` (insert or update, as the store owner)<br>`config.config_monitored_servers` |
+| `unmark_agent_identity` | `config.agent_identities` (delete, as the store owner) |
 | `mint_personal_token` | `config.mcp_personal_token` (insert)<br>`config.investigation_journal` |
 | `mute_analysis_finding` | `config.analysis_muted`<br>`collect.analysis_findings` |
 | `new_password_key` | None. It writes a key file into the service's own pending-password-keys folder on its machine and answers with the file's path and the key's fingerprint. |

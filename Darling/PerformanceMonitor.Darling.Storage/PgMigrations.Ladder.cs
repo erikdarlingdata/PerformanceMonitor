@@ -1461,5 +1461,7 @@ END $$;";
         new Migration(FixedDriveStatsTable.Version, "fixed-drive-stats", FixedDriveStatsTable.MigrationSql),
         /* V418 (#13613): collect.query_stats_top_list and query_stats_top_pair, new tables, so a rollback reads nothing differently. */
         new Migration(QueryStatsTopLists.Version, "query-stats-top-lists", QueryStatsTopLists.MigrationSql),
+        /* V419 (#14039): the agent identity tables, new tables, so a rollback reads nothing differently. */
+        new Migration(AgentIdentityTables.Version, "agent-identities", AgentIdentityTables.MigrationSql),
     };
 }

@@ -91,7 +91,8 @@ public sealed class PgSchemaGeneratorTests
         /* 109 since #12844: the three PgBouncer tables (V410), one hypertable and two plain tables. */
         /* 112 since #13241: the three instance_cloud tables (V415), plain tables. */
         /* 113 since #13309: fixed_drive_stats (V417), a plain table. */
-        Assert.Equal(113, CollectorCatalog.All.Count);
+        /* 114 since #14039: agent_permission_snapshots (V419), a plain table. */
+        Assert.Equal(114, CollectorCatalog.All.Count);
 
         /* Uniqueness is asserted AGAINST THE COUNT rather than against a second literal. The literals here
            had drifted to 45 while the real figure tracked the count, so the test that exists to catch a

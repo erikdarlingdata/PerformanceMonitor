@@ -690,6 +690,11 @@ public sealed partial class DarlingCollectorRunner
             CollectSchemaChangeEvents = _collectSchemaChanges(),
         };
 
+        if (definition is AgentPermissionSnapshotsCollector)
+        {
+            context.AgentIdentities = await AgentIdentityStore.ReadForServerAsync(_postgres, server.ServerId, CommandTimeoutSeconds, cancellationToken);
+        }
+
         /* Two accumulators, not one contiguous read-then-write pair: the enumeration and Azure paths now
            FLUSH each database's rows before reading the next (#1556), so SQL and storage slices interleave.
            Wall-clock (sqlMs + storageMs) and rows_collected totals stay coherent — collection_log is
