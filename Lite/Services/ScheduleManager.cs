@@ -852,7 +852,7 @@ public class ScheduleManager
 
     /// <summary>
     /// #4938: records a failed attempt as the run of a daily-or-longer collector (<see cref="IsDailyOrLonger"/>), matching
-    /// the start-up read, which counts every collection_log row. Otherwise a failing collector runs every sweep.
+    /// the start-up read, which counts every collection_log row but a CANCELLED one. Otherwise a failing collector runs every sweep.
     /// </summary>
     public void MarkCollectorAttemptForServer(string serverId, string collectorName, DateTime attemptTime)
     {

@@ -31,7 +31,8 @@ public partial class RemoteCollectorService
 
     /// <summary>
     /// Reads once per server each daily collector's last run and the server clock for the scheduler, so a restart or tab open
-    /// does not re-run today's. Every status counts, matching <c>DarlingWorker.ReadCollectorWatermarksAsync</c>. Runs older than
+    /// does not re-run today's. Every status but CANCELLED counts (#14060): a run the app's close cut off is owed again, and Darling
+    /// logs no row for one, so <c>DarlingWorker.ReadCollectorWatermarksAsync</c> has the same rule. Runs older than
     /// the collector's interval plus a day are dropped (<see cref="ScheduleManager.LastRunFloor"/>, shared with
     /// get_collection_health). A store failure leaves them never run and never stops the sweep.
     /// </summary>
@@ -129,7 +130,7 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>The newest collection_time per collector for a server within <paramref name="lookback"/>, for the
-    /// named collectors, any status. The log's naive UTC time is relabeled UTC (a relabel, not a shift).</summary>
+    /// named collectors, any status but CANCELLED. The log's naive UTC time is relabeled UTC (a relabel, not a shift).</summary>
     private async Task<Dictionary<string, DateTime>> ReadCollectorLastRunsAsync(
         int storageServerId, IEnumerable<string> collectors, TimeSpan lookback, CancellationToken cancellationToken)
     {
@@ -140,11 +141,12 @@ public partial class RemoteCollectorService
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(cancellationToken);
         using var command = connection.CreateCommand();
-        command.CommandText = @"
+        command.CommandText = $@"
 SELECT collector_name, MAX(collection_time)
 FROM collection_log
 WHERE server_id = $1
 AND   collection_time >= $2
+AND   status <> '{CancelledStatus}'
 GROUP BY collector_name";
         command.Parameters.Add(new DuckDBParameter { Value = storageServerId });
         command.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow - lookback });

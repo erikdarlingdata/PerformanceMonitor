@@ -365,6 +365,31 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.Contains("renamed_login", Assert.Single(await PassAsync(harness, evaluator, store, Start.AddDays(2).AddMinutes(1), ct)).DetailText, StringComparison.Ordinal);
     });
 
+    /// <summary>#14040: a contained user signs in under its user name, so a marked one is not a new login.</summary>
+    [Fact]
+    public Task AMarkedContainedUser_IsNotSuggested_UnderItsMarkedOrItsCurrentName() => RunAsync(async (store, connection, ct) =>
+    {
+        async Task<IEnumerable<string>> SuggestedAsync() =>
+            (await AgentIdentityStore.SuggestAsync(store, ServerId, Start.AddHours(-1), 30, ct)).Select(static l => l.LoginName);
+
+        var user = await MarkAsync(store, "agent_user", AgentIdentity.ContainedUser, [1, 2], ct);
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start, ct);
+        await InsertSampleAsync(connection, "unknown_user", "mssql-mcp-server", Start, ct);
+        Assert.Equal(["unknown_user"], await SuggestedAsync());
+
+        var name = new AgentGrant(AgentGrant.DatabaseUser, "app", ClassDesc: "SQL_USER", ObjectName: "agent_user");
+        await CaptureAsync(connection, user, Start.AddHours(1), ct, name, Reader);
+        Assert.Equal(["unknown_user"], await SuggestedAsync());
+
+        await CaptureAsync(connection, user, Start.AddHours(2), ct, name with { ObjectName = "renamed_user" }, Reader);
+        await InsertSampleAsync(connection, "renamed_user", "mssql-mcp-server", Start.AddHours(3), ct);
+        Assert.Equal(["unknown_user"], await SuggestedAsync());
+
+        /* A sample under the marked name after the rename is another user. */
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddHours(3), ct);
+        Assert.Equal(["agent_user", "unknown_user"], await SuggestedAsync());
+    });
+
     [Fact]
     public Task ANewLogin_IsAnnouncedPastAFullPageOfRecordedOnes_WithItsNewestProgram() => RunAsync(async (store, connection, ct) =>
     {
@@ -404,5 +429,91 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         var id = (long)marked["identity_id"]!;
         Assert.Equal("unmarked", (string?)JsonNode.Parse(await DarlingMcpAgentIdentityTools.UnmarkAsync(store, id, ct))!["status"]);
         Assert.Equal("not_found", (string?)JsonNode.Parse(await DarlingMcpAgentIdentityTools.UnmarkAsync(store, id, ct))!["code"]);
+    });
+
+    private static Task RegisterAsync(NpgsqlConnection connection, CancellationToken ct, int id = ServerId, string name = ServerName, string engine = "sqlserver") =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, engine_kind) VALUES ($1, $2, $2, true, $3)", id, name, engine);
+
+    /// <summary>#14040: the newest capture is what an identity holds, a server's own mark replaces the fleet mark there, and nothing stored is never read as nothing held.</summary>
+    [Fact]
+    public Task GetAgentPermissions_ReadsTheNewestCapture_AndSaysWhatIsUnknown() => RunAsync(async (store, connection, ct) =>
+    {
+        async Task<JsonNode> ReadAsync(string? server = null, int limit = 150) =>
+            JsonNode.Parse(await DarlingMcpAgentPermissionTools.GetAgentPermissions(store, server, limit, ct))!;
+
+        await RegisterAsync(connection, ct);
+        await RegisterAsync(connection, ct, ServerId + 1, "agent-audit-pg", "postgres");
+        Assert.Equal("empty", (string?)(await ReadAsync())["status"]);
+
+        await AgentIdentityStore.MarkAsync(store, null, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        Assert.Equal("unavailable", (string?)(await ReadAsync(ServerName))["status"]);
+        Assert.Equal("not_collected", (string?)(await ReadAsync("agent-audit-pg"))["status"]);
+
+        var fleetMark = Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct));
+        var owner = new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner");
+        var hidden = new AgentGrant(AgentGrant.Unread, "hr");
+        await CaptureAsync(connection, fleetMark, Start, ct, Login, Reader, owner, hidden);
+        var select = new AgentGrant(AgentGrant.DatabasePermission, "app", "SELECT", "GRANT", "OBJECT_OR_COLUMN", "dbo", "t");
+        await CaptureAsync(connection, fleetMark, Start.AddHours(1), ct,
+            [Login, owner, select, hidden, .. Enumerable.Range(1, 5).Select(static n => new AgentGrant(AgentGrant.NoDatabaseUser, $"a{n}"))]);
+
+        /* One grant fits: the administrative one is listed and the count still says three. A database without the user is no grant. */
+        var held = Assert.Single((await ReadAsync(limit: 1))["identities"]!.AsArray())!;
+        Assert.Equal("2026-03-02T13:00:00", ((string?)held["capture_time"])![..19]);
+        Assert.Equal((3L, true), ((long)held["grant_count"]!, (bool)held["grants_truncated"]!));
+        var whole = Assert.Single((await ReadAsync(limit: 3))["identities"]!.AsArray())!;
+        Assert.Equal(["db_owner", "0x01", "t"], whole["grants"]!.AsArray().Select(static g => (string?)g!["object_name"]));
+        Assert.False((bool)whole["grants_truncated"]!);
+        Assert.Equal("db_owner", (string?)Assert.Single(held["grants"]!.AsArray())!["object_name"]);
+        var unread = Assert.Single(held["unread_databases"]!.AsArray())!;
+        Assert.Equal(("hr", false), ((string?)unread["database"], (bool)unread["carried"]!));
+
+        var ownId = await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        await AgentIdentityStore.MarkAsync(store, null, "other", AgentIdentity.Login, null, "test", null, 30, ct);
+        await CaptureAsync(connection, fleetMark with { IdentityId = ownId }, Start.AddHours(2), ct, Login);
+        var both = (await ReadAsync(ServerName))["identities"]!.AsArray();
+        Assert.Equal([("agent", (long?)ownId), ("other", null)],
+            both.Select(static i => ((string?)i!["principal_name"], i["capture_time"] is null ? null : (long?)i["identity_id"])));
+    });
+
+    /// <summary>#14040: the changes tool and the page body over one store: the window, the identity, the order, the limit and the alerts.</summary>
+    [Fact]
+    public Task TheChangeTimeline_IsNewestFirst_InsideTheWindow_AndThePageAddsTheAlerts() => RunAsync(async (store, connection, ct) =>
+    {
+        /* Recent, because a window that starts before the retention is not answered as empty. */
+        var start = DateTime.UtcNow.Date.AddDays(-60).AddHours(12);
+        await RegisterAsync(connection, ct);
+        var id = await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        var identity = Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct));
+        async Task<JsonNode> ReadAsync(int hours, int limit = 100, long? only = null) => JsonNode.Parse(await DarlingMcpAgentPermissionTools.GetAgentPermissionChanges(
+            store, ServerName, only, hours, start.AddDays(2).ToString("o"), limit, cancellationToken: ct))!;
+
+        await CaptureAsync(connection, identity, start, ct, Login, new AgentGrant(AgentGrant.NoDatabaseUser, "app"));
+        Assert.Equal("empty", (string?)(await ReadAsync(48))["status"]);
+        await CaptureAsync(connection, identity, start.AddDays(1), ct, Login, Reader);
+        await CaptureAsync(connection, identity, start.AddDays(2), ct, Login, new AgentGrant(AgentGrant.NoDatabaseUser, "app"));
+
+        var all = await ReadAsync(48);
+        Assert.Equal(["vanished", "appeared"], all["changes"]!.AsArray().Select(static c => (string?)c!["change"]));
+        Assert.Equal((true, start.ToString("s")), ((bool)all["changes"]![1]!["widens_access"]!, ((string?)all["changes"]![1]!["previous_capture_time"])![..19]));
+        Assert.False((bool)all["truncated"]!);
+        Assert.True((bool)(await ReadAsync(48, limit: 1))["truncated"]!);
+        Assert.Equal("vanished", (string?)Assert.Single((await ReadAsync(24))["changes"]!.AsArray())!["change"]);
+        Assert.Equal("empty", (string?)(await ReadAsync(48, only: id + 1000))["status"]);
+
+        foreach (var (metric, dismissed) in new[] { (DarlingSelfAlertEvaluator.AgentEscalationMetric, false), (DarlingSelfAlertEvaluator.AgentIdentityChangedMetric, true), ("High CPU", false) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO config.config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value, alert_sent, dismissed) VALUES ($1, $2, $3, $4, 1, 0, true, $5)",
+                DateTime.SpecifyKind(start.AddDays(1), DateTimeKind.Unspecified), ServerId, ServerName, metric, dismissed);
+        }
+
+        var page = await DarlingWebEndpoints.AgentIdentitiesBodyAsync(store, ServerId, start.AddDays(2), ct);
+        Assert.Equal(DarlingSelfAlertEvaluator.AgentEscalationMetric, (string?)Assert.Single(page["alerts"]!.AsArray())!["metric_name"]);
+        Assert.Equal(2, page["changes"]!.AsArray().Count);
+        Assert.Single(page["identities"]!.AsArray());
+        var elsewhere = await DarlingWebEndpoints.AgentIdentitiesBodyAsync(store, ServerId + 1, start.AddDays(2), ct);
+        Assert.Equal((0, 0), (elsewhere["alerts"]!.AsArray().Count, elsewhere["changes"]!.AsArray().Count));
     });
 }

@@ -970,7 +970,7 @@ public sealed class CollectorRunTimeStartupSeedTests : IDisposable
     }
 
     [Fact]
-    public async Task TheStartupRead_CountsAnyStatusAsARun_AsDarlingsConnectTimeReadDoes()
+    public async Task TheStartupRead_CountsAFailedRun_AndNotACancelledOne()
     {
         var (duckDb, servers, server) = await OpenAsync();
         try
@@ -978,6 +978,11 @@ public sealed class CollectorRunTimeStartupSeedTests : IDisposable
             await LogAsync(duckDb, server, "index_object_stats", Now.AddHours(-3), "ERROR");
             await LogAsync(duckDb, server, "trace_flags", Now.AddHours(-2), "PERMISSIONS");
             await LogAsync(duckDb, server, "database_config", Now.AddHours(-1), "CANCELLED");
+            /* #14060: the finished run before a cancelled one decides: 20 hours ago is not due yet, 30 hours ago is. */
+            await LogAsync(duckDb, server, "server_properties", Now.AddHours(-20), "SUCCESS");
+            await LogAsync(duckDb, server, "server_properties", Now.AddHours(-1), "CANCELLED");
+            await LogAsync(duckDb, server, "database_scoped_config", Now.AddHours(-30), "SUCCESS");
+            await LogAsync(duckDb, server, "database_scoped_config", Now.AddHours(-1), "CANCELLED");
 
             var manager = new ScheduleManager(_dir);
             await new RemoteCollectorService(duckDb, servers, manager).EnsureRunTimeReadyAsync(server);
@@ -985,7 +990,9 @@ public sealed class CollectorRunTimeStartupSeedTests : IDisposable
             var due = Due(manager, server);
             Assert.DoesNotContain("index_object_stats", due);
             Assert.DoesNotContain("trace_flags", due);
-            Assert.DoesNotContain("database_config", due);
+            Assert.Contains("database_config", due);
+            Assert.DoesNotContain("server_properties", due);
+            Assert.Contains("database_scoped_config", due);
         }
         finally
         {

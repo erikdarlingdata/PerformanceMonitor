@@ -26,9 +26,9 @@ namespace PerformanceMonitor.Darling.Service;
 /// </summary>
 internal sealed partial class DarlingSelfAlertEvaluator
 {
-    internal const string AgentEscalationMetric = "Agent Permission Escalation";
-    internal const string AgentAdministrativeGrantMetric = "Agent Administrative Grant";
-    internal const string AgentIdentityChangedMetric = "Agent Identity Changed";
+    internal const string AgentEscalationMetric = DarlingAgentPermissionReader.EscalationMetric;
+    internal const string AgentAdministrativeGrantMetric = DarlingAgentPermissionReader.AdministrativeGrantMetric;
+    internal const string AgentIdentityChangedMetric = DarlingAgentPermissionReader.IdentityChangedMetric;
     internal const string AgentIdentityReadName = "agent-identity self-alert";
 
     /// <summary>How often a standing administrative grant is repeated.</summary>

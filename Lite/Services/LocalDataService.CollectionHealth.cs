@@ -540,17 +540,18 @@ ORDER BY h.collector_name";
     }
 
     /// <summary>
-    /// #13491: the newest run (any status) and newest success of each named collector, however old. A collector the log
-    /// does not hold has no entry.
+    /// #13491: the newest run (any status), the newest success and the newest run that was not cancelled (#14060) of each named
+    /// collector, however old. A collector the log does not hold has no entry.
     /// </summary>
-    public async Task<Dictionary<string, (DateTime LastRun, DateTime? LastSuccess)>> GetCollectorLastRunsAsync(
+    public async Task<Dictionary<string, (DateTime LastRun, DateTime? LastSuccess, DateTime? LastFinished)>> GetCollectorLastRunsAsync(
         int serverId, IReadOnlyList<string> collectors, CancellationToken cancellationToken = default)
     {
-        var result = new Dictionary<string, (DateTime, DateTime?)>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, (DateTime, DateTime?, DateTime?)>(StringComparer.OrdinalIgnoreCase);
         using var connection = await OpenConnectionAsync(timer: null, cancellationToken);
         using var command = connection.CreateCommand();
         command.CommandText = $@"
-SELECT collector_name, MAX(collection_time), MAX(collection_time) FILTER (WHERE status IN ('SUCCESS', 'SKIPPED'))
+SELECT collector_name, MAX(collection_time), MAX(collection_time) FILTER (WHERE status IN ('SUCCESS', 'SKIPPED')),
+    MAX(collection_time) FILTER (WHERE status <> '{RemoteCollectorService.CancelledStatus}')
 FROM v_collection_log
 WHERE server_id = $1
 AND   collector_name IN ({string.Join(", ", collectors.Select((_, i) => "$" + (i + 2)))})
@@ -564,7 +565,8 @@ GROUP BY collector_name";
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            result[reader.GetString(0)] = (reader.GetDateTime(1), reader.IsDBNull(2) ? null : reader.GetDateTime(2));
+            result[reader.GetString(0)] = (
+                reader.GetDateTime(1), reader.IsDBNull(2) ? null : reader.GetDateTime(2), reader.IsDBNull(3) ? null : reader.GetDateTime(3));
         }
 
         return result;

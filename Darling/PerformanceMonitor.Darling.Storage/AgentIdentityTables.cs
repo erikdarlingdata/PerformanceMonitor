@@ -146,7 +146,7 @@ RETURNING identity_id");
 
     /// <summary>
     /// The logins seen since <paramref name="sinceUtc"/> with an agent-like program name (<see cref="AgentProgramPatterns"/>), without
-    /// the marked ones. Once a capture finds a login marked by sid under another name, the marked name counts only for older samples.
+    /// the marked logins and contained users. Once a capture finds a mark's sid under another name, the marked name counts only for older samples.
     /// With <paramref name="unrecordedOnly"/> a login that has an alert mark is left out too. It reads <c>query_snapshots</c>, because
     /// <c>session_stats</c> stores no login.
     /// </summary>
@@ -218,6 +218,43 @@ marked AS MATERIALIZED
                      )
            ) AS named_at
     FROM named AS n
+
+    UNION ALL
+
+    /* A contained user signs in under its user name, which can differ between the databases that hold its sid. */
+    SELECT ai.principal_name,
+           u.object_name AS current_name,
+           /* The first capture of another name after the last capture of the marked one. */
+           (
+               SELECT min(s.collection_time)
+               FROM collect.agent_permission_snapshots AS s
+               WHERE s.server_id = $1
+               AND   s.identity_id = ai.identity_id
+               AND   s.row_type = $8
+               AND   s.collection_time > COALESCE(
+                     (
+                         SELECT max(o.collection_time)
+                         FROM collect.agent_permission_snapshots AS o
+                         WHERE o.server_id = $1
+                         AND   o.identity_id = ai.identity_id
+                         AND   o.row_type = $8
+                         AND   o.object_name = ai.principal_name
+                     ), '-infinity')
+           ) AS named_at
+    FROM config.agent_identities AS ai
+    LEFT JOIN collect.agent_permission_snapshots AS u
+      ON  u.server_id = $1
+      AND u.identity_id = ai.identity_id
+      AND u.row_type = $8
+      AND u.collection_time =
+          (
+              SELECT max(n.collection_time)
+              FROM collect.agent_permission_snapshots AS n
+              WHERE n.server_id = $1
+              AND   n.identity_id = ai.identity_id
+          )
+    WHERE ai.kind = $9
+    AND   (ai.server_id = $1 OR ai.server_id IS NULL)
 )
 SELECT DISTINCT ON (q.login_name) q.login_name, q.program_name, q.collection_time
 FROM collect.query_snapshots AS q
@@ -249,6 +286,8 @@ LIMIT 200");
         command.Parameters.AddWithValue(unrecordedOnly);
         command.Parameters.AddWithValue(LoginMarkPrefix);
         command.Parameters.AddWithValue(AgentGrant.Principal);
+        command.Parameters.AddWithValue(AgentGrant.DatabaseUser);
+        command.Parameters.AddWithValue(AgentIdentity.ContainedUser);
         var logins = new List<SuggestedAgentLogin>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
