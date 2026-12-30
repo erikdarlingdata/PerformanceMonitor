@@ -2965,6 +2965,9 @@ public sealed class ViewerStoreUnreachableTests
         var serverResponse = new PostgresException("permission denied", "ERROR", "ERROR", "42501");
         Assert.False(ViewerDataService.IsConnectionFailure(serverResponse));
 
+        /* 57P03: the server is starting up and takes no connections yet. */
+        Assert.True(ViewerDataService.IsConnectionFailure(new PostgresException("the database system is starting up", "FATAL", "FATAL", "57P03")));
+
         /* An unrelated exception is not a connection failure either. */
         Assert.False(ViewerDataService.IsConnectionFailure(new InvalidOperationException()));
     }

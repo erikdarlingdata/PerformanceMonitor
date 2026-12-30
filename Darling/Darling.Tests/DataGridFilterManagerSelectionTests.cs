@@ -28,6 +28,7 @@ public sealed class DataGridFilterManagerSelectionTests
         public int SessionId { get; set; }
         public string QueryText { get; set; } = "";
         public long CpuMs { get; set; }
+        public string ServerLabel { get; set; } = "";
     }
 
     private static DataGrid NewGrid()
@@ -159,6 +160,34 @@ public sealed class DataGridFilterManagerSelectionTests
 
         Assert.Equal(rowCount / 2, selected);
         Assert.True(events <= 2, $"{events} SelectionChanged events for one refresh");
+    }
+
+    [Fact]
+    public void AFilterStoredForServerName_LoadsForTheServerLabelColumn()
+    {
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "darling-server-" + System.Guid.NewGuid().ToString("N") + ".json");
+        var before = ColumnFilterStore.Current;
+        using var store = new ColumnFilterStore(path, debounce: System.TimeSpan.FromHours(1));
+        store.Save("all", "HistoryGrid", new[] { new ColumnFilterState { ColumnName = "ServerName", Operator = FilterOperator.Contains, Value = "sales" } });
+        ColumnFilterStore.Current = store;
+        try
+        {
+            var shown = StaTestThread.Run(() =>
+            {
+                var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, Name = "HistoryGrid" };
+                grid.Columns.Add(new DataGridTextColumn { Header = "Server", Binding = new Binding("ServerLabel") });
+                ColumnFilterScope.SetServer(grid, "all");
+                new DataGridFilterManager<Row>(grid).UpdateData([new Row { ServerLabel = "Sales" }, new Row { ServerLabel = "Billing" }]);
+                return grid.Items.Cast<Row>().Select(r => r.ServerLabel).ToArray();
+            });
+
+            Assert.Equal(["Sales"], shown);
+        }
+        finally
+        {
+            ColumnFilterStore.Current = before;
+            System.IO.File.Delete(path);
+        }
     }
 
     [Fact]
