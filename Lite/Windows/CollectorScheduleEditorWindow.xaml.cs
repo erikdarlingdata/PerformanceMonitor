@@ -203,7 +203,7 @@ public partial class CollectorScheduleEditorWindow : Window
         {
             CopyFromServerCombo.Visibility = Visibility.Visible;
             CopyFromServerButton.Visibility = Visibility.Visible;
-            CopyFromServerCombo.DisplayMemberPath = "DisplayName";
+            CopyFromServerCombo.DisplayMemberPath = nameof(ServerConnection.PickerName);
             CopyFromServerCombo.SelectedValuePath = "Id";
             CopyFromServerCombo.ItemsSource = servers;
             CopyFromServerCombo.SelectedIndex = 0;
@@ -344,7 +344,7 @@ public partial class CollectorScheduleEditorWindow : Window
         var sourceServerId = selected.Id;
 
         var result = MessageBox.Show(
-            $"Replace this server's schedule with a copy of {selected.DisplayName}'s schedule?",
+            $"Replace this server's schedule with a copy of {selected.PickerName}'s schedule?",
             "Copy from Server",
             MessageBoxButton.YesNo,
             MessageBoxImage.Question);

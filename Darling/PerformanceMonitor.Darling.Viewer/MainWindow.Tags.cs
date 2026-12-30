@@ -343,7 +343,7 @@ public partial class MainWindow
             return;
         }
 
-        var servers = _fleet.All.Select(s => (s.ServerId, s.DisplayName)).ToList();
+        var servers = _fleet.All.Select(s => (s.ServerId, s.PickerName)).ToList();
         new ManageQueryTagsWindow(_dataService, servers) { Owner = this }.ShowDialog();
     }
 

@@ -58,7 +58,7 @@ public partial class ThresholdOverridesWindow : Window
         var load = ++_overridesLoad;
         try
         {
-            var servers = await _dataService.GetMonitoredServersAsync();
+            var servers = ViewerDataService.PickerServers(await _dataService.GetMonitoredServersAsync());
             var tags = await _dataService.GetServerTagsAsync();
             /* #13606: a reload that began later owns the list. */
             if (load != _overridesLoad)

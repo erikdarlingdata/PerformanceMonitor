@@ -75,11 +75,11 @@ public partial class KnownPatternsWindow : Window
                 return;
             }
 
-            var servers = await _dataService.GetMonitoredServersAsync();
+            var servers = ViewerDataService.PickerServers(await _dataService.GetMonitoredServersAsync());
             /* The Add dialog offers these, so they stay when the read of the patterns fails. */
             if (load == _patternsLoad)
             {
-                _servers = servers.Select(s => (s.ServerId, s.Name)).ToList();
+                _servers = servers;
             }
 
             var names = servers.ToDictionary(s => s.ServerId, s => s.Name);

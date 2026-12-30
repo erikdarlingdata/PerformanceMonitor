@@ -156,7 +156,7 @@ public sealed class QueryTagUsageWindow : Window
     {
         var allServers = _scope.SelectedIndex == 1;
         var servers = allServers ? await _fleet() : [_here];
-        var scope = servers.Select(s => (Id: s.ServerId, Name: s.DisplayName)).ToList();
+        var scope = servers.Select(s => (Id: s.ServerId, Name: s.PickerName)).ToList();
         var (start, end, _) = ViewerTimeRangeWindow.Window(_range.Value, DateTime.UtcNow, _range.Zone);
         var rangeHours = _range.Value.Kind == TimeRangeKind.Relative ? _range.Value.Span.TotalHours : 0;
         var data = await _data.GetQueryTagRollupDataAsync(scope.Select(s => s.Id).ToList(), start, end);

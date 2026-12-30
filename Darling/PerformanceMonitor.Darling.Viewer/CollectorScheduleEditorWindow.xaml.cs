@@ -281,11 +281,11 @@ public partial class CollectorScheduleEditorWindow : Window
         ScopeCombo.Items.Add(new ComboBoxItem { Content = "All servers (default schedule)", Tag = null });
         foreach (var server in _servers)
         {
-            ScopeCombo.Items.Add(new ComboBoxItem { Content = server.DisplayName, Tag = server.ServerId });
+            ScopeCombo.Items.Add(new ComboBoxItem { Content = server.PickerName, Tag = server.ServerId });
         }
 
         CopyFromServerCombo.ItemsSource = _servers;
-        CopyFromServerCombo.DisplayMemberPath = nameof(DarlingServer.DisplayName);
+        CopyFromServerCombo.DisplayMemberPath = nameof(DarlingServer.PickerName);
         if (_servers.Count > 0)
         {
             CopyFromServerCombo.SelectedIndex = 0;
@@ -774,7 +774,7 @@ public partial class CollectorScheduleEditorWindow : Window
         }
 
         var result = MessageBox.Show(
-            $"Replace the current values with a copy of {source.DisplayName}'s effective schedule?",
+            $"Replace the current values with a copy of {source.PickerName}'s effective schedule?",
             "Copy from Server", MessageBoxButton.YesNo, MessageBoxImage.Question);
 
         if (result != MessageBoxResult.Yes)
