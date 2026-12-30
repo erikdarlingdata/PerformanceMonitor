@@ -440,8 +440,10 @@ A release that includes `PerformanceMonitorDarling-<version>.msi` lets you insta
 To install, double-click the file and follow the wizard, or run this from an elevated prompt:
 
 ```
-msiexec /i PerformanceMonitorDarling-<version>.msi /qn OPERATORACCOUNT=CONTOSO\jdoe WEBDASHBOARD=1
+msiexec /i PerformanceMonitorDarling-<version>.msi /qn /norestart OPERATORACCOUNT=CONTOSO\jdoe WEBDASHBOARD=1
 ```
+
+Keep `/norestart` in a silent install, upgrade or uninstall. Without it, Windows Installer restarts the machine by itself if it needs a restart. With it, `msiexec` returns 3010 when a restart is needed, and you choose the time.
 
 These properties are available:
 
