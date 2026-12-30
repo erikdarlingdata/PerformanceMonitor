@@ -476,7 +476,8 @@ public sealed class AlertResolutionDeliveryTests
     }
 
     /// <summary>#14102: two databases of one group, two distributed links or two groups go bad in one check. Each opens an incident,
-    /// and the recovery of the first resolves only its own. A failover has no recovery.</summary>
+    /// and the recovery of the first resolves only its own. A failover has no recovery, and the replicas that swap roles in it are one
+    /// incident.</summary>
     [Theory]
     [InlineData("suspended")]
     [InlineData("behind")]
@@ -514,6 +515,7 @@ public sealed class AlertResolutionDeliveryTests
                 7, Server,
                 new[]
                 {
+                    new AgReplicaReading("AG1", "NODE1", firstBad ? "SECONDARY" : "PRIMARY", "CONNECTED"),
                     new AgReplicaReading("AG1", "NODE2", firstBad ? "PRIMARY" : "SECONDARY", "CONNECTED"),
                     new AgReplicaReading("AG2", "NODE2", secondBad ? "PRIMARY" : "SECONDARY", "CONNECTED"),
                 }, ct),
