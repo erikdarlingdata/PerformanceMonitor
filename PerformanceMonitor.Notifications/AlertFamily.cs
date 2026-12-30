@@ -114,6 +114,7 @@ public static class AlertFamily
         ["Agent Permission Escalation"] = Performance,
         ["Agent Administrative Grant"] = Performance,
         ["Agent Identity Changed"] = Performance,
+        ["Agent Activity Capture Stopped"] = Performance,
 
         /* ---- performance: the PostgreSQL-only alerts ---- */
         ["PostgreSQL Wraparound Risk"] = Performance,

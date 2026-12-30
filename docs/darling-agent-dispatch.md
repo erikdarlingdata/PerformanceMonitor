@@ -155,6 +155,8 @@ You can also pick a **Fallback route**. A request that nobody claims goes to tha
 
 The **Agent Permission Escalation**, **Agent Administrative Grant** and **Agent Identity Changed** alerts open requests of the `security` investigation family. They never join an availability request on the same server, or the other way around. The investigation families are `blocking`, `query_performance`, `resources`, `availability`, `jobs`, `self_monitor`, `security` and `other`. `list_investigation_requests`, the web Investigations page and the Lite Investigations window filter on them. The Darling Viewer shows the family of each request but filters by state only.
 
+On a SQL Server, the first reads that Darling suggests for a security request are `get_agent_permission_changes` (what the identity gained or lost) and `get_agent_activity` (what it ran).
+
 A notification route matches a metric name or an alert family, not an investigation family, and these three alerts are in the `performance` alert family. To treat security requests apart, add one route for each of the three metric names. Give each route its own level and limits.
 
 A route does not name an agent. To send these requests to a different agent, have that agent wait on the ids of these routes. Have the other agents wait on other routes, because the first claim wins.

@@ -368,6 +368,71 @@ LIMIT 200");
         return logins;
     }
 
+    /// <summary>
+    /// The marked logins, not contained users, under the name the newest capture found, or else the marked name. A sid that capture did not
+    /// find can be newer than it, so <paramref name="nameOfSid"/> gives its name, and with none the mark is left out: a login of the marked
+    /// name is another one. A mark for the server wins over a fleet mark of the same login.
+    /// </summary>
+    public static async Task<IReadOnlyList<AgentLogin>> ReadLoginsForServerAsync(
+        NpgsqlDataSource store, int serverId, Func<byte[], CancellationToken, Task<string?>> nameOfSid, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(nameOfSid);
+        await using var command = store.CreateCommand(@"
+SELECT ai.identity_id,
+       CASE
+           /* The capture is of the sid the mark had before. */
+           WHEN ai.sid IS NOT NULL AND c.sid <> '0x' || upper(encode(ai.sid, 'hex')) THEN ai.principal_name
+           ELSE COALESCE(c.login_name, ai.principal_name)
+       END AS login_name,
+       CASE WHEN c.is_absent THEN ai.sid END AS absent_sid
+FROM config.agent_identities AS ai
+CROSS JOIN LATERAL
+(
+    SELECT max(s.object_name) FILTER (WHERE s.row_type = $2) AS login_name,
+           max(s.object_name) FILTER (WHERE s.row_type = $4) AS sid,
+           COALESCE(bool_or(s.row_type = $5), false) AS is_absent
+    FROM collect.agent_permission_snapshots AS s
+    WHERE s.server_id = $1
+    AND   s.identity_id = ai.identity_id
+    AND   s.collection_time =
+          (
+              SELECT max(n.collection_time)
+              FROM collect.agent_permission_snapshots AS n
+              WHERE n.server_id = $1
+              AND   n.identity_id = ai.identity_id
+          )
+) AS c
+WHERE ai.kind = $3
+AND   (ai.server_id = $1 OR ai.server_id IS NULL)
+ORDER BY ai.server_id NULLS LAST, ai.identity_id");
+        command.CommandTimeout = timeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(AgentGrant.LoginName);
+        command.Parameters.AddWithValue(AgentIdentity.Login);
+        command.Parameters.AddWithValue(AgentGrant.Principal);
+        command.Parameters.AddWithValue(AgentGrant.Absent);
+        var marks = new List<(long IdentityId, string LoginName, byte[]? AbsentSid)>();
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                marks.Add((reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetFieldValue<byte[]>(2)));
+            }
+        }
+
+        var logins = new List<AgentLogin>();
+        foreach (var (identityId, loginName, absentSid) in marks)
+        {
+            if ((absentSid is null ? loginName : await nameOfSid(absentSid, cancellationToken)) is { } name)
+            {
+                logins.Add(new AgentLogin(identityId, name));
+            }
+        }
+
+        return logins.DistinctBy(static l => l.LoginName).ToList();
+    }
+
     private static async Task<List<MarkedAgentIdentity>> ReadAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
         var marks = new List<MarkedAgentIdentity>();

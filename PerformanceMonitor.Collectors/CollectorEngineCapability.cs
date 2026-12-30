@@ -116,6 +116,7 @@ public static class CollectorEngineCapability
             ["resource_governor_stats"] = "the Resource Governor workload group and resource pool counters",
             ["fixed_drive_stats"] = "the free space of the host's fixed drives",
             ["agent_permission_snapshots"] = "the permissions of the marked agent identities",
+            ["agent_activity"] = "the statements that the marked agent logins ran",
             ["ssrs_execution_log"] = "the report server execution log",
             ["session_stats"] = "the connection and session snapshot",
             ["blocked_process_report"] = "the blocked process report capture",

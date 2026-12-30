@@ -241,6 +241,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         { "AgentIdentitiesTab.xaml", "IdentitiesGrid", "CapturedDisplay", Name(typeof(AgentIdentityViewRow)), "CapturedAtUtc" },
         { "AgentIdentitiesTab.xaml", "ChangesGrid", "SeenDisplay", Name(typeof(AgentGrantChangeViewRow)), "SeenAtUtc" },
         { "AgentIdentitiesTab.xaml", "ChangesGrid", "PreviousDisplay", Name(typeof(AgentGrantChangeViewRow)), "PreviousAtUtc" },
+        { "AgentIdentitiesTab.xaml", "ActivityGrid", "WhenDisplay", Name(typeof(AgentActivityViewRow)), "EventAtUtc" },
         { "AgentIdentitiesTab.xaml", "AlertsGrid", "WhenDisplay", Name(typeof(AgentIdentityAlertViewRow)), "AlertAtUtc" },
         { "AgentChangesTab.xaml", "ChangesGrid", "WhenDisplay", Name(typeof(AgentChangeViewRow)), "CalledAtUtc" },
         { "AgentChangesTab.xaml", "RefusalsGrid", "WhenDisplay", Name(typeof(AgentRefusalViewRow)), "AtUtc" },

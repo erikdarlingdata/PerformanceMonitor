@@ -77,11 +77,36 @@ public sealed class WebServerActionsBehaviourTests
         Assert.Equal("No capture is stored yet, so changes are unknown.", page.GetProperty("uncaptured").GetString());
         Assert.Contains("only part of the grants", page.GetProperty("cut").GetString(), StringComparison.Ordinal);
         Assert.Equal(["/api/agent-identities", "/api/agent-identities?server_id=7"], page.GetProperty("urls").EnumerateArray().Select(static u => u.GetString()!));
-        Assert.Equal((4, 0, 4), (page.GetProperty("tablesBefore").GetInt32(), page.GetProperty("tablesWhileWaiting").GetInt32(), page.GetProperty("tablesAfter").GetInt32()));
+        Assert.Equal((5, 0, 5), (page.GetProperty("tablesBefore").GetInt32(), page.GetProperty("tablesWhileWaiting").GetInt32(), page.GetProperty("tablesAfter").GetInt32()));
         Assert.Equal("7", Assert.Single(page.GetProperty("pickedWhileWaiting").EnumerateArray()).GetString());
         Assert.Equal("No grant is stored.", page.GetProperty("covered").GetProperty("grants").GetString());
         Assert.Equal("No grant is stored for the identities shown.", page.GetProperty("cutGrants").GetString());
         Assert.EndsWith("only the identities shown were checked for one.", page.GetProperty("cutChanges").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>#14086: the Activity section adds the next page under the rows it has, reads one identity, and shows the answer's own words when it is empty.</summary>
+    [Fact]
+    public void TheActivitySection_PagesWithTheCursor_AndReadsThePickedIdentity()
+    {
+        var page = Run("agentIdentities");
+        Assert.Equal(["SELECT 3", "SELECT 2", "SELECT 1"], page.GetProperty("activityPaged").EnumerateArray().Select(static r => r.GetProperty("text").GetString()!));
+        Assert.Equal("42", page.GetProperty("activityPaged")[0].GetProperty("request_tag").GetString());
+        Assert.Equal(0, page.GetProperty("moreAfterLastPage").GetInt32());
+        Assert.Equal("No agent activity is stored for identity 41.", page.GetProperty("activityEmpty").GetString());
+        Assert.Equal(["/api/agent-activity", "/api/agent-activity?before=T%2F2&as_of=W", "/api/agent-activity?identity_id=41"],
+            page.GetProperty("activityUrls").EnumerateArray().Select(static u => u.GetString()!));
+    }
+
+    /// <summary>#14086: a refresh whose cut list lacks the picked identity still reads that identity. A server without it clears the pick.</summary>
+    [Fact]
+    public void TheActivitySection_KeepsThePickedIdentity_WhenACutListLeavesItOut()
+    {
+        var page = Run("agentIdentityKept");
+        Assert.Equal("41", page.GetProperty("kept").GetString());
+        Assert.Equal("agent (41)", page.GetProperty("keptText").GetString());
+        Assert.Equal("", page.GetProperty("otherServer").GetString());
+        Assert.Equal(["/api/agent-activity", "/api/agent-activity?identity_id=41", "/api/agent-activity?identity_id=41", "/api/agent-activity?server_id=7"],
+            page.GetProperty("activityUrls").EnumerateArray().Select(static u => u.GetString()!));
     }
 
     /// <summary>

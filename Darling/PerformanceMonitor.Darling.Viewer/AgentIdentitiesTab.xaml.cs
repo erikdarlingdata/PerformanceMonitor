@@ -61,7 +61,7 @@ public partial class AgentIdentitiesTab : UserControl
         }
     }
 
-    private DataGrid[] Grids => [IdentitiesGrid, GrantsGrid, ChangesGrid, AlertsGrid];
+    private DataGrid[] Grids => [IdentitiesGrid, GrantsGrid, ChangesGrid, AlertsGrid, ActivityGrid];
 
     internal void Show(AgentIdentitiesRead read, AgentIdentityServer picked)
     {
@@ -88,6 +88,7 @@ public partial class AgentIdentitiesTab : UserControl
         GrantsGrid.ItemsSource = grants;
         ChangesGrid.ItemsSource = read.Changes.Select(static c => new AgentGrantChangeViewRow(c)).ToList();
         AlertsGrid.ItemsSource = read.Alerts.Select(static a => new AgentIdentityAlertViewRow(a)).ToList();
+        ActivityGrid.ItemsSource = read.ActivityRows;
         CutText.Text = read.CutText;
         EmptyState.Show(IdentitiesGrid, read.Permissions.Identities.Count == 0,
             read.Permissions.MarkCount > 0 ? "No marked identity applies to a SQL Server that Darling reads." : "No agent identity is marked.");
@@ -96,6 +97,7 @@ public partial class AgentIdentitiesTab : UserControl
             read.Permissions.IdentityCount > read.Permissions.Identities.Count ? "No grant is stored for the identities shown." : "No grant is stored.");
         EmptyState.Show(ChangesGrid, read.Changes.Count == 0, read.ChangesEmptyText);
         EmptyState.Show(AlertsGrid, read.Alerts.Count == 0, "No agent identity alert in the last 30 days, not counting dismissed ones.");
+        EmptyState.Show(ActivityGrid, read.Activity.Count == 0, read.ActivityEmptyText);
     }
 
     private void FillServers(IReadOnlyList<AgentIdentityServer> servers, AgentIdentityServer picked)

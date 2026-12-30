@@ -568,7 +568,7 @@ public sealed class NotificationRoutingTests
             /* #6875: the Identity Capacity alert fires through DarlingSelfAlertEvaluator.IdentityCapacityMetric, a constant the FireAsync literal scan cannot see. */
             DarlingSelfAlertEvaluator.IdentityCapacityMetric,
             DarlingSelfAlertEvaluator.AgentEscalationMetric, DarlingSelfAlertEvaluator.AgentAdministrativeGrantMetric,
-            DarlingSelfAlertEvaluator.AgentIdentityChangedMetric,
+            DarlingSelfAlertEvaluator.AgentIdentityChangedMetric, DarlingSelfAlertEvaluator.AgentActivityStoppedMetric,
             /* #7084: the engine's High CPU, Blocking and Deadlocks alerts fire through the OpenEngineAlerts constants,
                which the AlertOutcome literal scan below cannot see. */
             OpenEngineAlerts.HighCpuMetric, OpenEngineAlerts.BlockingDetectedMetric,

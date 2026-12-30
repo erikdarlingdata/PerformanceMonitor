@@ -1302,7 +1302,7 @@ public sealed partial class DarlingWorker
     /// Drops this install's sessions on the servers a reload removed (#4961), one at a time, each in one attempt within
     /// <see cref="DarlingRemovedServerSessions.Timeout"/>. Logs its own failures and never stops the reload.
     /// </summary>
-    private async Task DropRemovedServerSessionsAsync(
+    internal async Task DropRemovedServerSessionsAsync(
         List<RemovedLongQueryServer> removedServers, DarlingCollectorRunner runner, CancellationToken stoppingToken)
     {
         if (removedServers.Count == 0)
@@ -1332,7 +1332,8 @@ public sealed partial class DarlingWorker
                 token => LongQueryTraceInstanceGuardFor(
                     removed.Runtime.ServerId, remaining, SchemaOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
                 token => LongQueryTraceInstanceGuardFor(
-                    removed.Runtime.ServerId, remaining, AttentionOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)));
+                    removed.Runtime.ServerId, remaining, AttentionOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
+                token => AgentActivityInstanceGuardFor(removed.Runtime.ServerId, remaining, runner, token));
         }
     }
 

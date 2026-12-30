@@ -135,6 +135,18 @@ public sealed partial class DarlingCollectorRunner
             context.StoreTransactionWrite = batch.WriteChangesAsync;
         }
 
+        /* #14086: a mark that moves between two registrations of one instance leaves both with unread events of it. */
+        if ((object)rows is List<AgentActivityCollector.Row> activityRows && context.AgentActivitySiblings.Count > 0)
+        {
+            activityRows = await DropAgentActivityOfSiblingsAsync(pgConnection, activityRows, context.AgentActivitySiblings, cancellationToken);
+            if (activityRows.Count == 0)
+            {
+                return 0;
+            }
+
+            rows = (List<TRow>)(object)activityRows;
+        }
+
         /* #12116: the pg_cron job list is stored, with one marker row that says a list was taken, when it differs from the newest
            stored list or that list is an hour old or more. Run rows always pass. An empty read reaches here too, so a list that
            became empty stores its marker alone. Before the #3099 retry loop, so a re-attempt reuses the decision. */

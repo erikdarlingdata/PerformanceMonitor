@@ -946,7 +946,8 @@ public sealed partial class DarlingWorker
                             stoppingToken,
                             engine: server.Runtime?.Target.Engine ?? CollectorTargetEngine.SqlServer,
                             captureSessions: CaptureSessionReportFor(server),
-                            captureSessionsAfterRead: () => CaptureSessionReportFor(server));
+                            captureSessionsAfterRead: () => CaptureSessionReportFor(server),
+                            agentActivityEnabled: AgentActivityOn(server.Config.ServerId));
                     }
                 }
 

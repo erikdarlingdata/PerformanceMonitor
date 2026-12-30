@@ -121,6 +121,35 @@ public sealed partial class StatementCollectionCensusTests
         Assert.Equal(writer.Values, again.Values);
     }
 
+    // ── agent_activity.statement_text ──
+
+    [Fact]
+    public async Task AgentActivity_StatementText_IsWithheldAndThePlainStatementIsKept()
+    {
+        var input = new DataTable();
+        input.Columns.Add("file_name", typeof(string));
+        input.Columns.Add("file_offset", typeof(long));
+        input.Columns.Add("event_data", typeof(string));
+        input.Columns.Add("is_resumed", typeof(bool));
+        foreach (var text in new[] { StatementScrubCanary.CanaryStatement, StatementScrubCanary.PlainStatement })
+        {
+            input.Rows.Add("f", 1L, $@"<event name=""sql_batch_completed"" timestamp=""2030-01-02T03:04:05Z""><data name=""batch_text""><value>{System.Security.SecurityElement.Escape(text)}</value></data><action name=""session_server_principal_name""><value>agent</value></action></event>", true);
+        }
+
+        var context = EventsContext();
+        context.AgentLogins = [new AgentLogin(1, "agent")];
+        var writer = new StatementScrubRecordingWriter();
+        using var reader = input.CreateDataReader();
+        foreach (var row in await AgentActivityCollector.Instance.ReadAsync(reader, context, TestContext.Current.CancellationToken))
+        {
+            AgentActivityCollector.Instance.WritePayload(row, writer, context);
+        }
+
+        AssertNoSecret(writer);
+        Assert.Contains(SensitiveStatements.PlaceholderText, writer.Strings);
+        Assert.Contains(StatementScrubCanary.PlainStatement, writer.Strings);
+    }
+
     // ── default_trace_events.text_data ──
 
     private static DataTable DefaultTraceInput(string canary, string plain)

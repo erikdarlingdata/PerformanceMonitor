@@ -7,7 +7,8 @@
  */
 
 /* Admin > Agent Identities (#14040): what each marked agent identity holds, the grants that appeared or vanished, and the three
-   agent alerts. GET /api/agent-identities[?server_id=] answers all of it. The page changes nothing. */
+   agent alerts. GET /api/agent-identities[?server_id=] answers all of it.
+   GET /api/agent-activity answers the Activity section (#14086): what each marked login ran. The page changes nothing. */
 
 import { VIZ } from "../panels.js";
 import { distinctLabels } from "../server-order.js";
@@ -102,7 +103,103 @@ export function agentChangesEmptyText(data) {
   return none + ((data.identities || []).some((i) => !i.capture_time) ? " An identity with no capture yet is not covered." : "");
 }
 
+export function agentActivityRows(events) {
+  return events.map((e) => ({
+    when: e.event_time,
+    server: e.server_name,
+    identity: e.principal_name,
+    identity_id: e.identity_id,
+    database: e.database_name,
+    type: e.event_type,
+    app: e.client_app_name,
+    request_tag: e.request_tag,
+    duration_ms: e.duration_ms,
+    rows: e.row_count,
+    text: e.statement_text || e.object_name,
+  }));
+}
+
 let serverId = "";
+let identityFilter = "";
+/* The name of the picked identity, and the server it was picked under. */
+let identityPick = { name: "", serverId: "" };
+
+function activityUrl(params) {
+  const query = Object.entries(params).filter(([, value]) => value).map(([key, value]) => key + "=" + encodeURIComponent(value));
+  return "/api/agent-activity" + (query.length ? "?" + query.join("&") : "");
+}
+
+/** The answer to draw, or null when the read failed. An answer without events has the words for the empty table. */
+function activityAnswer(res) {
+  return res.kind === "data" ? res.data || {} : res.kind === "empty" ? { message: res.message } : null;
+}
+
+/** The Activity section. A pick of another identity starts a new read, and an answer to an older read is dropped. */
+function activitySection(data, generation, ctx) {
+  const names = new Map((data.identities || []).map((i) => [String(i.identity_id), i.principal_name]));
+  if (names.has(identityFilter)) identityPick = { name: names.get(identityFilter), serverId };
+  /* A cut or changed list can lack the picked identity (#14086). Only another server's whole list shows that it does not apply. */
+  else if (identityFilter && (identityPick.serverId === serverId || identitiesCut(data))) names.set(identityFilter, identityPick.name);
+  else identityFilter = "";
+  const section = el("div", {});
+  const select = el("select", { "aria-label": "Activity identity" }, [el("option", { value: "", text: "All identities" })]
+    .concat([...names].map(([id, name]) => el("option", { value: id, text: name + " (" + id + ")" }))));
+  select.value = identityFilter;
+  const head = [
+    el("h3", { text: "Activity in the Last 7 Days" }),
+    el("div", { class: "row-actions" }, [el("label", {}, [el("span", { text: "Identity " }), select])]),
+  ];
+  let read = 0;
+
+  const show = (events, answer) => {
+    const more = answer.next_before ? el("button", { type: "button", class: "btn", text: "Load more" }) : null;
+    const problem = el("div", {});
+    if (more) more.addEventListener("click", async () => {
+      more.disabled = true;
+      const mine = ++read;
+      const res = await apiGet(activityUrl({ server_id: serverId, identity_id: identityFilter, before: answer.next_before, as_of: answer.window_end }));
+      if (mine !== read || !ctx.isCurrent(generation)) return;
+      const answered = activityAnswer(res);
+      const bad = answered ? null : ctx.failure(res);
+      if (bad) {
+        more.disabled = false;
+        return mount(problem, [bad]);
+      }
+      /* The window's oldest rows can be purged between two pages, and then the answer has no events. */
+      show(events.concat(answered.events || []), answered);
+    });
+    mount(section, [
+      ...head,
+      answer.window_truncated && answer.truncation_note ? noticeStrip(answer.truncation_note) : null,
+      VIZ.table({ activity: agentActivityRows(events) }, {
+        id: "agent-identities-activity", rowsKey: "activity", emptyText: answer.message || "No agent activity is stored.",
+        columns: [
+          { key: "when", label: "Time", format: "time" }, { key: "server", label: "Server" }, { key: "identity", label: "Identity" },
+          { key: "identity_id", label: "Identity ID" }, { key: "database", label: "Database" }, { key: "type", label: "Type" }, { key: "app", label: "Application" },
+          { key: "request_tag", label: "Request Tag" }, { key: "duration_ms", label: "Duration", format: "ms" }, { key: "rows", label: "Rows", format: "int" },
+          { key: "text", label: "Text", clamp: true, mono: true },
+        ],
+      }),
+      more, problem,
+    ].filter(Boolean));
+  };
+
+  const load = async () => {
+    const mine = ++read;
+    mount(section, [...head, loadingStrip("Loading agent activity")]);
+    const res = await apiGet(activityUrl({ server_id: serverId, identity_id: identityFilter }));
+    if (mine !== read || !ctx.isCurrent(generation)) return;
+    const answered = activityAnswer(res);
+    if (!answered) return mount(section, [...head, ctx.failure(res)]);
+    show(answered.events || [], answered);
+  };
+  select.addEventListener("change", () => {
+    identityFilter = select.value;
+    identityPick = { name: names.get(identityFilter) || "", serverId };
+    return load();
+  });
+  return { section, load };
+}
 
 function pageCaption() {
   return captionStrip("Logins and users marked as AI agents, and what each one holds. An operator marks one with the MCP tool mark_agent_identity.");
@@ -137,6 +234,7 @@ export async function buildAgentIdentities(body, generation, ctx) {
   }
 
   const cut = agentIdentityCutText(data);
+  const activity = activitySection(data, generation, ctx);
   const table = (title, key, rows, columns, emptyText) => [
     el("h3", { text: title }),
     VIZ.table({ [key]: rows }, { id: "agent-identities-" + key, rowsKey: key, columns, emptyText }),
@@ -166,5 +264,7 @@ export async function buildAgentIdentities(body, generation, ctx) {
       { key: "when", label: "When", format: "time" }, server, { key: "alert", label: "Alert" }, { key: "detail", label: "Detail", wrap: true },
       { key: "delivery", label: "Delivery" },
     ], "No agent identity alert in the last " + data.days + " days, not counting dismissed ones."),
+    activity.section,
   ].filter(Boolean));
+  await activity.load();
 }

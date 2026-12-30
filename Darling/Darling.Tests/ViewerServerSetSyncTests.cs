@@ -131,10 +131,9 @@ public sealed class ViewerServerSetSyncTests
 
         Assert.Matches(@"\bservers\s*=\s*OverviewServers\s*\(\s*_fleet\s*\.\s*All\s*\)", overview);
         Assert.Matches(@"\blist\s*=\s*servers\s*\.\s*ToList\s*\(", overview);
-        /* The roll-up goes through OverviewCardView.BuildRollup (the Overview search narrows it, D9): its registered
-           count is still list.Count, and the count a search-box change rebuilds the roll-up with (the
-           _overviewRegisteredCount field) is stored from that same list.Count. */
-        Assert.Matches(new Regex(@"\bBuildRollup\s*\([^;]*,\s*list\s*\.\s*Count\s*,", RegexOptions.Singleline), overview);
+        /* The roll-up's registered count is list.Count, handed over with the totals, and the count a search-box change
+           rebuilds the roll-up with (the _overviewRegisteredCount field) is stored from that same list.Count. */
+        Assert.Matches(@"\bShowOverviewTotals\s*\(\s*totals\s*,\s*list\s*\.\s*Count\s*\)", overview);
         Assert.Matches(@"\b_overviewRegisteredCount\s*=\s*list\s*\.\s*Count\b", overview);
 
         /* The database state editor lists the servers Settings was handed, and Settings is handed the fleet
