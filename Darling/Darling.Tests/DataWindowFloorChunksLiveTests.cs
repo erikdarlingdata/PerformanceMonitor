@@ -135,7 +135,7 @@ public sealed class DataWindowFloorChunksLiveTests
             ("waiting_tasks", DataWindowFloor.Source.ForCollectorTable("waiting_tasks"), false),
             ("collection_log", DataWindowFloor.Source.ForCollectorRuns("waiting_tasks"), false),
             ("memory_pressure_events", DataWindowFloor.Source.ForMemoryPressureEvents(), false),
-            ("pg_blocking", DataWindowFloor.Source.ForCollectorTable("pg_blocking"), false),
+            ("pg_replication_stats", DataWindowFloor.Source.ForCollectorTable("pg_replication_stats"), false),
             ("wait_stats", DataWindowFloor.Source.ForCollectorTable("wait_stats"), true),
             ("query_stats", DataWindowFloor.Source.ForCollectorTable("query_stats"), true),
             (TimescaleSupport.QueryStatsHourlyView, rollup, true),
@@ -200,11 +200,11 @@ public sealed class DataWindowFloorChunksLiveTests
             foreach (var insert in new[]
             {
                 $"INSERT INTO collect.waiting_tasks (collection_id, collection_time, server_id, server_name) SELECT {key} {rows}",
-                $"INSERT INTO collect.pg_blocking (collection_id, collection_time, server_id, server_name) SELECT {key} {rows}",
+                $"INSERT INTO collect.pg_replication_stats (collection_id, collection_time, server_id, server_name) SELECT {key} {rows}",
                 $"INSERT INTO collect.wait_stats (collection_id, collection_time, server_id, server_name, wait_type) SELECT {key}, 'LCK_M_X' {rows}",
                 $"INSERT INTO collect.memory_pressure_events (collection_id, collection_time, server_id, server_name, sample_time) SELECT {key}, $1::timestamp - make_interval(days => d.day, mins => 66) {rows}",
                 $"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds) SELECT {key}, 'FloorDb', 'HASHFLOOR', '0xFLOOR', 1000, 1000, 10, 300 {rows}",
-                $"INSERT INTO collect.collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected) SELECT {key}, c.name, 'SUCCESS', 5, CASE WHEN c.name = 'query_stats' THEN 1 ELSE 0 END {days} CROSS JOIN (VALUES ('waiting_tasks'), ('wait_stats'), ('query_stats'), ('pg_blocking'), ('memory_pressure_events')) AS c (name)",
+                $"INSERT INTO collect.collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected) SELECT {key}, c.name, 'SUCCESS', 5, CASE WHEN c.name = 'query_stats' THEN 1 ELSE 0 END {days} CROSS JOIN (VALUES ('waiting_tasks'), ('wait_stats'), ('query_stats'), ('pg_replication_stats'), ('memory_pressure_events')) AS c (name)",
             })
             {
                 await DarlingMcpTestData.ExecAsync(connection, ct, insert, DarlingMcpTestData.Naive(end));
