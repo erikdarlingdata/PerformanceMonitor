@@ -53,7 +53,7 @@ public partial class RemoteCollectorService
     /// <c>replica_role</c> row in the last 24 hours, with its newest <c>collection_time</c>, read through the view that unions the
     /// archive. A failed read leaves the tracker to learn from the first reads and never blocks the run.
     /// </summary>
-    private async Task SeedQueryStoreTrackerAsync(int serverId, QueryStoreServerState state, DateTime nowUtc, CancellationToken cancellationToken)
+    internal async Task SeedQueryStoreTrackerAsync(int serverId, QueryStoreServerState state, DateTime nowUtc, CancellationToken cancellationToken)
     {
         if (Interlocked.Exchange(ref state.Seeded, 1) == 1)
         {

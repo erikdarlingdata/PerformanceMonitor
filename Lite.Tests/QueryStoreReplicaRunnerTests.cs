@@ -766,6 +766,91 @@ public sealed class QueryStoreReplicaRunnerTests : IDisposable
         Assert.Null(reports.Land(f.ServerId, Sales, null, DateTime.UtcNow));
     }
 
+    /// <summary>Stores one row of a secondary replica. With <paramref name="archiveFile"/> it is moved to that archive file, as an archive
+    /// pass does. Returns the file's path.</summary>
+    private static async Task<string?> StoreSecondaryRowAsync(Fixture f, string database, DateTime collected, string? archiveFile = null)
+    {
+        Directory.CreateDirectory(f.DuckDb.ArchivePath);
+        var path = archiveFile is null ? null : Path.Combine(f.DuckDb.ArchivePath, archiveFile + "_query_store_stats.parquet").Replace('\\', '/');
+        var stamp = collected.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        var statements = new List<string>
+        {
+            "INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, replica_role) VALUES " +
+            string.Create(CultureInfo.InvariantCulture, $"(1, TIMESTAMP '{stamp}', {f.ServerId}, 'sql-test', '{database}', 'Secondary')")
+        };
+        if (path is not null)
+        {
+            statements.Add($"COPY (SELECT * FROM {LiteTextDimensions.HotSource("query_store_stats")}) TO '{DuckDbInitializer.EscapeSqlPath(path)}' ({ParquetCompaction.ArchiveCopyOptions})");
+            statements.Add("DELETE FROM query_store_stats");
+        }
+
+        using var readLock = f.DuckDb.AcquireReadLock();
+        using var connection = f.DuckDb.CreateConnection();
+        await connection.OpenAsync();
+        foreach (var sql in statements)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        return path;
+    }
+
+    /// <summary>Builds the views, reads the archive's span while every file is good, then makes <paramref name="oldFile"/> unreadable: a read
+    /// that opens it from here on fails.</summary>
+    private static async Task MakeUnreadableAsync(Fixture f, string oldFile)
+    {
+        await f.DuckDb.CreateArchiveViewsAsync();
+        Assert.NotNull(await f.DuckDb.GetArchiveSpanAsync("query_store_stats", "collection_time", TestContext.Current.CancellationToken));
+        await File.WriteAllTextAsync(oldFile, "not a parquet file", TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>#14192: the seed finds a database whose only secondary row is archived, opens no file from before the 24 hours, and takes
+    /// the archive slot before the read lock.</summary>
+    [Fact]
+    public async Task TheSeed_FindsAnArchivedSecondary_WithoutOpeningAnOlderFile_AndTakesTheSlotBeforeTheLock()
+    {
+        var f = await BuildAsync(replica: null);
+        var now = Truncate(DateTime.UtcNow);
+        var oldFile = await StoreSecondaryRowAsync(f, Orders, new DateTime(2020, 1, 1), "20200101_0000");
+        await StoreSecondaryRowAsync(f, Sales, now.AddHours(-3), now.ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture));
+        await MakeUnreadableAsync(f, oldFile!);
+        var limiter = new ArchiveReadLimiter(1);
+        var steps = new List<string>();
+        f.Service.ArchiveReadLimiterForTests = limiter;
+        f.Service.ArchiveReadStepForTests = step => steps.Add($"{step}:{limiter.Available}");
+
+        var state = f.Service.QueryStoreStateFor(f.ServerId);
+        await f.Service.SeedQueryStoreTrackerAsync(f.ServerId, state, now, TestContext.Current.CancellationToken);
+
+        Assert.True(state.Tracker.HasCapturingSecondary(Sales, now));
+        Assert.False(state.Tracker.HasCapturingSecondary(Orders, now));
+        Assert.Equal(["limiter:0", "readlock:0"], steps);
+        Assert.Equal(1, limiter.Available);
+    }
+
+    /// <summary>#14192: an archive that ends before the 24 hours is not opened, and the seed does not wait for the slot another read holds.</summary>
+    [Fact]
+    public async Task TheSeed_OverAnArchiveThatEndsBeforeTheWindow_ReadsTheHotTable_AndTakesNoSlot()
+    {
+        var f = await BuildAsync(replica: null);
+        var now = Truncate(DateTime.UtcNow);
+        var oldFile = await StoreSecondaryRowAsync(f, Orders, new DateTime(2020, 1, 1), "20200101_0000");
+        await StoreSecondaryRowAsync(f, Sales, now.AddHours(-3));
+        await MakeUnreadableAsync(f, oldFile!);
+        var limiter = new ArchiveReadLimiter(1);
+        f.Service.ArchiveReadLimiterForTests = limiter;
+        using var held = await limiter.EnterAsync(TestContext.Current.CancellationToken);
+
+        var state = f.Service.QueryStoreStateFor(f.ServerId);
+        await f.Service.SeedQueryStoreTrackerAsync(f.ServerId, state, now, TestContext.Current.CancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+
+        Assert.True(state.Tracker.HasCapturingSecondary(Sales, now));
+        Assert.False(state.Tracker.HasCapturingSecondary(Orders, now));
+    }
+
     private static DateTime Truncate(DateTime value) =>
         new(value.Ticks - (value.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
 

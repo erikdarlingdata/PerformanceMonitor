@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Globalization;
+using System.IO;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
@@ -144,5 +146,71 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         /* 04:50: APC released the forcing; the counter reset to zero with it. A LOWER counter is silence. */
         await SeedCollectionAsync(Base.AddMinutes(63), failures: 0, forced: false, "NONE", null);
         Assert.Empty(await service.GetForcePlanFailuresAsync(ServerId));
+    }
+
+    /// <summary>Moves every hot row into one archive file, as an archive pass does.</summary>
+    private async Task ArchiveHotRowsAsync(string path)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var connection = await SeedConnectionAsync();
+        foreach (var sql in new[]
+        {
+            $"COPY (SELECT * FROM {LiteTextDimensions.HotSource("query_store_stats")}) TO '{DuckDbInitializer.EscapeSqlPath(path)}' ({ParquetCompaction.ArchiveCopyOptions})",
+            "DELETE FROM query_store_stats"
+        })
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            await cmd.ExecuteNonQueryAsync();
+        }
+    }
+
+    /// <summary>#14192: a rise with one or both sightings in the archive is found, and the file from long before the window is not
+    /// opened: it is unreadable by the time of the read, so a read that opens it throws.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARiseInTheArchive_IsFound_WithoutOpeningAFileFromBeforeTheWindow(bool newerSightingIsHot)
+    {
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_duckDb.ArchivePath);
+        var oldFile = Path.Combine(_duckDb.ArchivePath, "20200101_0000_query_store_stats.parquet").Replace('\\', '/');
+        var windowFile = Path.Combine(_duckDb.ArchivePath,
+            DateTime.UtcNow.ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture) + "_query_store_stats.parquet").Replace('\\', '/');
+        var rise = Base.AddMinutes(15);
+        try
+        {
+            await SeedCollectionAsync(new DateTime(2020, 1, 1), failures: 0, forced: true, "MANUAL", null);
+            await ArchiveHotRowsAsync(oldFile);
+
+            await SeedCollectionAsync(Base, failures: 2, forced: true, "MANUAL", "NO_PLAN");
+            if (newerSightingIsHot)
+            {
+                await ArchiveHotRowsAsync(windowFile);
+                await SeedCollectionAsync(rise, failures: 5, forced: true, "MANUAL", "NO_PLAN");
+            }
+            else
+            {
+                await SeedCollectionAsync(rise, failures: 5, forced: true, "MANUAL", "NO_PLAN");
+                await ArchiveHotRowsAsync(windowFile);
+            }
+
+            await _duckDb.CreateArchiveViewsAsync();
+            var service = new LocalDataService(_duckDb);
+            /* The span is read once per archive generation from every file, so it is taken while the old file is still good. */
+            Assert.NotNull(await service.GetArchiveSpanAsync("query_store_stats", "collection_time", token));
+            await File.WriteAllTextAsync(oldFile, "not a parquet file", token);
+
+            var row = Assert.Single(await service.GetForcePlanFailuresAsync(ServerId, token));
+            Assert.Equal(3L, row.FailureDelta);
+            Assert.Equal(5L, row.TotalFailures);
+            Assert.Equal((DateTime?)rise, row.ObservedAtUtc);
+        }
+        finally
+        {
+            File.Delete(oldFile);
+            File.Delete(windowFile);
+            await _duckDb.CreateArchiveViewsAsync();
+        }
     }
 }
