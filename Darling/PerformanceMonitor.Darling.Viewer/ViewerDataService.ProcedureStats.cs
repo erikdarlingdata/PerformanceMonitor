@@ -369,7 +369,8 @@ public sealed partial class ViewerDataService
            grouping spills to disk (about 80,000 temp blocks on 1.8 million rows in the lab). The same 64MB the Top Queries grid and the
            fleet collection-health reads use (raised for this read's own transaction only, never lowered) holds it in memory: 2.8 to 4.2 s
            down to 0.8 s there, the same rows. The scope lives until the reader below closes. */
-        await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(
+        /* #14091: one snapshot, so the winners' rows (or the raw fallback's) are the rows the ranking saw. */
+        await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemSnapshotReadAsync(
             _dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
 
         if (rollups is not null && coverage is not null
