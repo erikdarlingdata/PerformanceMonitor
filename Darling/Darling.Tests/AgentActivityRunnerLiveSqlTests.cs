@@ -306,6 +306,85 @@ public sealed class AgentActivityRunnerLiveSqlTests
         Assert.Equal(1L, await live.StoredAsync("marked", $"identity_id = {identity}"));
     }
 
+    /// <summary>#14144: a listener comes back to a replica, and the store refuses the state its run starts with.</summary>
+    [Fact]
+    public async Task AListener_StoresABufferedEvent_WhenTheStateOfItsRunOnAnotherReplicaWasRefused()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: true);
+        var identity = await live.MarkAsync(Lower, live.Login);
+        var other = new OtherReplica { CurrentFile = "other_0_1.xel" };
+        await live.RunOnAsync(Lower, null);
+        await live.RunOnAsync(Lower, other);
+        await live.RunOnAsync(Lower, null);
+
+        await live.StoreAsync($@"
+CREATE FUNCTION collect.refuse_stamp() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+CREATE TRIGGER refuse_stamp BEFORE INSERT OR UPDATE ON collect.collector_state FOR EACH ROW
+WHEN (NEW.state_key = '{AgentActivityCollector.StampStateKey}') EXECUTE FUNCTION collect.refuse_stamp();");
+        var refused = await Record.ExceptionAsync(() => live.RunOnAsync(Lower, other));
+        await live.StoreAsync("DROP TRIGGER refuse_stamp ON collect.collector_state");
+
+        other.AddBatch(live.Login, "refused_" + live.Suffix, await live.UtcNowAsync());
+        await live.StoreAsync($"DELETE FROM config.agent_identities WHERE identity_id = {identity}");
+        await live.MarkAsync(Lower, "no_such_agent_" + live.Suffix);
+        other.CurrentFile = "other_0_2.xel";
+        await live.RunOnAsync(Lower, other);
+        await live.RunOnAsync(Lower, other);
+
+        Assert.Equal(1L, await live.StoredAsync("refused", $"identity_id = {identity}"));
+        Assert.NotNull(refused);
+    }
+
+    /// <summary>#14144: the event was in a buffer of the other replica while the listener stored a newer one of the first.</summary>
+    [Fact]
+    public async Task AListener_StoresAnEventOfAnotherReplica_ThatIsOlderThanItsNewestOnTheFirst()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: true);
+        await live.MarkAsync(Lower, live.Login);
+        await live.RunOnAsync(Lower, null);
+        await live.StoreBatchOnFirstAsync(Lower, "newer");
+
+        var other = new OtherReplica();
+        other.AddBatch(live.Login, "older_" + live.Suffix, (await live.UtcNowAsync()).AddMinutes(-5));
+        await live.RunOnAsync(Lower, other);
+        await live.RunOnAsync(Lower, other);
+
+        Assert.Equal(1L, await live.StoredAsync("older"));
+    }
+
+    /// <summary>#14144: read-only routing sends a listener to each replica in turn, and each has an event the listener has not read.</summary>
+    [Fact]
+    public async Task AListener_StoresEachEventOnce_WhenItAlternatesBetweenReplicas()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: true);
+        await live.MarkAsync(Lower, live.Login);
+        var other = new OtherReplica();
+        await live.RunOnAsync(Lower, null);
+        for (var turn = 0; turn < 2; turn++)
+        {
+            await live.StoreBatchOnFirstAsync(Lower, $"first{turn}");
+            other.AddBatch(live.Login, $"other{turn}_{live.Suffix}", (await live.UtcNowAsync()).AddMinutes(-5));
+            await live.RunOnAsync(Lower, other);
+        }
+
+        await live.RunOnAsync(Lower, null);
+        await live.RunOnAsync(Lower, other);
+
+        var stored = new List<string>();
+        foreach (var marker in new[] { "first0", "other0", "first1", "other1" })
+        {
+            stored.Add($"{marker}: {await live.StoredAsync(marker)}");
+        }
+
+        Assert.Equal(["first0: 1", "other0: 1", "first1: 1", "other1: 1"], stored);
+    }
+
     /// <summary>#14144: the listener's write has not committed when the direct registration, marked meanwhile, reads the same statement.</summary>
     [Fact]
     public async Task ASharedLogin_IsStoredOnce_WhenTheRunsOfBothRegistrationsWriteAtTheSameTime()
@@ -780,6 +859,26 @@ VALUES ({serverId}, '{ServerEpoch.IdentityCarrierCollectors[0]}', '{ServerEpoch.
 
         public async Task<string> RunAsync(int serverId) =>
             (await Runner.RunAsync(AgentActivityCollector.Instance, ServerFor(serverId), _ct)).Note ?? string.Empty;
+
+        /// <summary>A run that reaches another replica, or the SQL Server itself when it is null.</summary>
+        public async Task RunOnAsync(int serverId, OtherReplica? replica)
+        {
+            Runner.TargetProviderOverrideForTests = replica is null ? null : _ => replica;
+            await RunAsync(serverId);
+        }
+
+        /// <summary>A statement on the SQL Server itself, and runs until it is stored. The session buffers an event for up to its dispatch latency.</summary>
+        public async Task StoreBatchOnFirstAsync(int serverId, string marker)
+        {
+            await AgentBatchAsync(Login, marker);
+            await TestWait.UntilAsync(
+                async () =>
+                {
+                    await RunOnAsync(serverId, null);
+                    return await StoredAsync(marker) > 0;
+                },
+                $"the statement {marker} is stored", TimeSpan.FromSeconds(60), _ct);
+        }
 
         public async Task AgentBatchAsync(string login, string marker)
         {
