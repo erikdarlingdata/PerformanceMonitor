@@ -250,6 +250,31 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
     /* #9895: the drop that reaches the server is the guarded one, so a server that never had the session is not a failure, and the
        own name is the only one the builder takes. */
     [Fact]
+    public async Task Removal_DropsTheAttentionSession_OverTheRegistrationsOwnIntent_AsItWasCreated()
+    {
+        var rig = BuildRig(azureSqlDatabase: false);
+        var config = new MonitoredServer { Name = "lqremoval", Host = "lqremoval-sql", ReadOnlyIntent = true };
+        var runtime = new ServerRuntime
+        {
+            Config = config, ConnectionString = MonitoredServerConnection.BuildConnectionString(config), Target = new CollectorTargetInfo(),
+            StorageName = config.StorageName, ServerId = config.ServerId,
+        };
+        var opened = new List<string>();
+        rig.Runner.AttentionSessionDropForTests = (connectionString, _, _) =>
+        {
+            opened.Add(connectionString);
+            return Task.CompletedTask;
+        };
+        rig.Runner.AgentActivityDropConnectionForTests = new AgentActivityReadLiveTests.DropConnections().OpenAsync;
+
+        await DarlingRemovedServerSessions.DropAsync(
+            new RemovedLongQueryServer(config, runtime, LongQueryTraceApplied: false), rig.Runner, rig.Remaining, _ => false,
+            _ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers), rig.Logger, CancellationToken.None);
+
+        Assert.Equal(Microsoft.Data.SqlClient.ApplicationIntent.ReadOnly, new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(Assert.Single(opened)).ApplicationIntent);
+    }
+
+    [Fact]
     public void TheAttentionDropOnRemoval_IsGuardedByExistence_AndTakesAnOwnNameOnly()
     {
         var sql = AlwaysOnXeSessions.BuildAttentionServerDropIfExistsSql(OwnAttentionSession);

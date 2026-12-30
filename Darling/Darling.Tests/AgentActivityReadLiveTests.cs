@@ -286,12 +286,7 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
         var runner = new DarlingCollectorRunner(
             store, new CollectorDeltaCalculator(), databaseScope: (_, _) => new List<string>(), separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
         var connections = new DropConnections();
-        var attentionDrops = new List<string>();
-        runner.AttentionSessionDropForTests = (connectionString, _, _) =>
-        {
-            attentionDrops.Add(connectionString);
-            return Task.CompletedTask;
-        };
+        runner.AttentionSessionDropForTests = (_, _, _) => Task.CompletedTask;
         runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
         var context = new CollectorContext
         {
@@ -313,6 +308,7 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
 
         connections.Reached = "SQL-A";
         await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now, ct);
+        Assert.Equal(ApplicationIntent.ReadOnly, new SqlConnectionStringBuilder(Assert.Single(connections.Opened)).ApplicationIntent);
         Assert.Equal(Now.AddMinutes(5), state.AgentActivityDropDueUtc);
         await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now.AddMinutes(5), ct);
         Assert.Equal(2, connections.Opened.Count);
@@ -320,7 +316,7 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
 
         await worker.DropRemovedServerSessionsAsync([new(config, runtime, LongQueryTraceApplied: false)], runner, ct);
         Assert.Equal(3, connections.Opened.Count);
-        Assert.All(connections.Opened.Append(Assert.Single(attentionDrops)), c => Assert.Equal(ApplicationIntent.ReadOnly, new SqlConnectionStringBuilder(c).ApplicationIntent));
+        Assert.All(connections.Opened, c => Assert.Equal(ApplicationIntent.ReadOnly, new SqlConnectionStringBuilder(c).ApplicationIntent));
         Assert.Empty(connections.Drops);
         Assert.Equal(before, await StoredAsync());
 
