@@ -31,7 +31,8 @@ public static class RingBufferLossAnswer
 
     /// <summary>
     /// The clause for <paramref name="loss"/>, which follows "but ". A window with only unknown runs counted no loss, so it says
-    /// what those runs know: they met what looks like another capture session than the last good read (#13034). The times are those runs' own.
+    /// what those runs know: they met what looks like another capture session than the last good read (#13034). A run that read a cut-off
+    /// ring buffer counted none either (#14176). The times are those runs' own.
     /// <paramref name="formatTime"/> writes a UTC instant in a screen's display zone. Null writes UTC, as the MCP texts do.
     /// </summary>
     public static string Claim(RingBufferLossNote.LossWindow loss, Func<DateTime, string>? formatTime = null)
@@ -43,11 +44,21 @@ public static class RingBufferLossAnswer
         }
 
         const string causes = RingBufferLossNote.SessionChangeCauses + ", so events in between could not be counted and some may be missing";
+        const string cutOff = "read a ring buffer that SQL Server cut off, so its newest events were hidden and some may be missing";
         var first = formatTime(loss.FirstLossUtc);
         var last = formatTime(loss.LastLossUtc);
+        var when = first == last ? "at " + first : "between " + first + " and " + last;
+        if (loss.TruncatedRuns > 0)
+        {
+            return loss.UnknownRuns > 0
+                ? CountText.Plural(loss.UnknownRuns + loss.TruncatedRuns, "collector run") + " " + when + " could not account for every event: "
+                    + CountText.Plural(loss.UnknownRuns, "run") + " found what looks like a different capture session than the good read before "
+                    + RingBufferLossNote.SessionChangeCauses + ", and " + CountText.Plural(loss.TruncatedRuns, "run") + " " + cutOff
+                : (loss.TruncatedRuns == 1 ? "the collector run " : CountText.Plural(loss.TruncatedRuns, "collector run") + " ") + when + " " + cutOff;
+        }
+
         if (loss.UnknownRuns > 1)
         {
-            var when = first == last ? "at " + first : "between " + first + " and " + last;
             return CountText.Plural(loss.UnknownRuns, "collector run") + " " + when + " each found what looks like a different capture session than the good read before " + causes;
         }
 
@@ -135,7 +146,10 @@ public static class RingBufferLossAnswer
             a.UnknownRuns + b.UnknownRuns,
             a.FirstLossUtc < b.FirstLossUtc ? a.FirstLossUtc : b.FirstLossUtc,
             newer.LastLossUtc,
-            newer.NewestNote);
+            newer.NewestNote)
+        {
+            TruncatedRuns = a.TruncatedRuns + b.TruncatedRuns,
+        };
     }
 
     /// <summary>

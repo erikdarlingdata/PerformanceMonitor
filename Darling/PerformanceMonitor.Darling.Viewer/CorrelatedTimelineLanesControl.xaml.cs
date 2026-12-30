@@ -411,6 +411,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
         foreach (var (chart, sides) in emptyLanes)
         {
             var sentence = await _dataService!.EmptyLaneSentenceAsync(server, _serverId, startUtc, endUtc, ViewerServerTab.BannerTime, sides);
+            if (sentence is null && chart == BlockingChart && !cancel.IsCancellationRequested)
+                sentence = await _dataService!.BlockingLaneLossSentenceAsync(_serverId, EmptySentence(chart), startUtc, endUtc, ViewerServerTab.BannerTime);
             if (cancel.IsCancellationRequested)
                 return 0;
             ShowUnwatchedLane(chart, sentence);
@@ -747,7 +749,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     /// <summary>The sentence an empty lane shows, the one the other charts use.</summary>
     private string EmptySentence(ScottPlot.WPF.WpfPlot chart) => $"No {LaneName(chart)} data in this window";
 
-    /// <summary>The empty lanes whose range was not watched, with the whole sentence each one shows (#13021).</summary>
+    /// <summary>The empty lanes whose range was not watched or lost events, with the whole sentence each one shows (#13021).</summary>
     private readonly Dictionary<ScottPlot.WPF.WpfPlot, (ScottPlot.Plottables.Annotation Note, string Sentence)> _unwatchedLanes = [];
 
     /// <summary>Puts <paramref name="unwatched"/> in place of the lane's empty sentence. Null keeps the empty sentence (#13021).</summary>
@@ -757,7 +759,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             return;
 
         note.LabelFontSize = UnwatchedFontSize;
-        _unwatchedLanes[chart] = (note, unwatched);
+        _unwatchedLanes[chart] = (note, CollectorWords.InWords(unwatched));
         WrapUnwatchedLane(chart);
     }
 
