@@ -144,8 +144,7 @@ AND   n.error_message IS NOT NULL";
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
-        await using var command = dataSource.CreateCommand();
-        command.CommandText = NewestNoteSql;
+        await using var command = dataSource.CreateCommand(NewestNoteSql);
         command.CommandTimeout = commandTimeoutSeconds;
         return await ReadAsync(command, pairs, cancellationToken);
     }
@@ -158,9 +157,7 @@ AND   n.error_message IS NOT NULL";
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        await using var command = connection.CreateCommand();
-        command.CommandText = NewestNoteSql;
-        command.CommandTimeout = commandTimeoutSeconds;
+        await using var command = new NpgsqlCommand(NewestNoteSql, connection) { CommandTimeout = commandTimeoutSeconds };
         return await ReadAsync(command, pairs, cancellationToken);
     }
 
