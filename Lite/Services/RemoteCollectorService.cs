@@ -661,6 +661,8 @@ public partial class RemoteCollectorService
             var dueCollectors = _scheduleManager.GetDueCollectorsForServer(server.Id, cycleStartUtc, turnStartUtc);
             foreach (var collector in dueCollectors)
             {
+                /* #14064: RunCollectorAsync logs a cancelled run and returns, so the loop itself ends the sweep. */
+                cancellationToken.ThrowIfCancellationRequested();
                 await RunCollectorAsync(server, collector.Name, scheduledAtUtc: cycleStartUtc, cancellationToken);
             }
         }, cancellationToken));
@@ -792,17 +794,80 @@ public partial class RemoteCollectorService
            DROP-on-disable path must run even though a disabled collector is absent from enabledSchedules. */
         await ReconcileLongQueryCompletionsXeSessionAsync(server, cancellationToken);
 
-        foreach (var schedule in enabledSchedules)
+        await RunTabCollectorsAsync(server, enabledSchedules, cancellationToken);
+    }
+
+    /// <summary>Runs the on-load collectors again, for the Refresh button of a server tab.</summary>
+    public async Task RunOnLoadCollectorsForServerAsync(ServerConnection server, CancellationToken cancellationToken = default)
+    {
+        /* Registered with the reset gate for the whole run, as the sweep and the tab-open run are, so a size-triggered reset cannot
+           delete the store under these collectors. Not in RunCollectorAsync: it also runs inside those registered runs. */
+        using var collectionScope = await CollectionResetGate.BeginCollectionAsync(cancellationToken);
+
+        /* #7215: this server's turn, so these runs never share its telemetry slot with a sweep or a tab-open run. */
+        using var serverTurn = await AcquireServerRunAsync(server, cancellationToken);
+
+        await RunTabCollectorsAsync(server, _scheduleManager.GetOnLoadCollectorsForServer(server.Id), cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs the collectors one after the other; a failed one does not stop the next. A stop ends the loop and throws, so the caller
+    /// does not go on as if the data were complete (#14064).
+    /// </summary>
+    private async Task RunTabCollectorsAsync(ServerConnection server, IReadOnlyList<CollectorSchedule> schedules, CancellationToken cancellationToken)
+    {
+        foreach (var schedule in schedules)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 await RunCollectorAsync(server, schedule.Name, cancellationToken);
             }
             catch (Exception ex)
             {
-                AppLogger.Error("Collector", $"Initial collector '{schedule.Name}' failed for server '{server.DisplayName}'", ex);
+                AppLogger.Error("Collector", $"Collector '{schedule.Name}' failed for the open tab of server '{server.DisplayName}'", ex);
             }
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    /// <summary>The runs server tabs started that have not ended. The background service does not know them (#14064).</summary>
+    private readonly HashSet<Task> _tabRuns = [];
+
+    /// <summary>Starts <see cref="RunAllCollectorsForServerAsync"/> off the caller's thread, known to <see cref="WaitForTabRunsAsync"/>.</summary>
+    internal Task StartTabOpenRunAsync(ServerConnection server, CancellationToken closing) =>
+        TrackTabRun(Task.Run(() => RunAllCollectorsForServerAsync(server, closing), closing));
+
+    /// <summary>Starts <see cref="RunOnLoadCollectorsForServerAsync"/> off the caller's thread, known to <see cref="WaitForTabRunsAsync"/>.</summary>
+    internal Task StartOnLoadRunAsync(ServerConnection server, CancellationToken closing) =>
+        TrackTabRun(Task.Run(() => RunOnLoadCollectorsForServerAsync(server, closing), closing));
+
+    private Task TrackTabRun(Task run)
+    {
+        lock (_tabRuns)
+        {
+            _tabRuns.RemoveWhere(static ended => ended.IsCompleted);
+            _tabRuns.Add(run);
+        }
+
+        return run;
+    }
+
+    /// <summary>
+    /// Waits until the runs of the server tabs have ended or <paramref name="limit"/> is cancelled. Never throws: false means a run
+    /// is still going. How a run ended is its starter's to read.
+    /// </summary>
+    internal async Task<bool> WaitForTabRunsAsync(CancellationToken limit)
+    {
+        Task[] runs;
+        lock (_tabRuns)
+        {
+            runs = [.. _tabRuns];
+        }
+
+        await Task.WhenAll(runs).WaitAsync(limit).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        return Array.TrueForAll(runs, static run => run.IsCompleted);
     }
 
     /// <summary>

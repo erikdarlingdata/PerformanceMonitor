@@ -170,7 +170,7 @@ public partial class MainWindow : Window
         /* #4752: the app-lifetime token (_backgroundCts, cancelled once in MainWindow_Closing), so closing the app
            ends an alert post still in flight instead of leaving it to run out its timeout against an endpoint that
            never answers. Read into a local so the catch below judges the same token the engine was given. */
-        var stopping = _backgroundCts?.Token ?? CancellationToken.None;
+        var stopping = _backgroundCts.Token;
 
         AlertSweepResult sweep;
         try
