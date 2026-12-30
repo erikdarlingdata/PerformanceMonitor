@@ -101,6 +101,7 @@ public sealed class StatementColumnCensusTests
         ["dmv_blocking_snapshot.blocking_sql_text"] = Hooked("15", "R4", pending: false),
 
         /* Rows 16-18 and 21: the event and history collectors (R5). */
+        ["agent_activity.statement_text"] = Hooked("14086", "R5", pending: false),
         ["long_query_completions.statement_text"] = Hooked("16", "R5", pending: false),
         ["attention.statement_text"] = Hooked("16", "R5", pending: false),
         ["default_trace_events.text_data"] = Hooked("17", "R5", pending: false),

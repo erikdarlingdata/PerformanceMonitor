@@ -122,12 +122,12 @@ public sealed class CollectorEngineCapabilityTests
     /// another gate starts excluding Managed Instance this says so instead of a message quietly never appearing.
     /// </summary>
     [Fact]
-    public void BoxEditionsHaveNoPermanentGaps_AndManagedInstanceHasOnlyTheAgentAlertsAndFixedDrivesGaps()
+    public void BoxEditionsHaveNoPermanentGaps_AndManagedInstanceHasOnlyTheDeclaredGaps()
     {
         Assert.Empty(GapsOn(Enterprise));
         Assert.Empty(GapsOn(2));
         Assert.Empty(GapsOn(4));
-        Assert.Equal(new[] { "agent_alerts", "fixed_drive_stats" }, GapsOn(AzureMi).ToArray());
+        Assert.Equal(new[] { "agent_activity", "agent_alerts", "fixed_drive_stats" }, GapsOn(AzureMi).Order(StringComparer.Ordinal).ToArray());
     }
 
     /// <summary>A non-vacuity floor: the sweep must actually be finding gaps on Azure SQL DB, or every

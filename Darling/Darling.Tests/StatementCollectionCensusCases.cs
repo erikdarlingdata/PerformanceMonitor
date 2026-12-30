@@ -25,6 +25,7 @@ internal static class StatementCollectionCensusCases
         {
             // Filled by the lanes that hook a column, one line each, for example:
             // ["query_stats.query_text"] = "StatementCollectionCensusTests.QueryStats_QueryText_IsWithheld",
+            ["agent_activity.statement_text"] = "StatementCollectionCensusTests.AgentActivity_StatementText_IsWithheldAndThePlainStatementIsKept",
             ["long_query_completions.statement_text"] = "StatementCollectionCensusTests.LongQueryCompletions_StatementText_IsWithheldAndThePlainStatementIsUntouched",
             ["attention.statement_text"] = "StatementCollectionCensusTests.Attention_StatementText_IsWithheldAndThePlainStatementIsUntouched",
             ["default_trace_events.text_data"] = "StatementCollectionCensusTests.DefaultTraceEvents_TextData_IsWithheldAndThePlainStatementIsUntouched",

@@ -99,7 +99,7 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
 BEGIN TRY
-    SELECT TOP (@max_events)
+    SELECT /* PerformanceMonitorLite */ TOP (@max_events)
         x.file_name,
         x.file_offset,
         x.event_data,
@@ -129,7 +129,7 @@ BEGIN CATCH
         THROW;
     END;
 
-    SELECT TOP (@max_events)
+    SELECT /* PerformanceMonitorLite */ TOP (@max_events)
         x.file_name,
         x.file_offset,
         x.event_data,
@@ -145,7 +145,7 @@ BEGIN CATCH
 END CATCH;";
 
     private const string NothingToReadSql = @"
-SELECT
+SELECT /* PerformanceMonitorLite */
     file_name = CONVERT(nvarchar(260), NULL),
     file_offset = CONVERT(bigint, NULL),
     event_data = CONVERT(nvarchar(max), NULL),
