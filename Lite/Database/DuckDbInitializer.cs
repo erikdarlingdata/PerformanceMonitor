@@ -2819,7 +2819,7 @@ public partial class DuckDbInitializer : IDisposable
                 await ExecuteNonQueryAsync(connection, statement);
             }
 
-            ObjectUsageDaySums.AddTextHashes(connection);
+            ObjectUsageDaySums.AddTextHashes(connection, UtcNow());
         }
         catch (Exception ex)
         {

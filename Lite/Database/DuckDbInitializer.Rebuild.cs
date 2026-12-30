@@ -263,7 +263,7 @@ public partial class DuckDbInitializer
                                 if (table == ObjectUsageDaySums.CatalogTable)
                                 {
                                     /* A copy taken before v99 has no text_hash (#14155). */
-                                    ObjectUsageDaySums.FillTextHashes(connection);
+                                    ObjectUsageDaySums.FillRestoredTextHashes(connection, UtcNow());
                                 }
 
                                 restored++;

@@ -2049,9 +2049,20 @@ GROUP BY server_id, day, database_name, query_id");
         Assert.Equal(8, upgraded.SummedDays.Count);
         Assert.DoesNotContain(DateOnly.FromDateTime(changed), upgraded.SummedDays);
         await AssertSameReplyAsync(service, "Other", start);
+        Assert.Equal(1L, OwedRewrites());
+
+        long OwedRewrites()
+        {
+            using var readLock = _store.AcquireReadLock();
+            using var connection = _store.CreateConnection();
+            connection.Open();
+            return CountOf(connection, "SELECT count(*) FROM collector_state WHERE state_key = 'rewrite_owed'");
+        }
 
         Assert.Equal(1, await ObjectUsageDaySums.BuildAsync(
             _store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken));
+        /* The pass wrote the kept rows again, so the removed day's blocks do not count against the sums' size. */
+        Assert.Equal(0L, OwedRewrites());
         var built = await AssertSameReplyAsync(service, "Sales", start);
         Assert.Equal(9, built.SummedDays.Count);
         var executions = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, built);

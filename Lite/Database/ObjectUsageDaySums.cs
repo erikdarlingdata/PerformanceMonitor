@@ -164,15 +164,31 @@ SELECT
     }
 
     /// <summary>Gives the statements table its <c>text_hash</c> column (v99, #14155) and fills it. The caller holds the write lock.</summary>
-    internal static void AddTextHashes(DuckDBConnection connection)
+    internal static void AddTextHashes(DuckDBConnection connection, DateTime nowUtc)
     {
         Execute(connection, $"ALTER TABLE {StatementsTable} ADD COLUMN IF NOT EXISTS text_hash UBIGINT");
-        FillTextHashes(connection);
+        FillTextHashes(connection, nowUtc);
+    }
+
+    /// <summary>Fills the hashes of sums restored from a copy. The restored catalog vouches for days without a hash until then, so a failure
+    /// empties it before it throws: the days are read from their rows (#14155).</summary>
+    internal static void FillRestoredTextHashes(DuckDBConnection connection, DateTime nowUtc)
+    {
+        try
+        {
+            FillTextHashes(connection, nowUtc);
+        }
+        catch
+        {
+            Execute(connection, $"DELETE FROM {CatalogTable}");
+            throw;
+        }
     }
 
     /// <summary>Fills the hash of the sums stored without one from the day's texts. A day where such an id has several texts, a NULL one
-    /// counted, leaves the sums: it is read from its rows until a pass builds it again. Changes nothing when every day has its hashes (#14155).</summary>
-    internal static void FillTextHashes(DuckDBConnection connection)
+    /// counted, leaves the sums and is read from its rows until a pass builds it again. The next pass then writes the kept rows again, so the
+    /// removed blocks are freed. Changes nothing when every day has its hashes (#14155).</summary>
+    private static void FillTextHashes(DuckDBConnection connection, DateTime nowUtc)
     {
         InTransactionDo(connection, () =>
         {
@@ -184,6 +200,11 @@ DELETE FROM {table} AS s
 USING (SELECT DISTINCT server_id, day FROM object_usage_unhashed_texts WHERE texts > 1) AS u
 WHERE s.server_id = u.server_id
 AND   s.day = u.day");
+            }
+
+            if (Scalar(connection, "SELECT count(*) FROM object_usage_unhashed_texts WHERE texts > 1") > 0)
+            {
+                MarkRewriteOwed(connection, nowUtc);
             }
 
             Execute(connection, @"
@@ -1330,7 +1351,7 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = e
         }
     }
 
-    /// <summary>Stores that the sums are owed a rewrite. The caller holds the read lock and the removal's transaction.</summary>
+    /// <summary>Stores that the sums are owed a rewrite. The caller holds the store's lock and the removal's transaction.</summary>
     private static void MarkRewriteOwed(DuckDBConnection connection, DateTime nowUtc)
     {
         var at = DateTime.SpecifyKind(nowUtc, DateTimeKind.Unspecified);
