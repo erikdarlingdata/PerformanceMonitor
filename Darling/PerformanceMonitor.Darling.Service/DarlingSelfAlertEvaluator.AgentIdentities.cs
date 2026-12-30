@@ -37,6 +37,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>For this long after a server's first pass, matching logins are recorded and not announced: they are not new.</summary>
     internal static readonly TimeSpan AgentLoginBaseline = TimeSpan.FromDays(1);
 
+    /// <summary>Longer than the 2 hours a delivery cooldown can last, so a login seen once is still found when a held alert is retried.</summary>
+    private static readonly TimeSpan s_agentLoginLookback = TimeSpan.FromHours(3);
+
     private const string LoginBaselineMark = "baseline";
     private const int AgentAlertMaxItems = 20;
     private static readonly TimeSpan s_agentPassInterval = TimeSpan.FromMinutes(5);
@@ -194,7 +197,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         NpgsqlDataSource postgres, NpgsqlConnection connection, int serverId, string serverName, Dictionary<string, DateTime> marks, DateTime now, CancellationToken cancellationToken)
     {
         var logins = await AgentIdentityStore.SuggestAsync(
-            postgres, serverId, now - TimeSpan.FromHours(1), ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken, unrecordedOnly: true);
+            postgres, serverId, now - s_agentLoginLookback, ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken, unrecordedOnly: true);
         var keys = logins.Select(static l => AgentIdentityStore.LoginMarkPrefix + l.LoginName).ToList();
         if (!marks.TryGetValue(LoginBaselineMark, out var started))
         {
@@ -214,7 +217,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
     }
 
-    /// <summary>One message for one server. False when it was not sent, by the cooldown or because no channel took it, so the caller keeps the news.</summary>
+    /// <summary>
+    /// One message for one server. False when nothing reached a reader (the alert cooldown held it, or every channel failed, throttled
+    /// or folded it), so the caller keeps the news. A muted send, or one with no channel configured, counts as announced.
+    /// </summary>
     private async Task<bool> FireAgentAlertAsync(
         string metric, ConcurrentDictionary<string, DateTime> stamps, string key, string serverName, IReadOnlyList<AgentAlertLine> lines, string threshold,
         AlertSeverityLevel severity, string noun, DateTime now, CancellationToken cancellationToken)
@@ -251,7 +257,23 @@ internal sealed partial class DarlingSelfAlertEvaluator
             numericThresholdValue: null,
             cancellationToken,
             context: context);
-        return !AfterSelfFire(metric, stamps, key, now, SharedCooldown, delivery);
+        if (AfterSelfFire(metric, stamps, key, now, SharedCooldown, delivery))
+        {
+            return false;
+        }
+
+        if (delivery is not { Sent: false, Channel: AlertDelivery.ChannelFailed or AlertDelivery.ChannelThrottled or AlertDelivery.ChannelFolded })
+        {
+            return true;
+        }
+
+        /* The delivery cooldown sets the wait here, so the alert cooldown opens again at the next pass. */
+        if (SharedCooldown > s_agentPassInterval)
+        {
+            stamps[key] = now - SharedCooldown + s_agentPassInterval;
+        }
+
+        return false;
     }
 
     /// <summary>The oldest unannounced changes of the marked identities, in whole captures: the ties keep the row cap from splitting one.</summary>
