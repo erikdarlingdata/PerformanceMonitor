@@ -219,6 +219,12 @@ WHERE 1 = 0;";
         Bookmark? current = null;
         var rowsBeforeCurrent = 0;
         var events = 0;
+        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (StoredBookmark(context) is { } start)
+        {
+            files.Add(start.File);
+        }
+
         IReadOnlyList<AgentLogin> logins = context.AgentLogins;
         (string File, int Period)? mapped = null;
 
@@ -246,6 +252,7 @@ WHERE 1 = 0;";
                     finished = current;
                     current = position;
                     rowsBeforeCurrent = rows.Count;
+                    files.Add(position.File);
                 }
 
                 /* A read that did not resume can return events an earlier one stored. */
@@ -268,7 +275,7 @@ WHERE 1 = 0;";
         if (current is { } reached)
         {
             context.StagedItemState[BookmarkStateKey] = reached.ToString();
-            var needed = AgentLoginPeriod.From(context.AgentLoginPeriods, reached.File);
+            var needed = AgentLoginPeriod.From(context.AgentLoginPeriods, reached.File, files);
             if (needed.Count < context.AgentLoginPeriods.Count)
             {
                 context.StagedItemState[PeriodsStateKey] = AgentLoginPeriod.Serialize(needed);

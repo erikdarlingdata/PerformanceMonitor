@@ -77,18 +77,22 @@ public sealed record AgentLoginPeriod(long FromFile, IReadOnlyList<AgentLogin> L
             : [.. periods.Where(p => p.FromFile < position.File), new(position.File, logins)];
     }
 
-    /// <summary>The periods an unread file can still need, given the file a read reached.</summary>
-    public static IReadOnlyList<AgentLoginPeriod> From(IReadOnlyList<AgentLoginPeriod> periods, string file)
+    /// <summary>
+    /// The periods the unread events can still need, given the file a read reached and the other files it passed. A buffered event from before
+    /// a timed period can be in the file after the period's own (#14086), so the earlier period stays until that file is read to its end.
+    /// </summary>
+    public static IReadOnlyList<AgentLoginPeriod> From(IReadOnlyList<AgentLoginPeriod> periods, string file, IEnumerable<string> passed)
     {
         ArgumentNullException.ThrowIfNull(periods);
         var number = FileNumber(file) ?? 0;
-        var first = 0;
-        for (var i = 1; i < periods.Count && (periods[i].FromFile < number || (periods[i].FromFile == number && periods[i].FromTimeUtc is null)); i++)
+        var finished = passed.Select(static f => FileNumber(f) ?? 0).Where(f => f < number).DefaultIfEmpty(0).Max();
+        var first = periods.Count - 1;
+        while (first > 0 && (periods[first].FromTimeUtc is null ? periods[first].FromFile > number : periods[first].FromFile >= finished))
         {
-            first = i;
+            first--;
         }
 
-        return periods.Skip(first).ToList();
+        return periods.Skip(Math.Max(first, 0)).ToList();
     }
 
     /// <summary>The index of the period an event belongs to. An event can reach a later file than the one its period ended in.</summary>
