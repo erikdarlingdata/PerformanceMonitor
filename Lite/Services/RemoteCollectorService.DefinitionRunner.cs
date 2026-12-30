@@ -30,7 +30,7 @@ public partial class RemoteCollectorService
     /// <summary>Replaces the Azure per-database list lookup. Null in production.</summary>
     internal Func<ServerConnection, CancellationToken, Task<List<string>>>? AzureDatabaseListOverrideForTests { get; set; }
 
-    /// <summary>Throws from directly before a database's store write, inside the loop's try. Null in production.</summary>
+    /// <summary>Throws from directly before a database's store write, on both per-database paths. Null in production.</summary>
     internal Action<string>? PerDatabaseWriteFaultForTests { get; set; }
 
     /* #13667: each database's last session rows, for a pass that did not read every database. */
@@ -1445,6 +1445,7 @@ public partial class RemoteCollectorService
                     {
                         try
                         {
+                            PerDatabaseWriteFaultForTests?.Invoke(currentItem!);
                             WriteBatch(duckConnection, definition, batch, serverId, context.ServerName, collectionTime, context);
                         }
                         catch
