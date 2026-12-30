@@ -35,6 +35,9 @@ public static partial class AgentActivityXeSession
     public const string NoSessionNameMessage =
         "The agent activity session is one per install, named from the install's id, and this install has no id for now, so there is no session to create or read.";
 
+    /// <summary>The longest predicate SQL Server accepts on an event.</summary>
+    public const int MaxPredicateLength = 3000;
+
     /* Amazon RDS lets a session write its files only here: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/SQLServer.ExtendedEvents.html */
     private const string RdsFolder = @"D:\rdsdbdata\log\";
 
@@ -78,9 +81,13 @@ OPTION(RECOMPILE);";
             throw new ArgumentException("The agent activity session needs at least one login.", nameof(loginNames));
         }
 
-        return string.Join(
-            "\n    OR    ",
+        var predicate = string.Join(
+            " OR ",
             names.Select(static n => $"sqlserver.session_server_principal_name = N'{n.Replace("'", "''", StringComparison.Ordinal)}'"));
+        return predicate.Length <= MaxPredicateLength
+            ? predicate
+            : throw new InvalidOperationException(
+                $"The filter on this server's {names.Count} marked logins is {predicate.Length} characters, and SQL Server takes {MaxPredicateLength}. The agent activity session is unchanged. Unmark some logins to capture the rest.");
     }
 
     public static string BuildCreateSql(string sessionName, IEnumerable<string> loginNames, bool isAwsRds)

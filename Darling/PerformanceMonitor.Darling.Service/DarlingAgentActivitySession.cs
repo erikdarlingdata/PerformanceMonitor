@@ -35,6 +35,9 @@ internal static class DarlingAgentActivitySession
 
         var (predicates, isRunning) = await ProbeAsync(connection, name, cancellationToken);
         var step = AgentActivityXeSession.StepFor(predicates, isRunning, loginNames);
+
+        /* Built before the drop: a set of logins that is too long throws, and the session that exists keeps running. */
+        var create = AgentActivityXeSession.BuildCreateSql(name, loginNames, isAwsRds);
         switch (step)
         {
             case AgentActivitySessionStep.None:
@@ -50,7 +53,7 @@ internal static class DarlingAgentActivitySession
                 break;
         }
 
-        await ExecuteAsync(connection, AgentActivityXeSession.BuildCreateSql(name, loginNames, isAwsRds), cancellationToken);
+        await ExecuteAsync(connection, create, cancellationToken);
         await ExecuteAsync(connection, AgentActivityXeSession.BuildStartSql(name), cancellationToken);
         if (step == AgentActivitySessionStep.Recreate)
         {

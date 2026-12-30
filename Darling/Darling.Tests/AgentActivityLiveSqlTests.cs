@@ -95,7 +95,7 @@ public sealed class AgentActivityLiveSqlTests
         {
             await RunAsync(admin, $"CREATE LOGIN [{login}] WITH PASSWORD = N'{password}';");
             var marked = new AgentLogin(7, login);
-            var more = Enumerable.Range(0, 40).Select(i => new AgentLogin(100 + i, $"no_such_agent_login_{suffix}_{i}")).Append(marked).ToArray();
+            var more = Enumerable.Range(0, 30).Select(i => new AgentLogin(100 + i, $"no_such_agent_login_{suffix}_{i}")).Append(marked).ToArray();
             Assert.Equal(AgentActivitySessionStep.Create, await EnsureAsync(marked));
             Assert.Equal(AgentActivitySessionStep.None, await EnsureAsync(marked));
 
@@ -118,6 +118,11 @@ public sealed class AgentActivityLiveSqlTests
             Assert.Equal(AgentActivitySessionStep.Recreate, await EnsureAsync(more));
             Assert.Equal(AgentActivitySessionStep.None, await EnsureAsync(more));
             var first = await ReadAsync(more);
+
+            /* A set of logins too long for a predicate leaves the session as it is. */
+            var tooMany = Enumerable.Range(0, 100).Select(i => new AgentLogin(200 + i, $"no_such_agent_login_{suffix}_{i}")).ToArray();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => EnsureAsync(tooMany));
+            Assert.Equal(AgentActivitySessionStep.None, await EnsureAsync(more));
             var batch = Assert.Single(first, r => r.StatementText!.Contains("batch_" + suffix, StringComparison.Ordinal));
             Assert.Equal((7L, "sql_batch_completed", "42", "master"), (batch.IdentityId, batch.EventType, batch.RequestTag, batch.DatabaseName));
             Assert.NotNull(batch.DurationMicroseconds);
