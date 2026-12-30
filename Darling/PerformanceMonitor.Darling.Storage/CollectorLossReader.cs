@@ -44,11 +44,11 @@ public static class CollectorLossReader
                   AND   a.status = 'SUCCESS'
               ), $4)
         AND   status = 'SUCCESS'
-        AND   error_message ~ '({{RingBufferLossNote.EvictedLabel}}|{{RingBufferLossNote.DroppedLabel}}|{{RingBufferLossNote.UnknownLabel}})=0*[1-9]'
+        AND   error_message ~ '({{RingBufferLossNote.EvictedLabel}}|{{RingBufferLossNote.DroppedLabel}}|{{RingBufferLossNote.UnknownLabel}}|{{RingBufferTruncationNote.TruncatedLabel}})=0*[1-9]'
         ORDER BY collection_time
         """;
 
-    /// <summary>Runs <see cref="LossRunsInWindowSql"/>: null when no run that read the window logged lost events.</summary>
+    /// <summary>Runs <see cref="LossRunsInWindowSql"/>: null when no run that read the window logged lost events or a cut-off ring buffer.</summary>
     public static async Task<RingBufferLossNote.LossWindow?> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc,
         int timeoutSeconds, CancellationToken cancellationToken = default)
