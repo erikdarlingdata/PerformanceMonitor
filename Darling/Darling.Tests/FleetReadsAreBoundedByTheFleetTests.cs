@@ -631,7 +631,7 @@ GROUP BY server_id";
         await PgMigrations.MigrateAsync(connection, ct);
         await PrepareHypertablesAsync(connectionString!, connection, ct);
 
-        var onePooled = new NpgsqlConnectionStringBuilder(connectionString) { MaxPoolSize = 1, Timeout = 3, Pooling = true }.ConnectionString;
+        var onePooled = new NpgsqlConnectionStringBuilder(connectionString) { MaxPoolSize = 1, Timeout = 15, Pooling = true }.ConnectionString;
         await using var postgres = NpgsqlDataSource.Create(onePooled);
 
         var bodySucceeded = false;

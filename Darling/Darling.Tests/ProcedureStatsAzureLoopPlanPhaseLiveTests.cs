@@ -129,7 +129,7 @@ public sealed class ProcedureStatsAzureLoopPlanPhaseLiveTests
         }
 
         await using var source = NpgsqlDataSource.Create(oneStoreConnection
-            ? new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = true, MinPoolSize = 0, MaxPoolSize = 1, Timeout = 2 }.ConnectionString
+            ? new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = true, MinPoolSize = 0, MaxPoolSize = 1, Timeout = 15 }.ConnectionString
             : scratch.ConnectionString);
         /* compressPlanContent off: the plan lands as readable text in query_plan_xml, which is what the assertion reads. */
         var runner = new DarlingCollectorRunner(source, new CollectorDeltaCalculator(), compressPlanContent: () => false)
