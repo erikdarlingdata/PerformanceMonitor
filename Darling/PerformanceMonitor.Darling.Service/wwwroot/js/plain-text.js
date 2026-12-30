@@ -581,12 +581,13 @@ export function firstSentence(text) {
 /** #12948: true when a reply (its body, or its `hints`) says its range was not watched to its end. */
 export const rangeCut = (s) => !!s && typeof s === "object" && ((typeof s.window_state === "string" && !!s.window_state.trim() && s.window_state !== "all_clear") || s.window_truncated === true);
 
-/** #12805: what an empty answer says it cannot vouch for: events the ring buffer lost (`hints.ring_buffer_loss`), or a window the
+/** #12805: what an empty answer says it cannot vouch for: events the ring buffer lost or may miss (`ring_buffer_loss`, whose counts are null when none could be counted), or a window the
     collected data does not cover (`rangeCut`, or `notHeld` from the reply reader, #12933). Null when it says neither.
     `noteShown` is true when the panel already draws the reply's own note about a partly covered window above its empty text. */
 export function emptyCaveat(res, noteShown) {
   const h = (res && res.hints) || {};
-  if (h.ring_buffer_loss || (res && res.data && res.data.ring_buffer_loss)) return "Events were lost before collection, so this is incomplete.";
+  const loss = h.ring_buffer_loss || (res && res.data && res.data.ring_buffer_loss);
+  if (loss) return loss.evicted_events > 0 || loss.dropped_events > 0 ? "Events were lost before collection, so this is incomplete." : "Some events may be missing, so this is incomplete.";
   return (rangeCut(h) && !noteShown) || (res && res.notHeld) ? "The collected data does not cover the whole range." : null;
 }
 

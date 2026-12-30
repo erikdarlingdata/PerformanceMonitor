@@ -77,6 +77,8 @@ public sealed class ManageQueryTagsWindowTests
 
                     Press(save);
                     Assert.False(window.WorkArea.IsEnabled, "the save did not start: " + window.StatusText.Text);
+                    /* Focus() raises no event on a control that still has the keyboard, so the window's focused element would stay null (#14193). */
+                    System.Windows.Input.Keyboard.ClearFocus();
                     System.Windows.Input.FocusManager.SetFocusedElement(window, null);
                     await held.RollbackAsync(ct);
                 }

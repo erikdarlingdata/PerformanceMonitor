@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -47,6 +48,9 @@ public partial class MainWindow : Window
     private ViewerDataService? _dataService;
     private DispatcherTimer? _refreshTimer;
     private bool _storeUnavailable;
+
+    /// <summary>Cancelled when the window closes, which ends the connection attempts.</summary>
+    private readonly CancellationTokenSource _closing = new();
 
     /// <summary>True while the message is up because the server-list reload failed: the one failure the refresh tick
     /// retries, since a later successful list read proves the store is back.</summary>
@@ -405,50 +409,27 @@ public partial class MainWindow : Window
 
         _dataService = dataService;
 
+        bool waited = false;
+        string? blocked;
         try
         {
-            /* Finding B3: prove the store is reachable with one real connect, so an unreachable store (the
-               service down / wrong postgres section in darling.json) shows a dedicated message instead of
-               being misread as a read-only seat (DetectReadOnlyAsync used to collapse both to read-only). */
-            await _dataService.EnsureStoreReachableAsync();
+            blocked = await StoreConnectRetry.RunAsync(
+                ct => ProbeStoreAsync(dataService, ct),
+                ct => Task.Delay(StoreConnectRetry.Interval, ct),
+                ex =>
+                {
+                    waited = true;
 
-            /* Finding B1: gate on schema skew BEFORE any control-plane write can hit a raw Postgres
-               42703/42P01 (e.g. Add/Edit Server against a store missing the V18 alert_delivery_mode_override
-               column). Probe the store's effective version via information_schema — the darling_schema_version
-               table is owner-only — and block if it is behind this build. NEVER migrate from the viewer: that
-               is the service's job. The probe fails open (null), so a healthy store is never falsely blocked. */
-            var storeRead = await _dataService.ReadStoreSchemaVersionAsync();
-            if (ViewerDataService.StoreIsBehind(storeRead, ViewerDataService.RequiredStoreSchemaVersion) && storeRead.Version is int version)
-            {
-                /* The store answered, so this is not Unreachable — but the seat probe never ran, so the
-                   field stays at "Seat: --" rather than claiming a verdict nothing measured (#2479). */
-                ApplySeatState(ViewerSeatState.Unknown);
-                ShowConnectionFailure(
-                    $"The Darling store is at schema v{version}, but this viewer needs v{ViewerDataService.RequiredStoreSchemaVersion}. " +
-                    "Update or restart the Darling service so it migrates the store, then reopen the viewer.");
-                return;
-            }
-
-            /* V8 security hardening: probe whether this connection can write the operator-config tables
-               (admin/owner) or is the read-only viewer role, before showing any write affordance. The
-               probe fails safe to read-only; the write surfaces gate on ViewerDataService.IsReadOnly and
-               the write paths translate a live 42501 into a friendly message as a backstop. */
-            await _dataService.DetectReadOnlyAsync();
-
-            /* #2479 items 3+4: publish the verdict ONCE, globally, instead of letting it be discovered a
-               dialog at a time. Same probe, same fail-safe — this only makes the answer visible before a
-               write is attempted, which is the whole of #2400. */
-            ApplySeatState(_dataService.IsReadOnly ? ViewerSeatState.ReadOnly : ViewerSeatState.ReadWrite);
-            await LoadAdvancedWebAccessAsync();
+                    /* NOT ReadOnly (#2117): a read-only status would send the operator to fix a role when the store is down. */
+                    ApplySeatState(ViewerSeatState.Unreachable);
+                    ViewerLogger.Error("App", "Darling store unreachable", ex);
+                    ShowConnectionFailure(ex.Message);
+                    MessageRetryText.Visibility = Visibility.Visible;
+                },
+                _closing.Token);
         }
-        catch (ViewerStoreUnreachableException ex)
+        catch (Exception) when (_closing.IsCancellationRequested)
         {
-            /* NOT ReadOnly. #2117 built this arm precisely so an unreachable store stops being misread as
-               a read-only seat, and a status field that collapsed them would undo it in the one place an
-               operator now looks first — sending them to fix a role they never needed to touch. */
-            ApplySeatState(ViewerSeatState.Unreachable);
-            ViewerLogger.Error("App", "Darling store unreachable", ex);
-            ShowConnectionFailure(ex.Message);
             return;
         }
         catch (Exception ex)
@@ -460,6 +441,27 @@ public partial class MainWindow : Window
             ShowConnectionFailure($"Couldn't connect to the Darling store: {ex.Message}");
             return;
         }
+
+        if (blocked is not null)
+        {
+            /* The store answered, so this is not Unreachable — but the seat probe never ran, so the
+               field stays at "Seat: --" rather than claiming a verdict nothing measured (#2479). */
+            ApplySeatState(ViewerSeatState.Unknown);
+            ShowConnectionFailure(blocked);
+            return;
+        }
+
+        if (waited)
+        {
+            ViewerLogger.Info("App", "The Darling store answered. Loading the Viewer.");
+            ClearStoreUnavailable();
+        }
+
+        /* #2479 items 3+4: publish the verdict ONCE, globally, instead of letting it be discovered a
+           dialog at a time. Same probe, same fail-safe — this only makes the answer visible before a
+           write is attempted, which is the whole of #2400. */
+        ApplySeatState(dataService.IsReadOnly ? ViewerSeatState.ReadOnly : ViewerSeatState.ReadWrite);
+        await LoadAdvancedWebAccessAsync();
 
         /* #5366: save the store's password key the first time it is seen and say so once. A read-only connection and a
            store without a healthy key show nothing; a changed key is asked about when a password is saved. */
@@ -608,6 +610,30 @@ public partial class MainWindow : Window
         _overviewTimer = new DispatcherTimer { Interval = _refreshInterval };
         _overviewTimer.Tick += OnOverviewTimerTick;
         _overviewTimer.Start();
+    }
+
+    /// <summary>
+    /// One connection attempt: reach the store, check its schema version, probe the seat. Returns the message that blocks the Viewer, or null
+    /// when the store is usable. Throws <see cref="ViewerStoreUnreachableException"/> when the store cannot be reached.
+    /// </summary>
+    private static async Task<string?> ProbeStoreAsync(ViewerDataService dataService, CancellationToken cancellationToken)
+    {
+        /* Finding B3: one real connect, so an unreachable store is not misread as a read-only seat. */
+        await dataService.EnsureStoreReachableAsync(cancellationToken);
+
+        /* Finding B1: gate on schema skew before any control-plane write can hit a raw Postgres 42703/42P01. The viewer never
+           migrates: that is the service's job. The probe fails open (null), so a healthy store is never falsely blocked. */
+        var storeRead = await dataService.ReadStoreSchemaVersionAsync(cancellationToken);
+        if (ViewerDataService.StoreIsBehind(storeRead, ViewerDataService.RequiredStoreSchemaVersion) && storeRead.Version is int version)
+        {
+            return $"The Darling store is at schema v{version}, but this viewer needs v{ViewerDataService.RequiredStoreSchemaVersion}. " +
+                "Update or restart the Darling service so it migrates the store, then reopen the viewer.";
+        }
+
+        /* The probe fails safe to read-only. The write surfaces gate on ViewerDataService.IsReadOnly, and the write paths
+           translate a live 42501 into a friendly message as a backstop. */
+        await dataService.DetectReadOnlyAsync(cancellationToken);
+        return null;
     }
 
     /// <summary>The explicit config path from the process arguments, by the shared <see cref="ViewerArgs"/> rule.</summary>
@@ -2813,6 +2839,7 @@ public partial class MainWindow : Window
     {
         MessageText.Text = message;
         MessageDetailsText.Text = details ?? "";
+        MessageRetryText.Visibility = Visibility.Collapsed;
         MessageDetailsPanel.Visibility = string.IsNullOrWhiteSpace(details) ? Visibility.Collapsed : Visibility.Visible;
         _storeUnavailable = true;
         ApplyStoreUnavailableShell();
@@ -2879,7 +2906,9 @@ public partial class MainWindow : Window
     {
         ViewerLogger.Error(ViewerConfigDiagnostics.LogSource, message);
         ViewerLogger.Flush();
-        ShowMessage(message, _connectionDiagnostics);
+
+        /* While the page is already up, its details box can hold a self-test report below the configuration block. Keep it. */
+        ShowMessage(message, _storeUnavailable ? MessageDetailsText.Text : _connectionDiagnostics);
     }
 
     /// <summary>Writes one diagnostic line per entry under the shared config tag, so an operator can grep one source.</summary>
@@ -2965,6 +2994,7 @@ public partial class MainWindow : Window
         _overviewTimer?.Stop();
         _resumeGuard?.Dispose();
         _trayService?.Dispose();
+        await _closing.CancelAsync();
 
         if (_dataService is not null)
         {
