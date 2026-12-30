@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -93,37 +94,74 @@ public partial class ViewerServerTab
         };
     }
 
-    /// <summary>Each section's note with the banners that say where its data starts. A failed read hides them, since they describe the range before (#13998).</summary>
-    private (TextBlock Note, TextBlock Banner)[] PgDataStartBanners() =>
+    /// <summary>The grids of each section with the note and the data-start banner over them (#13998, #14126). A failed read writes its
+    /// reason on <c>Section</c> and takes the section's other texts away. A picked range takes those of a grid that says "Loading...".</summary>
+    internal IReadOnlyList<(TextBlock Section, GridTexts Texts)> PgGridTexts() => _pgGridTexts ??=
     [
-        (PgSessionStatesNote, PgSessionStatesDataStartBanner),
-        (PgSessionStatesNote, PgXminDataStartBanner),
-        (PgSessionStatesNote, PgAutovacuumDataStartBanner),
-        (PgTableBloatNote, PgTableBloatDataStartBanner),
-        (PgTableBloatNote, PgIndexUsageDataStartBanner),
-        (PgDatabasesNote, PgDatabasesDataStartBanner),
-        (PgStatementsNote, PgStatementsDataStartBanner),
-        (PgBlockingNote, PgBlockingDataStartBanner),
-        (PgLockStatsNote, PgLockStatsDataStartBanner),
-        (PgFunctionStatsNote, PgFunctionStatsDataStartBanner),
-        (PgKernelStatsNote, PgKernelStatsDataStartBanner),
-        (PgCapturedPlansNote, PgCapturedPlansDataStartBanner),
-        (PgDeadlocksNote, PgDeadlocksDataStartBanner),
-        (PgLogEventsNote, PgLogEventsDataStartBanner),
-        (PgInstanceEventsNote, PgInstanceEventsDataStartBanner),
-        (PgConfigChangesNote, PgConfigChangesDataStartBanner),
-        (PgSchemaChangesNote, PgSchemaChangesDataStartBanner),
-        (PgCpuNote, PgCpuDataStartBanner),
-        (PgWaitsNote, PgWaitStatsDataStartBanner),
-        (PgWaitSamplingNote, PgWaitSamplingDataStartBanner),
-        (PgIoNote, PgIoStatsDataStartBanner),
-        (PgWriteStatsNote, PgWriteStatsDataStartBanner),
-        (PgReplicationStatsNote, PgReplicationStatsDataStartBanner),
-        (PgProgressNote, PgProgressDataStartBanner),
-        (PgConnectionTrendNote, PgConnectionsDataStartBanner),
-        (PgSessionEndingsNote, PgSessionEndingsDataStartBanner),
-        (PgBouncerNote, PgBouncerDataStartBanner),
+        PgTexts(PgSessionStatesNote, PgSessionStatesDataStartBanner, PgSessionStatesGrid),
+        (PgSessionStatesNote, new GridTexts([PgXminHorizonGrid], PgXminDataStartBanner, PgXminNote)),
+        (PgSessionStatesNote, new GridTexts([PgAutovacuumGrid], PgAutovacuumDataStartBanner, PgAutovacuumNote)),
+        (PgSessionStatesNote, new GridTexts([PgWraparoundGrid], null, PgWraparoundNote)),
+        (PgSessionStatesNote, new GridTexts([PgWraparoundTablesGrid], null, PgWraparoundTablesNote)),
+        (PgSessionStatesNote, new GridTexts([PgPlanCaptureGrid], null, PgPlanCaptureNote)),
+        PgTexts(PgTableBloatNote, PgTableBloatDataStartBanner, PgTableBloatGrid),
+        (PgTableBloatNote, new GridTexts([PgIndexUsageGrid], PgIndexUsageDataStartBanner, PgIndexUsageNote)),
+        PgTexts(PgDatabasesNote, PgDatabasesDataStartBanner, PgDatabaseStatsGrid),
+        PgTexts(PgStatementsNote, PgStatementsDataStartBanner, PgTopQueriesGrid, PgTopFingerprintsGrid),
+        PgTexts(PgBlockingNote, PgBlockingDataStartBanner, PgBlockingChainsGrid, PgBlockingCyclesGrid),
+        PgTexts(PgLockStatsNote, PgLockStatsDataStartBanner, PgLockStatsGrid),
+        PgTexts(PgFunctionStatsNote, PgFunctionStatsDataStartBanner, PgFunctionStatsGrid),
+        PgTexts(PgKernelStatsNote, PgKernelStatsDataStartBanner, PgKernelStatsGrid),
+        PgTexts(PgCapturedPlansNote, PgCapturedPlansDataStartBanner, PgCapturedPlansGrid),
+        PgTexts(PgDeadlocksNote, PgDeadlocksDataStartBanner, PgDeadlocksGrid),
+        PgTexts(PgLogEventsNote, PgLogEventsDataStartBanner, PgLogEventsGrid),
+        PgTexts(PgInstanceEventsNote, PgInstanceEventsDataStartBanner, PgInstanceEventsGrid),
+        PgTexts(PgConfigChangesNote, PgConfigChangesDataStartBanner, PgConfigChangesGrid),
+        PgTexts(PgSchemaChangesNote, PgSchemaChangesDataStartBanner, PgSchemaChangesGrid),
+        PgTexts(PgCpuNote, PgCpuDataStartBanner, PgCpuGrid),
+        PgTexts(PgWaitsNote, PgWaitStatsDataStartBanner, PgWaitStatsGrid),
+        PgTexts(PgWaitSamplingNote, PgWaitSamplingDataStartBanner, PgWaitSamplingGrid, PgWaitInsightsGrid),
+        PgTexts(PgIoNote, PgIoStatsDataStartBanner, PgIoStatsGrid),
+        PgTexts(PgWriteStatsNote, PgWriteStatsDataStartBanner, PgWriteStatsGrid),
+        PgTexts(PgReplicationStatsNote, PgReplicationStatsDataStartBanner, PgReplicationStatsGrid),
+        PgTexts(PgProgressNote, PgProgressDataStartBanner, PgProgressGrid),
+        PgTexts(PgConnectionTrendNote, PgConnectionsDataStartBanner),
+        PgTexts(PgSessionEndingsNote, PgSessionEndingsDataStartBanner, PgSessionEndingsGrid),
+        PgTexts(PgBouncerNote, PgBouncerDataStartBanner, PgBouncerPoolsGrid),
+        PgTexts(PgBouncerPoolsNote, null, PgBouncerPoolsGrid),
+        PgTexts(PgBouncerTrafficNote, null, PgBouncerTrafficGrid),
+        PgTexts(PgBouncerClientsNote, null, PgBouncerClientsGrid),
+        PgTexts(PgBouncerConsoleNote, null, PgBouncerConsoleGrid),
+        PgTexts(PgConnectionsNote, null, PgConnectionsGrid),
+        PgTexts(PgExtensionsNote, null, PgExtensionsGrid),
+        (PgExtensionsNote, new GridTexts([PgExtensionCensusGrid], null, PgExtensionCensusNote)),
+        PgTexts(PgHostStatsNote, null, PgHostStatsGrid),
+        PgTexts(PgLogSummaryNote, null, PgLogSummaryGrid),
+        PgTexts(PgInstanceSignalsNote, null, PgInstanceSignalsGrid),
+        PgTexts(PgInstanceClusterNote, null, PgInstanceClusterGrid),
+        PgTexts(PgAutovacuumWorkersNote, null, PgAutovacuumWorkersGrid),
+        PgTexts(PgVacuumAdviceNote, null, PgVacuumAdviceGrid),
+        PgTexts(PgSlruNote, null, PgSlruGrid),
+        PgTexts(PgBufferUsageNote, null, PgBufferUsageGrid),
+        PgTexts(PgPatroniNote, null, PgPatroniGrid),
+        (PgPatroniNote, new GridTexts([PgPatroniPromotionsGrid], null, PgPatroniPromotionsNote)),
+        PgTexts(PgReplicationNote, null, PgReplicationSlotsGrid),
+        PgTexts(PgSubscriptionsNote, null, PgSubscriptionsGrid),
+        PgTexts(PgColumnStatsNote, null, PgColumnStatsGrid),
+        PgTexts(PgIndexBloatNote, null, PgIndexBloatGrid),
+        PgTexts(PgPredicateStatsNote, null, PgPredicateStatsGrid),
+        PgTexts(PgIndexCandidatesNote, null, PgIndexCandidatesGrid),
+        PgTexts(PgCapacityForecastNote, null, PgCapacityForecastGrid, PgDatabaseGrowthGrid),
+        PgTexts(PgSequenceCapacityNote, null, PgSequenceCapacityGrid),
+        PgTexts(PgIndexGapsNote, null, PgIndexGapsGrid),
+        PgTexts(PgDiskUsageNote, null, PgDiskUsageGrid),
+        PgTexts(PgCronJobsNote, null, PgCronJobsGrid),
     ];
+
+    private IReadOnlyList<(TextBlock Section, GridTexts Texts)>? _pgGridTexts;
+
+    private static (TextBlock Section, GridTexts Texts) PgTexts(TextBlock note, TextBlock? banner, params DataGrid[] grids) =>
+        (note, new GridTexts(grids, banner, note));
 
     private PgSection Section(string name, TextBlock note, Func<Task> load, params DataGrid[] grids) =>
         Section(name, note, 1, load, grids);
@@ -137,17 +175,17 @@ public partial class ViewerServerTab
             }
 
             /* #12943: the failure is written on one note, so a load's other notes must not keep the earlier range's sentence. */
-            TextBlock[] others = note == PgSessionStatesNote
-                ? [PgXminNote, PgAutovacuumNote, PgWraparoundNote, PgWraparoundTablesNote, PgPlanCaptureNote]
-                : note == PgTableBloatNote ? [PgIndexUsageNote] : [];
-            foreach (var other in others)
+            foreach (var (_, texts) in PgGridTexts().Where(row => row.Section == note))
             {
-                ShowNote(other, new PanelNoteText(string.Empty, null));
-            }
+                if (texts.Banner is not null)
+                {
+                    texts.Banner.Visibility = Visibility.Collapsed;
+                }
 
-            foreach (var (_, banner) in PgDataStartBanners().Where(b => b.Note == note))
-            {
-                banner.Visibility = Visibility.Collapsed;
+                if (texts.Note is not null && texts.Note != note)
+                {
+                    ShowNote(texts.Note, new PanelNoteText(string.Empty, null));
+                }
             }
 
             var text = ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL {name}", null, 0, failure, hasRange: true);

@@ -82,6 +82,7 @@ public partial class ViewerServerTab
             if (status is not null)
             {
                 PgBouncerContent.Visibility = Visibility.Collapsed;
+                PgBouncerPoolsGrid.ItemsSource = Array.Empty<object>(); // the answer, so a refresh of the same range keeps the note
                 ShowPgBouncerNote(PgBouncerNote, status);
                 return;
             }
