@@ -607,10 +607,10 @@ public static partial class TimescaleSupport
 
     /// <summary>
     /// The sparse entries <c>query_stats</c> compresses with (#11955). An explicit list replaces the derived ones, so the
-    /// index's bloom is named again. <see cref="ConvergeRestartRowSparseIndexAsync"/> checks only for the minmax entry, so
-    /// a change to this list or <see cref="ProcedureStatsSparseIndex"/> needs its own step to reach an existing store.
+    /// blooms the hash index and the text search's sample index give are named again (#14120: a text search opens nearly every
+    /// batch without the digest's). An entry added here goes into <see cref="RestartRowSparseIndexStateSql"/> too.
     /// </summary>
-    public const string QueryStatsSparseIndex = "minmax(sample_interval_seconds), bloom(query_hash, collection_time)";
+    public const string QueryStatsSparseIndex = "minmax(sample_interval_seconds), bloom(query_hash, collection_time), bloom(query_text_digest)";
 
     /// <summary>
     /// #11955: <c>collect.procedure_stats</c>'s list, for the reason <see cref="QueryStatsSparseIndex"/> gives, with the two blooms TimescaleDB
@@ -644,26 +644,32 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// #11955: the <c>collect</c> hypertables of <see cref="RestartRowSparseIndexFor"/> whose settings carry the restart-row
-    /// entry. TimescaleDB keeps explicit entries in <c>_timescaledb_catalog.compression_settings.index</c>, which only releases
+    /// #11955: the <c>collect</c> hypertables of <see cref="RestartRowSparseIndexFor"/>, and whether their settings carry the
+    /// single-column entries of the shipped list. TimescaleDB keeps explicit entries in <c>_timescaledb_catalog.compression_settings.index</c>, which only releases
     /// from <see cref="RestartRowSparseIndexMinVersion"/> have, so the caller reads the version first.
     /// </summary>
     public const string RestartRowSparseIndexStateSql = @"
 SELECT h.hypertable_name,
-       EXISTS (
+       NOT EXISTS (
            SELECT 1
-           FROM _timescaledb_catalog.compression_settings AS cs
-           CROSS JOIN LATERAL jsonb_array_elements(cs.index) AS e
-           WHERE cs.relid = format('%I.%I', h.hypertable_schema, h.hypertable_name)::regclass
-           AND   e->>'type' = 'minmax'
-           AND   e->>'column' = 'sample_interval_seconds') AS carried
+           FROM (VALUES ('query_stats', 'minmax', 'sample_interval_seconds'),
+                        ('query_stats', 'bloom', 'query_text_digest'),
+                        ('procedure_stats', 'minmax', 'sample_interval_seconds')) AS w(table_name, entry_type, column_name)
+           WHERE w.table_name = h.hypertable_name
+           AND   NOT EXISTS (
+               SELECT 1
+               FROM _timescaledb_catalog.compression_settings AS cs
+               CROSS JOIN LATERAL jsonb_array_elements(cs.index) AS e
+               WHERE cs.relid = format('%I.%I', h.hypertable_schema, h.hypertable_name)::regclass
+               AND   e->>'type' = w.entry_type
+               AND   e->>'column' = w.column_name)) AS carried
 FROM timescaledb_information.hypertables AS h
 WHERE h.hypertable_schema = 'collect'
 AND   h.compression_enabled
 AND   h.hypertable_name = ANY($1)";
 
     /// <summary>
-    /// Adds the restart-row sparse entry (#11955) once, on TimescaleDB from <see cref="RestartRowSparseIndexMinVersion"/>,
+    /// Sets the sparse entries of a table that lacks one of them (#11955, #14120) once, on TimescaleDB from <see cref="RestartRowSparseIndexMinVersion"/>,
     /// because the ALTER takes AccessExclusiveLock. Compressed chunks are not touched. Returns tables applied.
     /// </summary>
     public static async Task<int> ConvergeRestartRowSparseIndexAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -712,7 +718,7 @@ AND   h.hypertable_name = ANY($1)";
 
             var outcome = await TryRunBoundedDdlAsync(
                 connection, new[] { RestartRowSparseIndexSql(table) }, logger,
-                $"the sparse entry on collect.{table}'s restart-row column (#11955)", cancellationToken);
+                $"the sparse entries of collect.{table} (#11955, #14120)", cancellationToken);
             if (outcome == BoundedDdlOutcome.Applied)
             {
                 applied++;
