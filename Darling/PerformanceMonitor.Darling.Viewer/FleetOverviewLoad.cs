@@ -200,11 +200,13 @@ internal static class FleetOverviewLoad
         Action? layOut)
     {
         var slots = new ServerSummaryItem?[servers.Count];
+        /* Told apart over every server of the load, so a server whose own read fails still counts as another one with the name. */
+        var shownNames = ServerPickerLabels.Of(servers.Select(s => (s.DisplayName, s.ServerName)).ToList());
         if (progressive)
         {
             for (var i = 0; i < slots.Length; i++)
             {
-                slots[i] = Placeholder(servers[i]);
+                Set(slots, i, Placeholder(servers[i]), shownNames[i]);
             }
 
             Run(timer, "paint cards from the server list", () => paint?.Invoke(Snapshot(slots)));
@@ -334,7 +336,8 @@ internal static class FleetOverviewLoad
         {
             foreach (var server in servers)
             {
-                Set(slots, indexOf[server.ServerId], fleet.Cards.TryGetValue(server.ServerId, out var card) ? card : null);
+                var slot = indexOf[server.ServerId];
+                Set(slots, slot, fleet.Cards.TryGetValue(server.ServerId, out var card) ? card : null, shownNames[slot]);
             }
 
             wholeIds = fleet.Whole;
@@ -382,7 +385,8 @@ internal static class FleetOverviewLoad
                         summary = null;
                     }
 
-                    Set(slots, indexOf[server.ServerId], summary);
+                    var slot = indexOf[server.ServerId];
+                    Set(slots, slot, summary, shownNames[slot]);
                     if (progressive)
                     {
                         paint?.Invoke(Snapshot(slots));
@@ -480,13 +484,14 @@ internal static class FleetOverviewLoad
 
     /// <summary>Puts <paramref name="card"/> in a slot (#11968). A card that is showing values is never put back to Loading, or taken away, by a later step of
     /// the same load: only a slot still holding its placeholder takes a new card.</summary>
-    private static void Set(ServerSummaryItem?[] slots, int slot, ServerSummaryItem? card)
+    private static void Set(ServerSummaryItem?[] slots, int slot, ServerSummaryItem? card, string shownName)
     {
         if (slots[slot] is { IsLoading: false })
         {
             return;
         }
 
+        card?.ShownName = shownName;
         slots[slot] = card;
     }
 

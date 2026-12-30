@@ -340,6 +340,8 @@ try {
     input.value = "sql-b";
     fire(input, "input");
     out.searched = rows();
+    /* The Fleet page's card titles write the label in one piece, so a pasted title finds its card. */
+    out.byTitle = pair.cards.filter((c) => groups.cardMatches(c, "Sales Reporting (sql-b.example.com)")).map((c) => c.server_name);
   } else {
     throw new Error("unknown scenario " + scenario);
   }

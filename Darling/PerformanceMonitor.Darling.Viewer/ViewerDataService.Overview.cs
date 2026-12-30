@@ -785,9 +785,13 @@ public sealed class ServerSummaryItem : StampedItem
 
     public string DisplayName { get; set; } = "";
 
+    /// <summary>The name the card shows (#14156): <see cref="DisplayName"/>, with the address when another server of the Overview has that
+    /// name too. For reading only: search and sort use <see cref="DisplayName"/>. <see cref="FleetOverviewLoad"/> sets it.</summary>
+    public string ShownName { get => field ?? DisplayName; set; }
+
     /// <summary>What a screen reader announces for an Overview card: UI Automation names a list item by its text, and the default text is
     /// the type name ("PerformanceMonitor.Darling.Viewer.ServerSummaryItem").</summary>
-    public override string ToString() => DisplayName;
+    public override string ToString() => ShownName;
 
     public string ServerName { get; set; } = "";
     public int ServerId { get; set; }

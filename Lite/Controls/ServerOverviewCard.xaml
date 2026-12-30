@@ -13,7 +13,7 @@
             Margin="6"
             Width="260" MinHeight="160"
             Cursor="Hand"
-            AutomationProperties.Name="{Binding DisplayName}">
+            AutomationProperties.Name="{Binding ShownName}">
         <Grid>
             <StackPanel Margin="16">
                 <DockPanel Margin="0,0,0,4">
@@ -42,8 +42,8 @@
                                  ToolTip="{Binding StatusTooltip}"
                                  VerticalAlignment="Center"/>
                     </StackPanel>
-                    <TextBlock Text="{Binding DisplayName}" AutomationProperties.AutomationId="OverviewServerCardName"
-                               Style="{DynamicResource PanelTitleText}" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding ShownName}" AutomationProperties.AutomationId="OverviewServerCardName"
+                               Style="{DynamicResource PanelTitleText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ShownName}"/>
                 </DockPanel>
                 <!-- #2437 (the Lite half of #2422): the status line carries the
                      reason it is that colour. It was a bare word — a reader saw

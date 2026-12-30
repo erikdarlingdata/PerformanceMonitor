@@ -258,15 +258,18 @@ public sealed class FleetRankedServer
     public int ServerId { get; init; }
     public string DisplayName { get; init; } = "";
 
+    /// <summary>The name the row shows: the card's <see cref="ServerSummaryItem.ShownName"/>.</summary>
+    public string ShownName { get => field ?? DisplayName; init; }
+
     /// <summary>What a screen reader announces for a Needs Attention row: UI Automation names a list row by its item's text, and the
     /// default text is the type name ("PerformanceMonitor.Darling.Viewer.FleetRankedServer").</summary>
-    public override string ToString() => DisplayName;
+    public override string ToString() => ShownName;
 
     /// <summary>What a screen reader announces for the row (#6138): the server and why it needs attention, since the painted row
     /// reads as a dot, a band word, a name and a reason that a reader would otherwise say as unrelated pieces.</summary>
     public string AutomationName => string.IsNullOrWhiteSpace(Reason)
-        ? DisplayName + ", needs attention"
-        : DisplayName + ", needs attention: " + Reason;
+        ? ShownName + ", needs attention"
+        : ShownName + ", needs attention: " + Reason;
 
     public FleetHealthBand Band { get; init; }
 
@@ -661,6 +664,7 @@ public sealed class FleetRollup
             {
                 ServerId = s.ServerId,
                 DisplayName = s.DisplayName,
+                ShownName = s.ShownName,
                 Band = ClassifyBand(s),
                 HasAdvisoryTile = s.HasAdvisoryTile,
                 Score = FleetHealthScore(s),

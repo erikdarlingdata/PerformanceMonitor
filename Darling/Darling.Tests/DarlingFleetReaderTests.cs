@@ -444,6 +444,27 @@ public sealed class DarlingFleetDtoJsonTests
 
         JsonAssert.Contains("\"band_label\": \"Critical\"", json);
     }
+
+    /// <summary>#14156: a row of the ranking carries the server_name that tells it from another server with its display name.</summary>
+    [Fact]
+    public void AWorstServersRow_CarriesItsOwnServerName()
+    {
+        var now = new DateTime(2026, 7, 18, 12, 0, 0, DateTimeKind.Unspecified);
+        var rollup = DarlingFleetReader.BuildRollup(
+            new[]
+            {
+                new FleetServerCard { ServerId = 1, DisplayName = "prod", ServerName = "host-a", Band = FleetHealthBand.Critical },
+                new FleetServerCard { ServerId = 2, DisplayName = "prod", ServerName = "host-b", Band = FleetHealthBand.Critical },
+            },
+            now, now.AddHours(-1), now);
+
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(rollup, DarlingFleetReader.JsonOptions));
+        var names = doc.RootElement.GetProperty("worst_servers").EnumerateArray()
+            .ToDictionary(w => w.GetProperty("server_id").GetInt32(), w => w.TryGetProperty("server_name", out var name) ? name.GetString() : null);
+
+        Assert.Equal("host-a", names[1]);
+        Assert.Equal("host-b", names[2]);
+    }
 }
 
 /// <summary>The new fleet MCP tool's surface — exactly get_fleet_overview, static, string-returning, on a

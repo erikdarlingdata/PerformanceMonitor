@@ -81,7 +81,8 @@ export function tagAncestorNames(forest) {
 }
 
 /* Name/tag filter, matching the desktop apps' ServerOverviewFilter rule: an empty term matches everything,
-   otherwise a case-insensitive substring of the display name, the instance name, any of the server's tag
+   otherwise a case-insensitive substring of the display name, the instance name, the two as a shared name's
+   label writes them ("name (address)", server-order.js distinctLabels), any of the server's tag
    names (#2020), or the name of any tag above one of its tags (#7984, `ancestorNames` from tagAncestorNames) — so
    `prod` finds sql-prod-01, everything tagged Production and everything tagged under Production, as on the desktop. */
 export function cardMatches(c, q, ancestorNames) {
@@ -91,6 +92,7 @@ export function cardMatches(c, q, ancestorNames) {
   return (
     has(c.display_name) ||
     has(c.server_name) ||
+    has(c.display_name + " (" + c.server_name + ")") ||
     (c.tags || []).some((t) => has(t.name) || ((ancestorNames && ancestorNames.get(t.id)) || []).some(has))
   );
 }
