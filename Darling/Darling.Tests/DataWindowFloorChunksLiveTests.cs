@@ -39,6 +39,8 @@ public sealed class DataWindowFloorChunksLiveTests
         await using var scratch = await SeedAsync(ct);
         await using var holder = new NpgsqlConnection(scratch.ConnectionString);
         await holder.OpenAsync(ct);
+        /* The quiet server's start is its first collection, which only the open walk can prove. */
+        await DarlingMcpTestData.ExecAsync(holder, ct, $"DELETE FROM collect.servers WHERE server_id = {QuietServer}");
         await using var store = NpgsqlDataSource.Create(
             new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c lock_timeout=1000" });
 
@@ -48,8 +50,7 @@ public sealed class DataWindowFloorChunksLiveTests
         foreach (var (relation, source, walks) in Sources())
         {
             await using var transaction = await holder.BeginTransactionAsync(ct);
-            var chunks = await ChunksBeforeAsync(holder, relation, start.AddDays(-4), ct);
-            var kept = walks ? chunks[1..] : chunks;
+            var kept = await ChunksBeforeAsync(holder, source, relation, walks, start.AddDays(-4), ct);
             Assert.True(kept.Length >= 2, $"the history of {relation} must lie in several chunks");
             await using (var hold = new NpgsqlCommand($"LOCK TABLE {string.Join(", ", kept)} IN ACCESS EXCLUSIVE MODE", holder, transaction))
             {
@@ -164,10 +165,13 @@ public sealed class DataWindowFloorChunksLiveTests
         return await command.ExecuteScalarAsync(ct) is DateTime at && at < end ? at : null;
     }
 
-    private static async Task<string[]> ChunksBeforeAsync(NpgsqlConnection connection, string relation, DateTime before, CancellationToken ct)
+    /// <summary>The chunks before an instant, without the one that holds the oldest row when the source walks to it.</summary>
+    private static async Task<string[]> ChunksBeforeAsync(
+        NpgsqlConnection connection, DataWindowFloor.Source source, string relation, bool walks, DateTime before, CancellationToken ct)
     {
+        var newer = walks ? $", newer_than => (SELECT min({source.TimeColumn}) FROM collect.{relation})" : string.Empty;
         await using var command = new NpgsqlCommand(
-            $"SELECT array_agg(c::text ORDER BY substring(c::text FROM '_([0-9]+)_chunk')::int) FROM show_chunks('collect.{relation}', older_than => $1::timestamp) AS c", connection);
+            $"SELECT array_agg(c::text) FROM show_chunks('collect.{relation}', older_than => $1::timestamp{newer}) AS c", connection);
         command.Parameters.Add(new NpgsqlParameter { Value = DarlingMcpTestData.Naive(before), NpgsqlDbType = NpgsqlDbType.Timestamp });
         return await command.ExecuteScalarAsync(ct) as string[] ?? [];
     }

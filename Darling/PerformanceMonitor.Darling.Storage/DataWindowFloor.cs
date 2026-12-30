@@ -314,7 +314,7 @@ public static class DataWindowFloor
         var schema = PgSchemaGenerator.CollectSchema;
         var goodRun = GoodRunClause(goodRunsOnly);
         var sql = new StringBuilder();
-        /* u.q is the time a source's unread oldest row lies after: an answer at or before every one of them is the earliest. */
+        /* u.q is a time no unread start lies before: an answer at or before every one of them is the earliest. */
         sql.Append(perServer ? "SELECT u.n, MIN(u.t)" : "SELECT MIN(u.t)")
             .Append(firstLook ? ", COALESCE(MIN(u.t) <= MIN(u.q), MIN(u.q) IS NULL)" : string.Empty)
             .Append("\nFROM\n(\n");
@@ -402,9 +402,9 @@ public static class DataWindowFloor
             sql.Append(perServer ? "    SELECT s.server_name AS n, " : "    SELECT ");
             if (look is not null)
             {
-                /* No row up to the look's end leaves the oldest row unread: after that end when the window holds a row, else unknown. */
+                /* No row up to the look's end leaves the start unread: after that end, or no earlier than the first collection when no row is left. */
                 var unread = $"e.t IS NULL AND {look} < $1";
-                sql.Append($"CASE WHEN {unread} THEN NULL ELSE {start} END AS t, CASE WHEN {unread} THEN CASE WHEN w.t IS NULL THEN '-infinity'::timestamp ELSE {look} END END AS q\n");
+                sql.Append($"CASE WHEN {unread} THEN NULL ELSE {start} END AS t, CASE WHEN {unread} THEN CASE WHEN w.t IS NULL THEN LEAST({look}, s.created_date) ELSE {look} END END AS q\n");
             }
             else
             {
