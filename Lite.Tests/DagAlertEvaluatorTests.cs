@@ -122,9 +122,9 @@ public class DagAlertEvaluatorTests
             new[]
             {
                 (DagAlertPolicy.LagRecoveredMetric, PrimaryServerId, "primary"),
-                (DagAlertPolicy.LinkHealthyMetric, PrimaryServerId, "primary"),
                 (DagAlertPolicy.LinkReconnectedMetric, PrimaryServerId, "primary"),
                 (DagAlertPolicy.LinkReconnectedMetric, ForwarderServerId, "forwarder"),
+                (DagAlertPolicy.LinkHealthyMetric, PrimaryServerId, "primary"),
             },
             recovered.Select(a => (a.MetricName, a.ServerId, a.ServerName)).OrderBy(a => a.MetricName, StringComparer.Ordinal).ThenBy(a => a.ServerId));
     }
