@@ -108,12 +108,12 @@ public sealed class AgentActivityRunnerLiveSqlTests
             await live.RunAsync(Higher);
         }
 
-        var (created, logins) = await live.SessionAsync();
+        var (id, logins) = await live.SessionAsync();
         Assert.Equal([live.Login, second], logins);
         foreach (var serverId in new[] { Higher, Lower, Higher, Lower })
         {
             await live.RunAsync(serverId);
-            Assert.Equal(created, (await live.SessionAsync()).Created);
+            Assert.Equal(id, (await live.SessionAsync()).Id);
         }
     }
 
@@ -132,7 +132,7 @@ public sealed class AgentActivityRunnerLiveSqlTests
 
         await live.RunAsync(Lower);
         Assert.True(await live.SessionExistsAsync(), "The listener registration dropped the session of the replica's own registration.");
-        Assert.Equal(before.Created, (await live.SessionAsync()).Created);
+        Assert.Equal(before.Id, (await live.SessionAsync()).Id);
 
         await live.StoreAsync("DELETE FROM config.agent_identities");
         await live.MarkAsync(Third, live.Login);
@@ -410,12 +410,12 @@ FROM (VALUES {(name is null ? $"('{AgentGrant.Absent}', '')" : $"('{AgentGrant.P
             return (string)(await command.ExecuteScalarAsync(_ct))!;
         }
 
-        /// <summary>When the running session was created, and the logins it captures.</summary>
-        public async Task<(DateTime Created, IReadOnlyList<string> Logins)> SessionAsync()
+        /// <summary>The catalog id of the running session, which a replaced session does not keep, and the logins it captures.</summary>
+        public async Task<(int Id, IReadOnlyList<string> Logins)> SessionAsync()
         {
             await using var command = new SqlCommand($@"
 SELECT
-    dxs.create_time,
+    ses.event_session_id,
     sese.predicate
 FROM sys.dm_xe_sessions AS dxs
 JOIN sys.server_event_sessions AS ses
@@ -426,7 +426,7 @@ WHERE dxs.name = N'{Session}'
 AND   sese.name = N'{AgentActivityXeSession.BatchEvent}';", _admin);
             await using var reader = await command.ExecuteReaderAsync(_ct);
             Assert.True(await reader.ReadAsync(_ct), "The session does not run.");
-            return (reader.GetDateTime(0), AgentActivityXeSession.LoginNamesIn(reader.GetString(1)));
+            return (reader.GetInt32(0), AgentActivityXeSession.LoginNamesIn(reader.GetString(1)));
         }
 
         public async Task<long> StoredAsync(string marker, string filter = "true")
