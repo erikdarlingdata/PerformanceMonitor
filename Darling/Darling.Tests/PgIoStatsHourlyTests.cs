@@ -558,6 +558,60 @@ AND   NOT (c.bt = 'startup' AND t < '{Ts(Late)}')";
         });
     }
 
+    /// <summary>#14103: two series that fail over to a node with higher counters and an older reset stamp, one inside an hour (18:30) and one on
+    /// the hour (19:00). Every counter goes 1000, 1100 on node 1 and 900000, 900050 on node 2, so 150 of each happened.</summary>
+    private static async Task SeedFailoversAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        await ExecAsync(connection,
+            "INSERT INTO collect.pg_io_stats (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, stats_reset, op_bytes, "
+            + "reads, read_time_ms, hits, extends, extend_time_ms, evictions, reuses, writes, write_time_ms, read_bytes, write_bytes, extend_bytes) "
+            + "SELECT 999970000 + row_number() OVER (), t, 1, 'srv1', 'walsender', 'relation', f.cx, "
+            + "CASE WHEN t < f.at THEN '2026-03-10'::timestamp ELSE '2026-03-01'::timestamp END, 8192, v, v, v, v, v, v, v, v, v, v, v, v "
+            + "FROM (VALUES ('inside', '2026-03-19 18:30:00'::timestamp), ('boundary', '2026-03-19 19:00:00'::timestamp)) AS f(cx, at) "
+            + "CROSS JOIN generate_series('2026-03-18 14:00:00'::timestamp, '2026-03-20 11:50:00'::timestamp, interval '10 minutes') AS t "
+            + "CROSS JOIN LATERAL (SELECT CASE WHEN t = '2026-03-18 14:00:00' THEN 1000 WHEN t < f.at THEN 1100 "
+            + "WHEN t < f.at + interval '30 minutes' THEN 900000 ELSE 900050 END AS v) AS c", ct);
+
+    /// <summary>The 12 counter sums and the timed reads of both failover series are 150.</summary>
+    private static void AssertFailoverSums(List<string> rows)
+    {
+        var series = rows.Where(r => r.StartsWith("walsender|", StringComparison.Ordinal)).Select(r => r.Split('|')).ToList();
+        Assert.Equal(["boundary", "inside"], series.Select(r => r[2]).Order(StringComparer.Ordinal));
+        Assert.All(series, r => Assert.All([.. r[3..12], .. r[15..18], r[^1]], v => Assert.Equal(150m, decimal.Parse(v, CultureInfo.InvariantCulture))));
+    }
+
+    [Fact]
+    public async Task AFailoverToANodeWithHigherCounters_CountsNothing_InTheRawRead()
+    {
+        await RunLiveAsync(async (scratch, connection, dataSource, ct) =>
+        {
+            await SeedFailoversAsync(connection, ct);
+            AssertFailoverSums(await RowsAsync(connection, DarlingPgIoReader.PgIoSql, 1, Unspec(Now.AddHours(-48)), Unspec(Now), 1000));
+        }, build: false);
+    }
+
+    /// <summary>With the end at 12:00 both failovers lie in summary hours. With the end at 19:40 the last summary hour is 18:00, so one failover is
+    /// the step from it to the raw rows, and the other lies in it with real reads in that step.</summary>
+    [Fact]
+    public async Task AFailoverToANodeWithHigherCounters_CountsNothing_InTheStitchedRead()
+    {
+        await RunLiveAsync(async (scratch, connection, dataSource, ct) =>
+        {
+            await SeedFailoversAsync(connection, ct);
+            Assert.Equal(0, (await PgIoStatsHourlyBuilder.RunTickAsync(dataSource, Now, NullLogger.Instance, ct)).Failed);
+
+            var start = Now.AddHours(-48);
+            foreach (var end in new[] { Now, new DateTime(2026, 3, 19, 19, 40, 0, DateTimeKind.Unspecified) })
+            {
+                var parts = Assert.Single(await RowsAsync(connection, Fix(PgIoStatsHourly.GuardSql), 1, Unspec(start), Unspec(end))).Split('|');
+                var stitched = await RowsAsync(connection, Fix(PgIoStatsHourly.StitchedReadSql), 1, Unspec(start), Unspec(end), 1000,
+                    DateTime.Parse(parts[0], CultureInfo.InvariantCulture), DateTime.Parse(parts[1], CultureInfo.InvariantCulture));
+                AssertFailoverSums(stitched);
+                var raw = await RowsAsync(connection, DarlingPgIoReader.PgIoSql, 1, Unspec(start), Unspec(end), 1000);
+                Assert.Equal(raw.Order(StringComparer.Ordinal), stitched.Order(StringComparer.Ordinal));
+            }
+        }, build: false);
+    }
+
     [Fact]
     public async Task AStoreBelowTheRung_HasNoRollupTables_AndTheReaderStillAnswersFromRaw()
     {
