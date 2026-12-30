@@ -94,12 +94,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
         foreach (var identity in changes.GroupBy(static c => (c.CaptureTime, c.IdentityId)))
         {
             var name = identity.First().PrincipalName;
+            var widened = new HashSet<(string, string, string, string, string, string, string, string)>();
             foreach (var grant in AgentPermissionDiff.Escalations(identity.Select(static c => c.Difference).ToList()))
             {
                 administrative |= grant.IsAdministrative;
                 escalations.Add(new(name, "New: " + grant.Describe()));
-                escalationIds.UnionWith(identity.Where(c => c.Difference.Appeared && c.Difference.Grant.Key == grant.Key).Select(static c => c.ChangeId));
+                widened.Add(grant.Key);
             }
+
+            escalationIds.UnionWith(identity.Where(c => c.Difference.Appeared && widened.Contains(c.Difference.Grant.Key)).Select(static c => c.ChangeId));
 
             var lostSids = identity.Where(static c => c.Difference is { Appeared: false, Grant.RowType: AgentGrant.Principal }).Select(static c => c.ChangeId).ToList();
 

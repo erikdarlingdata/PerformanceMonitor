@@ -285,6 +285,13 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         await InsertSampleAsync(connection, "renamed_login", "mssql-mcp-server", Start.AddHours(2), ct);
         await InsertSampleAsync(connection, "unknown_login", "mssql-mcp-server", Start.AddHours(2), ct);
         Assert.Equal("unknown_login", Assert.Single(await AgentIdentityStore.SuggestAsync(store, ServerId, Start, 30, ct)).LoginName);
+
+        /* Once that login is gone, another login that takes its last name is a new one. */
+        await CaptureAsync(connection, login, Start.AddHours(4), ct, new AgentGrant(AgentGrant.Absent));
+        Assert.Single(await PassAsync(harness, evaluator, store, Start.AddHours(4), ct));
+        await InsertSampleAsync(connection, "renamed_login", "mssql-mcp-server", Start.AddDays(2), ct);
+        Assert.Equal("renamed_login", Assert.Single(await AgentIdentityStore.SuggestAsync(store, ServerId, Start.AddDays(1), 30, ct)).LoginName);
+        Assert.Contains("renamed_login", Assert.Single(await PassAsync(harness, evaluator, store, Start.AddDays(2).AddMinutes(1), ct)).DetailText, StringComparison.Ordinal);
     });
 
     [Fact]

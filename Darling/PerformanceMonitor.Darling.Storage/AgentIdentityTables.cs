@@ -163,7 +163,13 @@ WITH marked AS MATERIALIZED
                WHERE s.server_id = $1
                AND   s.identity_id = ai.identity_id
                AND   s.row_type = $4
-               ORDER BY s.collection_time DESC
+               AND   s.collection_time =
+                     (
+                         SELECT max(n.collection_time)
+                         FROM collect.agent_permission_snapshots AS n
+                         WHERE n.server_id = $1
+                         AND   n.identity_id = ai.identity_id
+                     )
                LIMIT 1
            ) AS current_name
     FROM config.agent_identities AS ai
