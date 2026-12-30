@@ -368,7 +368,7 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         await using var rig = await StartAsync(ct);
         await WriteAsync(rig, 6, S.AddHours(3), ct, collectedAfterMinutes: 30, executions: 10);
         await WriteAsync(rig, 6, S.AddHours(3), ct, collectedAfterMinutes: 70, executions: 25);
-        await ScratchPostgres.StopSchedulerAsync(rig, ct);
+        await ScratchPostgres.StopSchedulerAsync(rig.Connection, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(rig.Connection, null, ct);
         foreach (var view in new[] { TimescaleSupport.QueryStoreStatsIntervalHourlyView, TimescaleSupport.QueryStoreStatsCorrectedHourlyView })
         {
