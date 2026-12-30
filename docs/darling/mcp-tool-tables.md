@@ -37,7 +37,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `compare_pg_plans` | `collect.pg_plan_capture` |
 | `find_database` | `collect.database_states`<br>`collect.servers` |
 | `find_hotspots` | `collect.tempdb_stats` (through `collect.v_tempdb_stats`)<br>`collect.database_size_stats` (through `collect.v_database_size_stats`)<br>`collect.perfmon_stats` (through `collect.v_perfmon_stats`, when `auto_analyze_single=true`)<br>`collect.query_snapshots` (through `collect.v_query_snapshots`, when `auto_analyze_single=true`)<br>`collect.default_trace_events` (when `auto_analyze_single=true`)<br>`collect.server_properties` (when `auto_analyze_single=true`) |
-| `find_queries_by_text` | `collect.query_store_text`<br>`collect.query_store_text_seen`<br>`collect.query_stats`<br>`collect.query_text_dim`<br>`collect.servers` |
+| `find_queries_by_text` | `collect.query_store_text`<br>`collect.query_store_text_seen`<br>`collect.query_stats`<br>`collect.query_text_dim`<br>`collect.query_text_dim_seen`<br>`collect.servers` |
 | `find_schema_objects` | `collect.schema_objects`<br>`collect.schema_columns`<br>`collect.schema_constraints`<br>`collect.schema_indexes`<br>`collect.schema_capture_state`<br>`collect.ag_database_replica_states`<br>`collect.servers` |
 | `get_active_queries` | `collect.query_snapshots`<br>`config.query_tag_map` (only when tag given)<br>`config.query_tags` (only when tag given) |
 | `get_active_query_plan_xml` | `collect.query_snapshots` |
