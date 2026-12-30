@@ -124,10 +124,7 @@ public sealed class DarlingStoreJobCrashLiveTests
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         /* The scheduler would rewrite the row, so stop it first. Then a job's stat row says it crashed once and is backing off. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         int jobId;
         await using (var pick = new NpgsqlCommand("SELECT min(job_id) FROM timescaledb_information.jobs", connection))
@@ -176,10 +173,7 @@ public sealed class DarlingStoreJobCrashLiveTests
         await connection.OpenAsync(ct);
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         int jobId;
         string applicationName;
@@ -343,10 +337,7 @@ public sealed class DarlingStoreJobCrashLiveTests
         Assert.True(schedulerSeen,
             $"no backend in this database carried the scheduler's application name '{DarlingStoreJobCrashReader.SchedulerApplicationName}' within 30 s of start_background_workers");
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await using (var noScheduler = new NpgsqlCommand(
             "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() AND application_name = $1", connection))

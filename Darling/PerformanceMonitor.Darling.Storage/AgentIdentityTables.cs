@@ -156,7 +156,24 @@ RETURNING identity_id");
     {
         ArgumentNullException.ThrowIfNull(store);
         await using var command = store.CreateCommand(@"
-WITH named AS MATERIALIZED
+WITH effective AS MATERIALIZED
+(
+    /* One mark per identity, the one ReadForServerAsync picks for the capture. */
+    SELECT DISTINCT ON (ai.kind, ai.principal_name, CASE WHEN ai.kind = 'login' THEN ''::bytea ELSE COALESCE(ai.sid, ''::bytea) END)
+           ai.identity_id,
+           ai.principal_name,
+           ai.kind,
+           ai.sid
+    FROM config.agent_identities AS ai
+    WHERE ai.server_id = $1
+    OR    ai.server_id IS NULL
+    ORDER BY ai.kind,
+             ai.principal_name,
+             CASE WHEN ai.kind = 'login' THEN ''::bytea ELSE COALESCE(ai.sid, ''::bytea) END,
+             ai.server_id NULLS LAST,
+             ai.identity_id
+),
+named AS MATERIALIZED
 (
     SELECT ai.identity_id,
            ai.principal_name,
@@ -176,9 +193,8 @@ WITH named AS MATERIALIZED
                      )
                LIMIT 1
            ) AS current_name
-    FROM config.agent_identities AS ai
+    FROM effective AS ai
     WHERE ai.kind = 'login'
-    AND   (ai.server_id = $1 OR ai.server_id IS NULL)
 ),
 marked AS MATERIALIZED
 (
@@ -244,13 +260,12 @@ marked AS MATERIALIZED
                ai.principal_name,
                d.database_name,
                max(d.collection_time) FILTER (WHERE d.object_name = ai.principal_name) AS last_marked_at
-        FROM config.agent_identities AS ai
+        FROM effective AS ai
         JOIN collect.agent_permission_snapshots AS d
           ON  d.server_id = $1
           AND d.identity_id = ai.identity_id
           AND d.row_type = $8
         WHERE ai.kind = $9
-        AND   (ai.server_id = $1 OR ai.server_id IS NULL)
         GROUP BY ai.identity_id, ai.principal_name, d.database_name
     ) AS h
     LEFT JOIN collect.agent_permission_snapshots AS u
@@ -294,9 +309,8 @@ AND   NOT EXISTS
 AND   NOT EXISTS
       (
           SELECT 1
-          FROM config.agent_identities AS ai
+          FROM effective AS ai
           WHERE ai.kind = $9
-          AND   (ai.server_id = $1 OR ai.server_id IS NULL)
           AND   ai.principal_name = q.login_name
           AND   q.database_name <> ''
           AND   NOT EXISTS
