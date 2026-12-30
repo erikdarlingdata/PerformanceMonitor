@@ -141,7 +141,7 @@ FROM generate_series(1, 2) s, generate_series(0, 287) sl, generate_series(1, 40)
 
         var entries = await EntriesAsync(connection, chunks[1].Qualified, ct);
         Assert.Contains("minmax:\"sample_interval_seconds\"", entries);
-        Assert.Contains("bloom:[\"query_hash\", \"collection_time\"]", entries);
+        Assert.Contains("bloom:[\"collection_time\", \"query_hash\"]", entries);
     }
 
     /// <summary>The all-servers text search's sample read over the two seeded days, by the digests of <paramref name="texts"/>.</summary>
