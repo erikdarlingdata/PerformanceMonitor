@@ -14,6 +14,7 @@ using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 
@@ -42,6 +43,7 @@ public sealed partial class DarlingCollectorRunner
         var instance = await ReadAgentActivityInstanceAsync(server.ServerId, cancellationToken);
         var own = await AgentIdentityStore.ReadLoginsForServerAsync(_postgres, server.ServerId, CommandTimeoutSeconds, cancellationToken);
         context.AgentLogins = await UnionOfAgentLoginsAsync(server.ServerId, own, instance.Siblings, cancellationToken);
+        context.AgentActivitySiblings = instance.Siblings.Where(static s => s.IsSameStart).Select(static s => s.ServerId).ToList();
         context.AgentLoginPeriods = AgentLoginPeriod.Parse(context.State.GetValueOrDefault(AgentActivityCollector.PeriodsStateKey));
         context.StoreTransactionWrite = (connection, transaction, token) => SaveAgentActivityBookmarkAsync(
             (NpgsqlConnection)connection, (NpgsqlTransaction)transaction, server.ServerId, context, token);
@@ -242,6 +244,31 @@ WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)");
         }
 
         return file is not null;
+    }
+
+    /// <summary>The rows without the events that another registration of the instance has stored.</summary>
+    private async Task<List<AgentActivityCollector.Row>> DropAgentActivityOfSiblingsAsync(
+        NpgsqlConnection connection, List<AgentActivityCollector.Row> rows, IReadOnlyList<int> siblings, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(@"
+SELECT aa.event_time, aa.event_type, aa.session_id, aa.statement_text
+FROM collect.agent_activity AS aa
+WHERE aa.server_id = ANY ($1)
+AND   aa.event_time BETWEEN $2 AND $3", connection);
+        command.CommandTimeout = CommandTimeoutSeconds;
+        command.Parameters.AddWithValue(siblings.ToArray());
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, rows.Min(static r => r.EventTime));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, rows.Max(static r => r.EventTime));
+        var stored = new HashSet<(DateTime, string, int?, string?)>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            stored.Add((reader.GetDateTime(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetString(3)));
+        }
+
+        /* The store keeps microseconds. */
+        return stored.Count == 0 ? rows
+            : rows.Where(r => !stored.Contains((JobHistoryCollector.ToMicroseconds(r.EventTime), r.EventType, r.SessionId, r.StatementText))).ToList();
     }
 
     /// <summary>The read's position, in the transaction of its rows, so a run that ends between the two stores no row twice.</summary>

@@ -41,8 +41,16 @@ public sealed class AgentActivityRunnerLiveSqlTests
 
         await live.MarkAsync(Lower, live.Login);
         await live.RunAsync(Lower);
-        await live.AgentBatchAsync(live.Login, "shared");
+        /* The mark moves while the higher registration still has unread files, so either can store this one. */
+        await live.AgentBatchAsync(live.Login, "moved");
         await live.MarkAsync(Higher, "no_such_agent_" + live.Suffix);
+        await live.RunAsync(Higher);
+        await live.RunAsync(Lower);
+        Assert.Equal(1L, await live.StoredAsync("moved"));
+
+        /* With both marks known, the lower server_id stores it. */
+        await live.AgentBatchAsync(live.Login, "shared");
+        await live.MarkAsync(Higher, "no_such_agent_too_" + live.Suffix);
         await live.RunAsync(Higher);
         await live.RunAsync(Lower);
         Assert.Equal(1L, await live.StoredAsync("shared"));

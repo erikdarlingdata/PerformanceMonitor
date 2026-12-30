@@ -471,6 +471,9 @@ public sealed class CollectorContext
     /// <summary>The marked logins under their names on this server (#14086). Only agent_activity reads it.</summary>
     public IReadOnlyList<AgentLogin> AgentLogins { get; set; } = System.Array.Empty<AgentLogin>();
 
+    /// <summary>The other registrations of the same start of this instance (#14086). Only agent_activity reads it.</summary>
+    public IReadOnlyList<int> AgentActivitySiblings { get; set; } = System.Array.Empty<int>();
+
     /// <summary>Which marked logins were in force in which session files (#14086), oldest first. Only agent_activity reads it.</summary>
     public IReadOnlyList<AgentLoginPeriod> AgentLoginPeriods { get; set; } = System.Array.Empty<AgentLoginPeriod>();
 
