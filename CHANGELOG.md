@@ -129,7 +129,7 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **A failed read no longer leaves old figures on screen** ([#13501], [#13806], [#13846], [#13689])
 - **Rows stay when a read that only explains them fails** ([#13660])
 - **Availability groups that share a name are told apart** ([#13872], [#13882], [#13889], [#13907])
-- **Servers that share a display name are told apart** ([#14104], [#14110], [#14148], [#14156], [#14157])
+- **Servers that share a display name are told apart** ([#14104], [#14110], [#14148], [#14156], [#14157], [#14181])
 - **An availability group recovery closes the alert that was sent** ([#14114])
 - **Pile-up alerts for one statement in two databases** ([#13707], [#13710])
 - **A clear after a service restart closes what the alert opened before it** ([#13586])
@@ -185,6 +185,7 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **Cancel during an actual plan run in Lite ends as cancelled** ([#13989])
 - **The Viewer's Overview page no longer says "all healthy" for servers it could not read** ([#13925], [#13994], [#13911])
 - **The Viewer no longer mixes two moments on one page** ([#14091], [#14125])
+- **The Viewer keeps trying to reach the Darling store at start** ([#14180])
 - **Empty results give the right reason** ([#13185], [#13245], [#13254], [#13308], [#13447], [#13521], [#13694], [#13750], [#13756], [#13761], [#13055], [#13135])
 - **MCP answers state only what they read** ([#13734], [#13741], [#13742], [#13456], [#13898], [#13371])
 - **An analysis started as an MCP task no longer fails now and then** ([#13300])
@@ -10794,3 +10795,5 @@ Full entries: [docs/changelog/3.0.md](docs/changelog/3.0.md)
 [#14156]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14156
 [#14157]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14157
 [#14161]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14161
+[#14180]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14180
+[#14181]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14181
