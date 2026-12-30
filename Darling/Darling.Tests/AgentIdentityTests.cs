@@ -430,6 +430,32 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.Equal([("agent_user", "first_db")], await SuggestedAsync(Start.AddMinutes(45)));
     });
 
+    /// <summary>A database that holds the marked sid only under another name can have a different user of the marked name.</summary>
+    [Fact]
+    public Task AMarkedContainedUser_DoesNotHideTheUserOfThatName_WhereItsSidHasAnotherName() => RunAsync(async (store, connection, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.agent_alert_marks (server_id, mark_key, alerted_at) VALUES ($1, 'baseline', $2)", ServerId, DateTime.SpecifyKind(Start.AddDays(-2), DateTimeKind.Unspecified));
+        var user = await MarkAsync(store, "agent_user", AgentIdentity.ContainedUser, [1, 2], ct);
+        foreach (var (login, database) in new[] { ("agent_user", "first_db"), ("worker", "second_db"), ("agent_user", "second_db") })
+        {
+            await InsertSampleAsync(connection, login, "mssql-mcp-server", Start.AddMinutes(-1), ct, database);
+        }
+
+        await CaptureAsync(connection, user, Start, ct,
+            new AgentGrant(AgentGrant.DatabaseUser, "first_db", ClassDesc: "SQL_USER", ObjectName: "agent_user"),
+            new AgentGrant(AgentGrant.DatabaseUser, "second_db", ClassDesc: "SQL_USER", ObjectName: "worker"));
+
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        var fired = await PassAsync(harness, harness.Build(), store, Start.AddMinutes(1), ct);
+        var suggested = await AgentIdentityStore.SuggestAsync(store, ServerId, Start.AddHours(-1), 30, ct);
+        Assert.Equal([("agent_user", "second_db")], suggested.Select(static l => (l.LoginName, l.DatabaseName)));
+        var detail = Assert.Single(fired).DetailText;
+        Assert.Contains("agent_user", detail, StringComparison.Ordinal);
+        Assert.Contains("New login in database second_db with", detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("worker", detail, StringComparison.Ordinal);
+    });
+
     [Fact]
     public Task ANewLogin_IsAnnouncedPastAFullPageOfRecordedOnes_WithItsNewestProgram() => RunAsync(async (store, connection, ct) =>
     {
