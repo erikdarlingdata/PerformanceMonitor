@@ -81,6 +81,9 @@ CREATE TABLE IF NOT EXISTS collect.agent_alert_marks (
 /// <summary>One row of <c>config.agent_identities</c>. A null <see cref="ServerId"/> is every server.</summary>
 public sealed record MarkedAgentIdentity(AgentIdentity Identity, int? ServerId, string MarkedBy, DateTime MarkedAtUtc, string? Note);
 
+/// <summary>The sid and note a repeated mark replaced.</summary>
+public sealed record ReplacedAgentMark(byte[]? Sid, string? Note);
+
 /// <summary>A login whose sampled sessions carry an agent-like program name.</summary>
 public sealed record SuggestedAgentLogin(string LoginName, string ProgramName, DateTime LastSeenUtc, string? DatabaseName);
 
@@ -92,17 +95,26 @@ public static class AgentIdentityStore
 
     private const string Columns = "SELECT identity_id, principal_name, kind, sid, server_id, marked_by, marked_at, note FROM config.agent_identities";
 
-    /// <summary>Marks an identity. Marking it again keeps its id, so its captures still compare.</summary>
-    public static async Task<long> MarkAsync(
+    /// <summary>Marks an identity. Marking it again keeps its id, so its captures still compare. <c>Replaced</c> is null for a new mark.</summary>
+    public static async Task<(long IdentityId, ReplacedAgentMark? Replaced)> MarkAsync(
         NpgsqlDataSource store, int? serverId, string principalName, string kind, byte[]? sid, string markedBy, string? note, int timeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
         await using var command = store.CreateCommand(@"
+WITH earlier AS
+(
+    SELECT sid, note
+    FROM config.agent_identities
+    WHERE server_id IS NOT DISTINCT FROM $1
+    AND   principal_name = $2
+    AND   kind = $3
+    AND   (kind = 'login' OR sid = $4)
+)
 INSERT INTO config.agent_identities (server_id, principal_name, kind, sid, marked_by, note)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT ((COALESCE(server_id::bigint, -9223372036854775808)), kind, principal_name, (CASE WHEN kind = 'login' THEN ''::bytea ELSE sid END))
 DO UPDATE SET sid = EXCLUDED.sid, marked_by = EXCLUDED.marked_by, marked_at = now(), note = EXCLUDED.note
-RETURNING identity_id");
+RETURNING identity_id, EXISTS (SELECT 1 FROM earlier), (SELECT e.sid FROM earlier AS e), (SELECT e.note FROM earlier AS e)");
         command.CommandTimeout = timeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter { Value = (object?)serverId ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Integer });
         command.Parameters.AddWithValue(principalName);
@@ -110,7 +122,11 @@ RETURNING identity_id");
         command.Parameters.Add(new NpgsqlParameter { Value = (object?)sid ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Bytea });
         command.Parameters.AddWithValue(markedBy);
         command.Parameters.Add(new NpgsqlParameter { Value = (object?)note ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
-        return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return (reader.GetInt64(0), reader.GetBoolean(1)
+            ? new ReplacedAgentMark(reader.IsDBNull(2) ? null : reader.GetFieldValue<byte[]>(2), reader.IsDBNull(3) ? null : reader.GetString(3))
+            : null);
     }
 
     /// <summary>Removes a mark. The captures and changes already stored stay until their retention ends.</summary>
