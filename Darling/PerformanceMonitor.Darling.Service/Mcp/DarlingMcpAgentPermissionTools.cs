@@ -38,7 +38,7 @@ public sealed class DarlingMcpAgentPermissionTools
         "What each marked agent identity (a SQL Server login or user that an AI agent uses) holds, on one server or on every server: roles, grants and logins from its newest capture, with the capture time and the databases that could not be read. <<GUIDE>> " +
         "identities[] has one entry per identity and server, because a mark for every server has its own capture on each one. capture_time is when that set was stored: an unchanged set is stored again once a day, so an older time means the collector has not read the server since. It is null when no capture is stored yet, which says nothing about what the identity holds. " +
         "grants[] lists administrative grants first (administrative true: sysadmin, CONTROL SERVER or db_owner), then roles, then single permissions. A grant held through a role is listed as the identity's own. row_type principal is the login with its sid, login_name is the name it has now, login_enabled means it can log in. An empty field is left out, and a grant with no database is at server scope. A DENY is listed with permission_state DENY and takes access away. " +
-        "grant_count is the full count for the identity. limit caps the grants of the whole answer, so grants_truncated true means this identity holds more than is listed: ask for one server or raise limit. identity_count counts every entry and identities_truncated says when the list is cut. " +
+        "grant_count is the full count of the roles and permissions of the identity, without the login and database user rows. limit caps the rows of the whole answer, login and database user rows included. grants_truncated true means this identity holds more roles or permissions than are listed. rows_truncated true means any row is left out, so a missing login_name or login_enabled row says nothing: ask for one server or raise limit. identity_count counts every entry and identities_truncated says when the list is cut. " +
         "unread_databases[] names each scope of the capture that could not be read, with database null for the server's own permissions. carried true means the listed grants for it come from an earlier capture. carried false means no capture has read all of it, so what it grants is unknown and never none. absent true means the catalog does not have the identity. " +
         "Use get_agent_permission_changes for what was added or removed. Status words: empty (no identity is marked for the scope), unavailable (identities are marked and no capture is stored), not_collected (the server's engine has no such capture).")]
     public static async Task<string> GetAgentPermissions(
@@ -201,7 +201,8 @@ public sealed class DarlingMcpAgentPermissionTools
             ["carried"] = u.Carried,
         }).ToArray()),
         ["grant_count"] = i.GrantCount,
-        ["grants_truncated"] = i.GrantCount > i.Grants.Count,
+        ["grants_truncated"] = i.GrantsTruncated,
+        ["rows_truncated"] = i.RowsTruncated,
         ["grants"] = new JsonArray(i.Grants.Select(static g => (JsonNode)GrantNode(g)).ToArray()),
     }).ToArray());
 

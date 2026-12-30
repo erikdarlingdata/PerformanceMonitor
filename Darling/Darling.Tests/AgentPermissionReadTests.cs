@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -18,6 +19,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -170,14 +172,70 @@ public sealed class AgentIdentitiesTabTests
     {
         var server = new AgentIdentityServer(1, "first");
         var captured = new AgentIdentityPermissions(
-            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 0, [], []);
+            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 0, 0, [], []);
         var tab = new AgentIdentitiesTab();
         var read = new AgentIdentitiesRead([server], new AgentPermissionsRead(identityCount, identityCount, true, [captured]), [], [], [], NoActivity);
         tab.Show(read, server);
 
         var texts = Assert.IsType<Grid>(tab.GrantsGrid.Parent).Children.OfType<TextBlock>().Where(static t => t.Visibility == Visibility.Visible).Select(static t => t.Text);
         Assert.Contains(expected, texts);
-        Assert.Equal(identityCount > 1, read.ChangesEmptyText.EndsWith("only the identities shown were checked for one.", StringComparison.Ordinal));
+        Assert.Equal(identityCount > 1, read.ChangesEmptyText("first").EndsWith("only the identities shown were checked for one.", StringComparison.Ordinal));
+    });
+
+    /// <summary>#14135: a mark on another server is no part of a picked server's answer. A picker item is announced by its text.</summary>
+    [Theory]
+    [InlineData(1, "No agent identity is marked on first.")]
+    [InlineData(0, "No agent identity is marked.")]
+    public void WithoutAMark_TheEmptyListsNameThePickedServer(int serverId, string expected) => StaTestThread.Run(() =>
+    {
+        var tab = new AgentIdentitiesTab();
+        var read = new AgentIdentitiesRead([new AgentIdentityServer(1, "first")], new AgentPermissionsRead(0, 0, false, []), [], [], [], NoActivity);
+        tab.Show(read, new AgentIdentityServer(serverId, "first"));
+
+        var texts = Assert.IsType<Grid>(tab.GrantsGrid.Parent).Children.OfType<TextBlock>().Where(static t => t.Visibility == Visibility.Visible).Select(static t => t.Text).ToList();
+        Assert.Equal(2, texts.Count(t => t == expected));
+        Assert.Contains(expected + " No agent activity is stored in the last 7 days.", texts);
+        Assert.Equal(["All servers", "first"], tab.ServerPicker.Items.Cast<object>().Select(static s => s.ToString()));
+    });
+
+    /// <summary>#14135: a service that does not answer holds the proposals only. The identities are read meanwhile, behind the loading text.</summary>
+    [Fact]
+    public void TheIdentitiesLoad_WhileTheProposalsAreStillAwaited() => StaTestThread.Run(async () =>
+    {
+        await using var noStore = new ViewerDataService("Host=127.0.0.1;Port=1;Username=nobody;Database=none", connectionTimeoutSeconds: 1);
+        var window = new InvestigationsWindow(noStore, false, "tester");
+        try
+        {
+            var proposals = new TaskCompletionSource<IReadOnlyList<ProposalViewRow>?>();
+            var identities = new TaskCompletionSource<AgentIdentitiesRead>();
+            var asked = false;
+            window.AgentChangesView.ReadChanges = () => Task.FromException<AgentChangesRead>(new InvalidOperationException("no store"));
+            window.AgentChangesView.ReadProposals = () =>
+            {
+                asked = true;
+                return proposals.Task;
+            };
+            window.AgentIdentitiesView.ReadIdentities = _ => identities.Task;
+
+            var load = window.LoadAgentTabsAsync();
+            var grid = window.AgentIdentitiesView.IdentitiesGrid;
+            Assert.True(EmptyState.IsShowingLoading(grid));
+
+            var held = new AgentIdentityPermissions(
+                new AgentIdentity(41, "agent", AgentIdentity.UserWithoutLogin, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 0, 0, [], []);
+            identities.SetResult(new AgentIdentitiesRead([], new AgentPermissionsRead(1, 1, true, [held]), [], [], [], NoActivity));
+            await TestWait.UntilAsync(() => asked && grid.Items.Count == 1, "the identities to show while the proposals are awaited", TimeSpan.FromSeconds(10), CancellationToken.None);
+            Assert.False(load.IsCompleted);
+            Assert.False(EmptyState.IsShowingLoading(grid));
+            Assert.Equal("User without login", Assert.IsType<AgentIdentityViewRow>(grid.Items[0]).Kind);
+
+            proposals.SetResult([]);
+            await load;
+        }
+        finally
+        {
+            window.Close();
+        }
     });
 
     [Fact]
@@ -188,7 +246,7 @@ public sealed class AgentIdentitiesTabTests
         var second = new AgentIdentityServer(2, "second");
         var grant = new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner");
         var held = new AgentIdentityPermissions(
-            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 1, [], [grant]);
+            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 1, 1, [], [grant]);
         var tab = new AgentIdentitiesTab();
         tab.Initialize(noStore);
         tab.Show(new AgentIdentitiesRead([first, second], new AgentPermissionsRead(1, 1, true, [held]), [], [], [Ran], NoActivity), first);
@@ -218,14 +276,29 @@ public sealed class AgentIdentitiesTabTests
     private static readonly AgentActivityRow Ran = new(
         5, new DateTime(2026, 3, 2, 12, 0, 0, DateTimeKind.Utc), 1, "first", 41, "agent", "rpc", "app", "tool", "host", "42", "dbo.p", "SELECT\r\n    1", 3, 1500);
 
-    /// <summary>#14086: a statement of many lines is one line in the grid with the whole text kept, and an empty list says whether anything is marked.</summary>
+    /// <summary>#14135: a listed login row is not counted, so the count alone does not show that a permission was left out.</summary>
+    [Theory]
+    [InlineData(1, 2, "")]
+    [InlineData(2, 3, "Shows only part of the grants. Pick one server to see more.")]
+    [InlineData(1, 3, "Shows only part of the login and user rows. Pick one server to see more.")]
+    public void TheCutText_ComparesTheCountsWithTheListedRows(long grantCount, long rowCount, string expected)
+    {
+        var held = new AgentIdentityPermissions(
+            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, grantCount, rowCount, [],
+            [new AgentGrant(AgentGrant.Principal), new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner")]);
+        Assert.Equal(expected, new AgentIdentitiesRead([], new AgentPermissionsRead(1, 1, true, [held]), [], [], [], NoActivity).CutText);
+    }
+
+    /// <summary>#14086: a statement of many lines is one line in the grid with the whole text kept, and an empty list says how far back it looked.</summary>
     [Fact]
-    public void TheActivityRows_KeepTheWholeText_AndAnEmptyListNamesAMissingMark()
+    public void TheActivityRows_KeepTheWholeText_AndAnEmptyListNamesItsWindow()
     {
         var read = new AgentIdentitiesRead([], new AgentPermissionsRead(1, 0, false, []), [], [], [Ran], NoActivity);
         var row = Assert.Single(read.ActivityRows);
         Assert.Equal(("SELECT 1", "SELECT\r\n    1", 1.5, "42"), (row.TextLine, row.Text, row.DurationMs, row.RequestTag));
-        Assert.Equal("No agent activity is stored in the 168 hours ending 2026-03-08T00:00:00.0000000Z.", read.ActivityEmptyText);
-        Assert.StartsWith("No agent identity is marked. ", (read with { Permissions = new AgentPermissionsRead(0, 0, false, []) }).ActivityEmptyText, StringComparison.Ordinal);
+        Assert.Equal("No agent activity is stored in the last 7 days.", read.ActivityEmptyText("first"));
+        Assert.Equal("No agent activity is stored in the last 36 hours.",
+            (read with { ActivityFilter = NoActivity with { StartUtc = NoActivity.EndUtc.AddHours(-36) } }).ActivityEmptyText("first"));
+        Assert.EndsWith(" in the 168 hours ending 2026-03-08T00:00:00.0000000Z", DarlingAgentActivityReader.NothingStoredText(NoActivity), StringComparison.Ordinal);
     }
 }

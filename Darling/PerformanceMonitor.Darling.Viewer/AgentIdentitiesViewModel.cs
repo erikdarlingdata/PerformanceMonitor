@@ -22,13 +22,17 @@ public sealed record AgentIdentitiesRead(
 {
     public IReadOnlyList<AgentActivityViewRow> ActivityRows => Activity.Select(static a => new AgentActivityViewRow(a)).ToList();
 
+    /// <summary>Names the picked server, or none for all servers: a mark on another server is no part of that answer (#14135).</summary>
+    public static string NoMarkText(string? pickedServer) =>
+        pickedServer is null ? DarlingAgentActivityReader.NoMarkText : $"No agent identity is marked on {pickedServer}.";
+
     /// <summary>Why the activity list has no rows (#14086). Without a mark nothing is captured.</summary>
-    public string ActivityEmptyText =>
-        (Permissions.MarkCount == 0 ? DarlingAgentActivityReader.NoMarkText + " " : "") + DarlingAgentActivityReader.NothingStoredText(ActivityFilter) + ".";
+    public string ActivityEmptyText(string? pickedServer) =>
+        (Permissions.MarkCount == 0 ? NoMarkText(pickedServer) + " " : "") + DarlingAgentActivityReader.NothingStoredText(ActivityFilter, endsNow: true) + ".";
 
     /// <summary>Why the change list has no rows. Without a capture nothing was compared, so it is not an all-clear.</summary>
-    public string ChangesEmptyText =>
-        Permissions.MarkCount == 0 ? "No agent identity is marked."
+    public string ChangesEmptyText(string? pickedServer) =>
+        Permissions.MarkCount == 0 ? NoMarkText(pickedServer)
         : !Permissions.Captured ? "No capture is stored yet, so changes are unknown."
         : "No grant change is recorded in the last 30 days."
             + (Permissions.IdentityCount > Permissions.Identities.Count ? " An identity with no capture yet is not covered, and only the identities shown were checked for one."
@@ -42,8 +46,10 @@ public sealed record AgentIdentitiesRead(
             var cut = new List<string>();
             if (Permissions.IdentityCount > Permissions.Identities.Count)
                 cut.Add($"the first {Permissions.Identities.Count} of {Permissions.IdentityCount} identities");
-            if (Permissions.Identities.Any(static i => i.GrantCount > i.Grants.Count))
+            if (Permissions.Identities.Any(static i => i.GrantsTruncated))
                 cut.Add("only part of the grants");
+            else if (Permissions.Identities.Any(static i => i.RowsTruncated))
+                cut.Add("only part of the login and user rows");
             if (Changes.Count >= ViewerDataService.AgentIdentityRows)
                 cut.Add($"at most the newest {ViewerDataService.AgentIdentityRows} changes");
             if (Alerts.Count >= ViewerDataService.AgentIdentityRows)
@@ -80,8 +86,8 @@ public sealed class AgentIdentityViewRow(AgentIdentityPermissions row)
     public string Server => row.ServerName;
     public string Identity => row.Identity.PrincipalName;
     public long IdentityId => row.Identity.IdentityId;
-    public string Kind => row.Identity.Kind;
-    public string MarkedOn => row.EveryServer ? "every server" : "this server";
+    public string Kind => KindLabel(row.Identity.Kind);
+    public string Scope => row.EveryServer ? "every server" : "this server";
     public string State => row.CaptureTimeUtc is null ? "No capture yet" : row.Absent ? "Not in the catalog" : "Captured";
     public DateTime? CapturedAtUtc => row.CaptureTimeUtc;
     public string CapturedDisplay => AgentGrantViewRow.Time(row.CaptureTimeUtc);
@@ -93,6 +99,15 @@ public sealed class AgentIdentityViewRow(AgentIdentityPermissions row)
         (u.DatabaseName.Length == 0 ? "server permissions" : u.DatabaseName) + (u.Carried ? " (earlier grants shown)" : " (never read)")));
 
     public string Note => row.Note ?? "";
+
+    /// <summary>The words for a stored kind. A user without a login and a contained user are different principals.</summary>
+    internal static string KindLabel(string kind) => kind switch
+    {
+        AgentIdentity.Login => "Login",
+        AgentIdentity.UserWithoutLogin => "User without login",
+        AgentIdentity.ContainedUser => "Contained user",
+        _ => kind,
+    };
 }
 
 public sealed class AgentGrantViewRow(AgentIdentityPermissions row, AgentGrant grant)

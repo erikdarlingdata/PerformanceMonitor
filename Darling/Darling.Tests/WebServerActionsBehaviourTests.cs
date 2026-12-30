@@ -66,6 +66,9 @@ public sealed class WebServerActionsBehaviourTests
         var identities = page.GetProperty("drawn").GetProperty("identities");
         Assert.Equal("server permissions (earlier grants shown), hr (never read)", identities[0].GetProperty("unread").GetString());
         Assert.Equal("database role db_owner in database app", identities[0].GetProperty("administrative").GetString());
+        Assert.Equal("User without login", identities[0].GetProperty("kind").GetString());
+        Assert.Equal(["Identities", "Current Grants", "Changes in the Last 30 Days", "Alerts in the Last 30 Days, Without Dismissed Ones", "Activity in the Last 7 Days"],
+            page.GetProperty("headings").EnumerateArray().Select(static h => h.GetString()!));
         Assert.Equal("No capture yet", identities[1].GetProperty("state").GetString());
         Assert.Equal(JsonValueKind.Null, identities[1].GetProperty("grants").ValueKind);
         Assert.Equal("Appeared", page.GetProperty("drawn").GetProperty("changes")[0].GetProperty("change").GetString());
@@ -82,6 +85,23 @@ public sealed class WebServerActionsBehaviourTests
         Assert.Equal("No grant is stored.", page.GetProperty("covered").GetProperty("grants").GetString());
         Assert.Equal("No grant is stored for the identities shown.", page.GetProperty("cutGrants").GetString());
         Assert.EndsWith("only the identities shown were checked for one.", page.GetProperty("cutChanges").GetString(), StringComparison.Ordinal);
+        Assert.Contains("only part of the login and user rows", page.GetProperty("cutRows").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>#14135: the page says how to mark an agent, names the picked server that has no mark, and keeps the service's reason for no activity.</summary>
+    [Fact]
+    public void AServerWithoutAMark_IsNamed_AndItsActivitySaysTheCaptureIsOff()
+    {
+        var page = Run("agentIdentityNoMark");
+        Assert.Contains("An operator marks one through Darling's MCP server", page.GetProperty("caption").GetString(), StringComparison.Ordinal);
+        foreach (var list in new[] { "identities", "changes" })
+        {
+            Assert.Equal("No agent identity is marked.", page.GetProperty("all").GetProperty(list).GetString());
+            Assert.Equal("No agent identity is marked on SRV1.", page.GetProperty("picked").GetProperty(list).GetString());
+        }
+
+        Assert.Equal("No agent identity is marked on SRV1, so its capture is off. No agent activity is stored.",
+            page.GetProperty("picked").GetProperty("activity").GetString());
     }
 
     /// <summary>#14086: the Activity section adds the next page under the rows it has, reads one identity, and shows the answer's own words when it is empty.</summary>

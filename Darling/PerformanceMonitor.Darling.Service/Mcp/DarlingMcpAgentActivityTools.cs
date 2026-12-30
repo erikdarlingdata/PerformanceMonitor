@@ -87,7 +87,7 @@ public sealed class DarlingMcpAgentActivityTools
         {
             var filter = new AgentActivityFilter(
                 resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, identity_id, NullIfBlank(principal_name), NullIfBlank(request_tag));
-            var answer = await AnswerAsync(postgres, (resolved.ServerName, resolved.DisplayName), filter, cursor, limit, cancellationToken);
+            var answer = await AnswerAsync(postgres, (resolved.ServerName, resolved.DisplayName), filter, cursor, limit, as_of is null, cancellationToken);
             return McpResponseBudget.CapArrayInReply(
                 answer, "events", "newest events kept, newest first", "events",
                 static _ => "Call again with before set to next_before and as_of set to window_end to read the older ones.",
@@ -101,13 +101,13 @@ public sealed class DarlingMcpAgentActivityTools
 
     /// <summary>The answer of the tool and of the web page. With no <paramref name="server"/> it covers every server and has no window notice.</summary>
     internal static async Task<string> AnswerAsync(
-        NpgsqlDataSource postgres, (string StorageName, string DisplayName)? server, AgentActivityFilter filter, AgentActivityCursor? cursor, int limit,
+        NpgsqlDataSource postgres, (string StorageName, string DisplayName)? server, AgentActivityFilter filter, AgentActivityCursor? cursor, int limit, bool endsNow,
         CancellationToken cancellationToken)
     {
         var rows = await DarlingAgentActivityReader.ReadPageAsync(postgres, filter, cursor, limit + 1, McpCommandDeadlines.ReadSeconds, cancellationToken);
         if (rows.Count == 0)
         {
-            return await EmptyAsync(postgres, server, filter, cursor is not null, cancellationToken);
+            return await EmptyAsync(postgres, server, filter, cursor is not null, endsNow, cancellationToken);
         }
 
         var page = rows.Take(limit).ToList();
@@ -206,7 +206,7 @@ public sealed class DarlingMcpAgentActivityTools
 
     /// <summary>The engine's gap first, then no mark, then whether the collector watched the window.</summary>
     private static async Task<string> EmptyAsync(
-        NpgsqlDataSource postgres, (string StorageName, string DisplayName)? server, AgentActivityFilter filter, bool olderThanCursor, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, (string StorageName, string DisplayName)? server, AgentActivityFilter filter, bool olderThanCursor, bool endsNow, CancellationToken cancellationToken)
     {
         if (server is { } known
             && await DarlingEngineCapability.NotCollectedStatusAsync(postgres, filter.ServerId!.Value, known.DisplayName, Collector, cancellationToken) is { } notCollected)
@@ -214,7 +214,7 @@ public sealed class DarlingMcpAgentActivityTools
             return notCollected;
         }
 
-        var nothing = DarlingAgentActivityReader.NothingStoredText(filter, olderThanCursor);
+        var nothing = DarlingAgentActivityReader.NothingStoredText(filter, olderThanCursor, endsNow: endsNow);
         var marks = await DarlingAgentPermissionReader.CountMarksAsync(postgres, filter.ServerId, null, McpCommandDeadlines.ReadSeconds, cancellationToken);
         if (server is not { } s)
         {

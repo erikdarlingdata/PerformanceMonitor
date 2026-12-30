@@ -73,6 +73,9 @@ public sealed record AgentGrant(
     /// <summary>True for a row that says how a scope was read. It is not a grant.</summary>
     public bool IsScopeMarker => RowType is Unread or NoDatabaseUser;
 
+    /// <summary>True for a role or a permission. The login, its name and state, and a database user are what holds them (#14135).</summary>
+    public bool IsRoleOrPermission => RowType is ServerRole or ServerPermission or DatabaseRole or DatabasePermission;
+
     private bool IsGranted => PermissionState is "GRANT" or "GRANT_WITH_GRANT_OPTION";
 
     /// <summary>sysadmin, CONTROL SERVER or db_owner.</summary>
@@ -86,7 +89,15 @@ public sealed record AgentGrant(
         RowType is ServerRole or DatabaseRole or LoginEnabled
         || (RowType is ServerPermission or DatabasePermission && IsGranted);
 
-    /// <summary>The grant as one line of text, for an alert.</summary>
+    /// <summary>A plain grant is the permission's name alone. Any other state, such as DENY, comes before it.</summary>
+    private string Permission => PermissionState switch
+    {
+        "GRANT" => PermissionName,
+        "GRANT_WITH_GRANT_OPTION" => $"{PermissionName} with grant option",
+        _ => $"{PermissionState} {PermissionName}",
+    };
+
+    /// <summary>The grant as one line of text, for an alert, a list and the MCP tools.</summary>
     public string Describe()
     {
         var where = DatabaseName.Length == 0 ? "" : $" in database {DatabaseName}";
@@ -102,7 +113,7 @@ public sealed record AgentGrant(
             Absent => "not in the catalog",
             NoDatabaseUser => $"no user{where}",
             Unread => DatabaseName.Length == 0 ? "server permissions could not be read" : $"permissions{where} could not be read",
-            _ => $"{PermissionState} {PermissionName}{(target.Length == 0 ? "" : $" on {target}")}{where}",
+            _ => $"{Permission}{(target.Length == 0 ? "" : $" on {target}")}{where}",
         };
     }
 }

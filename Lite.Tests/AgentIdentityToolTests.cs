@@ -234,7 +234,7 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         Assert.Equal((2, "alpha", "beta"), (answer.GetProperty("identity_count").GetInt32(), Text(rows[0], "server_name"), Text(rows[1], "server_name")));
         Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("capture_time").ValueKind);
         Assert.Equal(identity.IdentityId.ToString(CultureInfo.InvariantCulture), Text(rows[0], "identity_id"));
-        Assert.Equal((4, true), (rows[0].GetProperty("grant_count").GetInt32(), rows[0].GetProperty("grants_truncated").GetBoolean()));
+        Assert.Equal((3, true), (rows[0].GetProperty("grant_count").GetInt32(), rows[0].GetProperty("grants_truncated").GetBoolean()));
         Assert.Equal(["database_role", "principal"], rows[0].GetProperty("grants").EnumerateArray().Select(static g => Text(g, "row_type")));
         var unread = Assert.Single(rows[0].GetProperty("unread_databases").EnumerateArray());
         Assert.Equal(("secret", false), (Text(unread, "database"), unread.GetProperty("carried").GetBoolean()));
@@ -243,6 +243,48 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         var own = await MarkAsync("agent", _alpha);
         var alpha = await _store.ReadPermissionsAsync([new AgentIdentityServer(_alpha, "alpha")], _alpha, 10, 10);
         Assert.Equal(own.IdentityId, Assert.Single(alpha.Identities).Mark.Identity.IdentityId);
+    }
+
+    /// <summary>#14135: the login, its name and state, and its database user are listed and not counted, so a full list is not called cut.</summary>
+    [Fact]
+    public async Task TheGrantCount_LeavesOutTheLoginAndUserRows()
+    {
+        var identity = await MarkAsync("agent", _alpha);
+        Capture(identity, _now.AddDays(-1), Login, new(AgentGrant.LoginEnabled), new(AgentGrant.LoginName, ObjectName: "agent"), User,
+            Reader, Select, new(AgentGrant.ServerRole, ObjectName: "dbcreator"),
+            new(AgentGrant.ServerPermission, PermissionName: "VIEW SERVER STATE", PermissionState: "GRANT"));
+
+        async Task<(int, int, bool)> ReadAsync(int limit)
+        {
+            var row = Assert.Single((await _store.ReadPermissionsAsync([new AgentIdentityServer(_alpha, "alpha")], _alpha, 10, limit)).Identities);
+            return (row.GrantCount, row.Grants.Count, row.GrantsTruncated);
+        }
+
+        Assert.Equal((4, 8, false), await ReadAsync(100));
+        Assert.Equal((4, 5, true), await ReadAsync(5));
+    }
+
+    /// <summary>#14135: a list that has every role and lacks a login row is reported as cut, with the grants still whole.</summary>
+    [Fact]
+    public async Task ACutLoginRow_IsReported_WhenEveryRoleIsListed()
+    {
+        var identity = await MarkAsync("agent", _alpha);
+
+        async Task<(int, int, bool, bool?)> ReadAsync(int limit)
+        {
+            var row = Assert.Single(Parse(await McpAgentPermissionTools.GetAgentPermissions(_data, _servers, "alpha", limit)).GetProperty("identities").EnumerateArray());
+            return (row.GetProperty("grant_count").GetInt32(), row.GetProperty("grants").GetArrayLength(), row.GetProperty("grants_truncated").GetBoolean(),
+                row.TryGetProperty("rows_truncated", out var cut) ? cut.GetBoolean() : null);
+        }
+
+        AgentGrant[] login = [Login, new(AgentGrant.LoginEnabled), new(AgentGrant.LoginName, ObjectName: "agent")];
+        Capture(identity, _now.AddDays(-2), [.. login, new AgentGrant(AgentGrant.ServerRole, ObjectName: "sysadmin"), new AgentGrant(AgentGrant.NoDatabaseUser, "hr")]);
+        Assert.Equal((1, 1, false, (bool?)true), await ReadAsync(1));
+        Assert.Equal((1, 4, false, (bool?)false), await ReadAsync(4));
+
+        Capture(identity, _now.AddDays(-1), login);
+        Assert.Equal((0, 1, false, (bool?)true), await ReadAsync(1));
+        Assert.Equal((0, 3, false, (bool?)false), await ReadAsync(3));
     }
 
     [Fact]
@@ -320,11 +362,13 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
 
         Sample("bot", _now.AddHours(-1));
         await model.PickAsync(model.Servers[1]);
+        Assert.Equal("No agent identity is marked on alpha.", model.IdentitiesEmptyText);
+        Assert.Equal("No agent identity is marked on alpha.", model.ChangesEmptyText);
         await model.MarkAsync(Assert.Single(model.Suggestions!), AgentIdentitiesViewModel.MarkKinds[0], "");
         Assert.StartsWith("Marked bot.", model.Status, StringComparison.Ordinal);
         Assert.Empty(model.Suggestions!);
         var row = Assert.Single(model.Identities!);
-        Assert.Equal(("bot", "login", "No capture yet"), (row.Identity, row.Kind, row.State));
+        Assert.Equal(("bot", "Login", "No capture yet"), (row.Identity, row.Kind, row.State));
         Assert.Equal("No capture is stored yet, so changes are unknown.", model.ChangesEmptyText);
 
         Assert.Contains("on alpha?", AgentIdentitiesViewModel.UnmarkQuestion(row), StringComparison.Ordinal);
@@ -354,9 +398,17 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         var mark = Assert.Single(await _store.ListAsync());
         Assert.Equal((AgentIdentity.ContainedUser, "worker", (int?)_alpha), (mark.Identity.Kind, mark.Identity.PrincipalName, mark.ServerId));
         Assert.Equal([2, 171], mark.Identity.Sid!);
-        Assert.Equal("contained_user", Assert.Single(model.Identities!).Kind);
+        Assert.Equal("Contained user", Assert.Single(model.Identities!).Kind);
         Assert.Empty(model.Suggestions!);
     }
+
+    /// <summary>#14135: the lists and the kind picker show words, and the three kinds stay apart.</summary>
+    [Theory]
+    [InlineData(AgentIdentity.Login, "Login")]
+    [InlineData(AgentIdentity.UserWithoutLogin, "User without login")]
+    [InlineData(AgentIdentity.ContainedUser, "Contained user")]
+    public void AKind_IsShownInWords(string kind, string label) =>
+        Assert.Equal((label, label), (AgentIdentityViewRow.KindLabel(kind), new MarkKindChoice(kind).ToString()));
 
     [Fact]
     public async Task TheViewModel_MarksNothingOnARemovedServer_AndARefreshDropsItFromThePicker()
@@ -429,6 +481,36 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         Assert.False(model.Failed);
         Assert.Equal("", model.Status);
         Assert.Empty(model.Identities!);
+    }
+
+    /// <summary>#14135: a listed login row is not counted, so the count alone does not show that a permission was left out.</summary>
+    [Fact]
+    public async Task TheViewModel_SaysThatGrantsAreCut_WhenAListedRowIsNotCounted()
+    {
+        var identity = await MarkAsync("agent", _alpha);
+        var permissions = Enumerable.Range(0, AgentIdentitiesViewModel.MaxGrants).Select(static i => new AgentGrant(
+            AgentGrant.DatabasePermission, "app", "SELECT", "GRANT", "OBJECT_OR_COLUMN", "dbo", "t" + i.ToString(CultureInfo.InvariantCulture)));
+        Capture(identity, _now.AddDays(-1), [Login, .. permissions]);
+
+        var model = Model();
+        await model.LoadAsync();
+        Assert.Equal((AgentIdentitiesViewModel.MaxGrants, AgentIdentitiesViewModel.MaxGrants), (Assert.Single(model.Identities!).Grants, model.Grants!.Count));
+        Assert.Equal("Shows only part of the grants. Pick one server to see more.", model.CutText);
+    }
+
+    /// <summary>#14135: every role is listed and the database user is not, so the window still says that the list is cut.</summary>
+    [Fact]
+    public async Task TheViewModel_SaysThatLoginAndUserRowsAreCut_WhenEveryRoleIsListed()
+    {
+        var identity = await MarkAsync("agent", _alpha);
+        var roles = Enumerable.Range(1, AgentIdentitiesViewModel.MaxGrants - 1).Select(static i => new AgentGrant(
+            AgentGrant.DatabaseRole, "app", ObjectName: "r" + i.ToString(CultureInfo.InvariantCulture)));
+        Capture(identity, _now.AddDays(-1), [Login, User, .. roles]);
+
+        var model = Model();
+        await model.LoadAsync();
+        Assert.Equal((AgentIdentitiesViewModel.MaxGrants - 1, AgentIdentitiesViewModel.MaxGrants), (Assert.Single(model.Identities!).Grants, model.Grants!.Count));
+        Assert.Equal("Shows only part of the login and user rows. Pick one server to see more.", model.CutText);
     }
 
     [Fact]

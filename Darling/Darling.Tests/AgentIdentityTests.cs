@@ -25,6 +25,14 @@ namespace Darling.Tests;
 /// <summary>#14039: the comparison of two captures of an agent identity's grants.</summary>
 public sealed class AgentPermissionDiffTests
 {
+    /// <summary>#14135: the catalog's word for the state is not shown for a grant. A DENY keeps its word.</summary>
+    [Theory]
+    [InlineData("GRANT", "EXECUTE on dbo.p in database app")]
+    [InlineData("GRANT_WITH_GRANT_OPTION", "EXECUTE with grant option on dbo.p in database app")]
+    [InlineData("DENY", "DENY EXECUTE on dbo.p in database app")]
+    public void APermission_IsDescribedInWords(string state, string expected) =>
+        Assert.Equal(expected, new AgentGrant(AgentGrant.DatabasePermission, "app", "EXECUTE", state, "OBJECT_OR_COLUMN", "dbo", "p").Describe());
+
     private static AgentGrant Select(string table, int id = 1) =>
         new(AgentGrant.DatabasePermission, "app", "SELECT", "GRANT", "OBJECT_OR_COLUMN", "dbo", table, MajorId: id);
 
@@ -156,7 +164,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await CaptureAsync(connection, identity, Start.AddDays(3), ct, Login, Reader, writer, owner);
         var fired = await PassAsync(Start.AddDays(3));
         Assert.Equal(AlertSeverityLevel.Critical, Assert.Single(fired, o => o.MetricName == DarlingSelfAlertEvaluator.AgentEscalationMetric).Severity);
-        Assert.Single(fired, o => o.MetricName == DarlingSelfAlertEvaluator.AgentAdministrativeGrantMetric);
+        var standing = Assert.Single(fired, o => o.MetricName == DarlingSelfAlertEvaluator.AgentAdministrativeGrantMetric);
+        Assert.Contains("Finding: Holds database role db_owner in database app.", standing.DetailText, StringComparison.Ordinal);
         evaluator = harness.Build();
         Assert.Empty(await PassAsync(Start.AddDays(9)));
         Assert.Equal(DarlingSelfAlertEvaluator.AgentAdministrativeGrantMetric, Assert.Single(await PassAsync(Start.AddDays(10))).MetricName);
@@ -757,10 +766,10 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         await CaptureAsync(connection, fleetMark, Start.AddHours(1), ct,
             [Login, owner, select, hidden, .. Enumerable.Range(1, 5).Select(static n => new AgentGrant(AgentGrant.NoDatabaseUser, $"a{n}"))]);
 
-        /* One grant fits: the administrative one is listed and the count still says three. A database without the user is no grant. */
+        /* One grant fits: the administrative one is listed and the count still says two. The login and a database without the user are no grants. */
         var held = Assert.Single((await ReadAsync(limit: 1))["identities"]!.AsArray())!;
         Assert.Equal("2026-03-02T13:00:00", ((string?)held["capture_time"])![..19]);
-        Assert.Equal((3L, true), ((long)held["grant_count"]!, (bool)held["grants_truncated"]!));
+        Assert.Equal((2L, true), ((long)held["grant_count"]!, (bool)held["grants_truncated"]!));
         var whole = Assert.Single((await ReadAsync(limit: 3))["identities"]!.AsArray())!;
         Assert.Equal(["db_owner", "0x01", "t"], whole["grants"]!.AsArray().Select(static g => (string?)g!["object_name"]));
         Assert.False((bool)whole["grants_truncated"]!);
@@ -774,6 +783,53 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         var both = (await ReadAsync(ServerName))["identities"]!.AsArray();
         Assert.Equal([("agent", (long?)ownId), ("other", null)],
             both.Select(static i => ((string?)i!["principal_name"], i["capture_time"] is null ? null : (long?)i["identity_id"])));
+    });
+
+    /// <summary>#14135: the login, its name and state, and its database user are listed and not counted, so a full list is not called cut.</summary>
+    [Fact]
+    public Task TheGrantCount_LeavesOutTheLoginAndUserRows() => RunAsync(async (store, connection, ct) =>
+    {
+        await RegisterAsync(connection, ct);
+        await AgentIdentityStore.MarkAsync(store, null, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        var identity = Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct));
+        await CaptureAsync(connection, identity, Start, ct, Login, new(AgentGrant.LoginEnabled), new(AgentGrant.LoginName, ObjectName: "agent"),
+            new(AgentGrant.DatabaseUser, "app", ObjectName: "agent"), Reader, new(AgentGrant.ServerRole, ObjectName: "dbcreator"),
+            new(AgentGrant.ServerPermission, PermissionName: "VIEW SERVER STATE", PermissionState: "GRANT"),
+            new(AgentGrant.DatabasePermission, "app", "SELECT", "GRANT", "DATABASE"));
+
+        async Task<(long, int, bool)> ReadAsync(int limit)
+        {
+            var row = Assert.Single((await DarlingAgentPermissionReader.ReadPermissionsAsync(store, ServerId, 10, limit, 30, ct)).Identities);
+            return (row.GrantCount, row.Grants.Count, row.GrantsTruncated);
+        }
+
+        Assert.Equal((4L, 8, false), await ReadAsync(100));
+        Assert.Equal((4L, 5, true), await ReadAsync(5));
+    });
+
+    /// <summary>#14135: a list that has every role and lacks a login row is reported as cut, with the grants still whole.</summary>
+    [Fact]
+    public Task ACutLoginRow_IsReported_WhenEveryRoleIsListed() => RunAsync(async (store, connection, ct) =>
+    {
+        await RegisterAsync(connection, ct);
+        await AgentIdentityStore.MarkAsync(store, null, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        var identity = Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct));
+
+        async Task<(long, int, bool?, bool?)> ReadAsync(int limit)
+        {
+            var row = Assert.Single(JsonNode.Parse(await DarlingMcpAgentPermissionTools.GetAgentPermissions(store, ServerName, limit, ct))!["identities"]!.AsArray())!;
+            return ((long)row["grant_count"]!, row["grants"]!.AsArray().Count, (bool?)row["grants_truncated"], (bool?)row["rows_truncated"]);
+        }
+
+        AgentGrant[] login = [Login, new(AgentGrant.LoginEnabled), new(AgentGrant.LoginName, ObjectName: "agent")];
+        await CaptureAsync(connection, identity, Start, ct,
+            [.. login, new AgentGrant(AgentGrant.ServerRole, ObjectName: "sysadmin"), new AgentGrant(AgentGrant.NoDatabaseUser, "hr")]);
+        Assert.Equal((1L, 1, (bool?)false, (bool?)true), await ReadAsync(1));
+        Assert.Equal((1L, 4, (bool?)false, (bool?)false), await ReadAsync(4));
+
+        await CaptureAsync(connection, identity, Start.AddHours(1), ct, login);
+        Assert.Equal((0L, 1, (bool?)false, (bool?)true), await ReadAsync(1));
+        Assert.Equal((0L, 3, (bool?)false, (bool?)false), await ReadAsync(3));
     });
 
     /// <summary>#14040: the changes tool and the page body over one store: the window, the identity, the order, the limit and the alerts.</summary>
