@@ -523,6 +523,7 @@ GROUP BY s.server_id";
             });
         }
 
+        DarlingServer.NameApart(servers);
         await AttachSameMachineAsync(servers, cancellationToken);
         await AttachAwsRdsAsync(servers, cancellationToken);
         await AttachCloudSqlAsync(servers, cancellationToken);
@@ -906,6 +907,13 @@ WHERE server_id = $1";
     /// (<see cref="ComputeServerId"/> hashes it).</summary>
     private static string StorageKeyOf(MonitoredServerRow row) =>
         ServerIdHelper.BuildStorageName(row.Host, row.Database, row.ReadOnlyIntent, row.Engine, row.Port);
+
+    /// <summary>The registered servers as a server picker names them (#14110), in the order given.</summary>
+    internal static List<(int ServerId, string Name)> PickerServers(IReadOnlyList<MonitoredServerRow> rows)
+    {
+        var labels = ServerPickerLabels.Of(rows.Select(r => (r.Name, StorageKeyOf(r))).ToList());
+        return rows.Select((r, i) => (r.ServerId, labels[i])).ToList();
+    }
 
     /// <summary>The row as the name matcher reads it: the stored name an alert rule's scope is compared with, and the display name.</summary>
     internal static RegisteredServer RegisteredServerOf(MonitoredServerRow row) => new(row.ServerId, StorageKeyOf(row), row.Name);

@@ -36,6 +36,9 @@ public partial class JobHistoryTab : UserControl
     /// <c>MainWindow.AlertEngine.cs</c>, beside the engine editions it resolves a server's edition from. Null offers none, so the rows
     /// alone name the servers.</summary>
     internal Func<IReadOnlyDictionary<int, string>>? OfferedServers { get; set; }
+
+    /// <summary>The configured servers' addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, string>>? ServerAddresses { get; set; }
     private Func<IReadOnlyDictionary<int, ServerClock>>? _openTabClocks;
     private DataGridFilterManager<JobHistoryRow>? _filterManager;
     private readonly ScopedLoadGenerations _loads = new();
@@ -631,12 +634,12 @@ public partial class JobHistoryTab : UserControl
         var offered = ServerFilterComboBox.Items
             .OfType<ComboBoxItem>()
             .Skip(1)
-            .Where(i => int.TryParse(i.Tag?.ToString(), out _) && i.Content is string)
-            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!, System.Globalization.CultureInfo.InvariantCulture), (string)i.Content));
+            .Where(i => int.TryParse(i.Tag?.ToString(), out _) && (i.DataContext ?? i.Content) is string)
+            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!, System.Globalization.CultureInfo.InvariantCulture), (string)(i.DataContext ?? i.Content)));
         var currentSelection = ServerFilterComboBox.SelectedIndex > 0
             ? (ServerFilterComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString()
             : null;
-        JobHistoryFilterChoices.ServerChoice? selected = GetSelectedServerId() is int selectedId && ServerFilterComboBox.SelectedItem is ComboBoxItem { Content: string selectedName }
+        JobHistoryFilterChoices.ServerChoice? selected = GetSelectedServerId() is int selectedId && ServerFilterComboBox.SelectedItem is ComboBoxItem picked && (picked.DataContext ?? picked.Content) is string selectedName
             ? new JobHistoryFilterChoices.ServerChoice(selectedId, selectedName)
             : null;
         var servers = JobHistoryFilterChoices.MergeServers(
@@ -648,19 +651,22 @@ public partial class JobHistoryTab : UserControl
             .Select(i => i.Tag?.ToString())
             .ToList();
 
+        /* The item keeps the plain name in DataContext, because the next read merges by it. */
+        var labels = JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke());
         var newIds = servers.Select(s => s.ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
-        if (newIds.SequenceEqual(existingIds)) return;
+        if (newIds.SequenceEqual(existingIds) && labels.SequenceEqual(ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Content))) return;
 
         ServerFilterComboBox.SelectionChanged -= Filter_SelectionChanged;
 
         while (ServerFilterComboBox.Items.Count > 1)
             ServerFilterComboBox.Items.RemoveAt(1);
 
-        foreach (var (serverId, serverName) in servers)
+        foreach (var ((serverId, serverName), label) in servers.Zip(labels))
         {
             ServerFilterComboBox.Items.Add(new ComboBoxItem
             {
-                Content = serverName,
+                Content = label,
+                DataContext = serverName,
                 Tag = serverId.ToString(System.Globalization.CultureInfo.InvariantCulture)
             });
         }

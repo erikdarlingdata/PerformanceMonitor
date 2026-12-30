@@ -53,7 +53,7 @@ public sealed partial class ViewerDataService
     /// </summary>
     public async Task<ViewerRouteScopeInputs> GetNotificationRouteScopeInputsAsync(CancellationToken cancellationToken = default)
     {
-        var servers = (await GetMonitoredServersAsync(cancellationToken)).Select(s => (s.ServerId, s.Name)).ToList();
+        var servers = PickerServers(await GetMonitoredServersAsync(cancellationToken));
         try
         {
             var tags = await GetServerTagsAsync(cancellationToken);

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Viewer;
@@ -43,6 +44,25 @@ public sealed class ViewerAlertHistoryServerFilterTests
             tab.PopulateServerFilter([Row(2, "beta")]);
 
             Assert.Equal(["All Servers", "alpha", "beta"], Names(tab));
+            Assert.Equal(2, tab.GetSelectedServerId());
+        });
+    }
+
+    /// <summary>#14110: the second read has rows of one of the two servers only, and still merges by the plain name.</summary>
+    [Fact]
+    public void TwoServersWithOneName_GetTheirAddresses_AndTheAddressesStay()
+    {
+        StaTestThread.Run(() =>
+        {
+            var tab = new AlertsHistoryTab { ServerAddresses = () => new Dictionary<int, string> { [1] = "host-a", [2] = "host-b" } };
+            tab.PopulateServerFilter([Row(1, "Prod")]);
+            Assert.Equal(["All Servers", "Prod"], Names(tab));
+
+            tab.PopulateServerFilter([Row(1, "Prod"), Row(2, "Prod")]);
+            tab.ServerFilterComboBox.SelectedIndex = 2;
+            tab.PopulateServerFilter([Row(2, "Prod")]);
+
+            Assert.Equal(["All Servers", "Prod (host-a)", "Prod (host-b)"], Names(tab));
             Assert.Equal(2, tab.GetSelectedServerId());
         });
     }

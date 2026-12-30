@@ -473,6 +473,7 @@ public partial class MainWindow : Window
         /* The Alerts tab is a self-loading control (all-servers by default); give it the store and let
            it surface load/dismiss/mute outcomes on the shared status bar. */
         AlertsHistoryContent.Initialize(_dataService);
+        AlertsHistoryContent.ServerAddresses = JobHistoryContent.ServerAddresses = () => _fleet.All.ToDictionary(s => s.ServerId, s => s.ServerName);
         AlertsHistoryContent.FullChainOpener = FullChainOpenerFor;
         AlertsHistoryContent.DetailWindowSizeStore = new AlertDetailWindow.SettingsSizeStore(_appSettingsStore);
 

@@ -138,6 +138,17 @@ VALUES (1, 'flag-a', 'flag-a-host', 'integrated', TRUE, 'sqlserver'),
                 var servers = await viewer.GetManagedServersAsync(ct);
                 Assert.Equal(5, servers.Count);
                 Assert.All(servers, s => Assert.Empty(s.SameMachineAs));
+
+                /* #14110: both server reads name two servers with one display name apart. */
+                await ExecAsync(owner, @"
+UPDATE config.config_monitored_servers SET name = 'Same' WHERE server_id IN (4, 5);
+UPDATE collect.servers SET display_name = 'Same' WHERE server_id IN (4, 5)", ct);
+                foreach (var list in new[] { await viewer.GetManagedServersAsync(ct), await viewer.GetServersAsync(ct) })
+                {
+                    var same = list.Where(s => s.ServerId is 4 or 5).ToList();
+                    Assert.Equal(2, same.Count);
+                    Assert.All(same, s => Assert.Equal($"Same ({s.ServerName})", s.ToString()));
+                }
             }
 
         }
