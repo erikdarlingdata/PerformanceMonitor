@@ -89,6 +89,7 @@ tr.alert-dismissed { opacity: 0.55; font-style: italic; }
 .feedback-form textarea { width: 100%; max-width: 640px; }
 .tag-status { margin-top: 6px; font-size: 12px; opacity: 0.9; }
 .tag-input { width: 100%; max-width: 420px; }
+select.tag-input { max-width: 520px; }
 /* #6159: without this look a field draws as the browser's own control. */
 .tag-input, .mute-input, .refresh-select {
   padding: 0.3rem 0.5rem;

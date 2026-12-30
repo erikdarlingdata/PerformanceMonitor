@@ -183,6 +183,17 @@ public sealed class WebServerFirstReadsTests
     }
 
     [Fact]
+    public void TheHeading_CarriesTheAddress_OnlyWhenAnotherServerHasTheSameName()
+    {
+        if (!TryRun("sharedNames", out var r)) return;
+        var titles = r.GetProperty("titles");
+        Assert.Equal("Sales Reporting (sql-a.example.com)", titles.GetProperty("sql-a.example.com").GetString());
+        Assert.Equal("Sales Reporting (sql-b.example.com)", titles.GetProperty("sql-b.example.com").GetString());
+        Assert.Equal("Billing", titles.GetProperty("sql-c.example.com").GetString());
+        Assert.Equal("Sales Reporting (sql-a.example.com)", r.GetProperty("fromKeptCard").GetString());
+    }
+
+    [Fact]
     public void ADrawAfterTheCard_HandsTheTabTheCardsEngineEdition_AndADrawWithoutOneHandsItNone()
     {
         // #12569: the Server Properties panel's loading tiles resolve their engine rules against this.

@@ -50,6 +50,8 @@ const writes = [];
 let listReads = 0;
 let canEdit = true;
 let entries = [];
+/* The registry rows a scenario serves in place of the usual ones. */
+let registry = null;
 let writeReply = (req) => ({ status: 200, body: { status: "created", id: 1 } });
 const confirms = [];
 window.confirm = (m) => { confirms.push(m); return true; };
@@ -64,7 +66,7 @@ globalThis.fetch = async (url, init) => {
   }
   let body = {};
   if (u.startsWith("/api/session")) body = { can_edit: canEdit };
-  else if (u.startsWith("/api/admin/servers")) body = { servers: [{ server_id: 7, server_name: "srv-a", display_name: "Server A" }, { server_id: 9, server_name: "srv-b" }, { server_id: 11, server_name: "10.0.0.1", display_name: "Twin" }, { server_id: 12, server_name: "10.0.0.2", display_name: "Twin" }] };
+  else if (u.startsWith("/api/admin/servers")) body = { servers: registry || [{ server_id: 7, server_name: "srv-a", display_name: "Server A" }, { server_id: 9, server_name: "srv-b" }, { server_id: 11, server_name: "10.0.0.1", display_name: "Twin" }, { server_id: 12, server_name: "10.0.0.2", display_name: "Twin" }] };
   else if (u.includes("/get_known_patterns")) { listReads++; body = { entries_returned: entries.length, known_patterns: entries }; }
   return { status: 200, ok: true, text: async () => JSON.stringify(body) };
 };
@@ -306,6 +308,21 @@ try {
       out.writes = writes.map((w) => ({ method: w.method, url: w.url, contentType: w.contentType }));
       out.confirmAsked = confirms.length;
       out.rowsAfter = bodyRows(main).length;
+    },
+    async disabledServer() {
+      registry = [
+        { server_id: 1, server_name: "sql-a.example.com", display_name: "Sales Reporting", status: "Enabled" },
+        { server_id: 2, server_name: "sql-b.example.com", display_name: "Sales Reporting", status: "Disabled" },
+        { server_id: 3, server_name: "sql-c.example.com", display_name: "Billing", status: "Enabled" },
+      ];
+      const main = newMain(); await page.renderKnownPatterns(main);
+      button(main, "New Known Pattern").fire("click");
+      const box = field(main, "server_id");
+      const textOf = (value) => box.children.find((o) => o.attrs.value === value).textContent;
+      out.texts = ["1", "2", "3"].map(textOf);
+      out.openTitleIsPick = box.attrs.title === textOf("");
+      type(main, "server_id", "2");
+      out.changedTitleIsPick = box.attrs.title === textOf("2");
     },
     async readOnly() {
       canEdit = false;

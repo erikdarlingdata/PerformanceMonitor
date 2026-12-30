@@ -287,6 +287,19 @@ public sealed class KnownPatternsPageBehaviourTests
         Assert.Equal(message, r.GetProperty("message").GetString());
     }
 
+    /// <summary>#14148: the server list marks a disabled server, and the box's tooltip is the picked server's whole text.</summary>
+    [Fact]
+    public void TheServerList_MarksADisabledServer_AndItsTooltipFollowsThePick()
+    {
+        var r = Run("disabledServer");
+
+        var texts = r.GetProperty("texts").EnumerateArray().Select(x => x.GetString()!).ToArray();
+        Assert.Equal(new[] { false, true, false }, texts.Select(t => t.EndsWith("(disabled)", StringComparison.Ordinal)));
+        Assert.Contains("sql-b.example.com", texts[1], StringComparison.Ordinal);
+        Assert.True(r.GetProperty("openTitleIsPick").GetBoolean());
+        Assert.True(r.GetProperty("changedTitleIsPick").GetBoolean());
+    }
+
     /// <summary>#12950: the box holds minutes, so an expiry nobody changed is sent with the stored seconds.</summary>
     [Fact]
     public void AnUntouchedExpiry_IsSentAsStored()
