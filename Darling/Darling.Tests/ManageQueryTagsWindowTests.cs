@@ -77,10 +77,10 @@ public sealed class ManageQueryTagsWindowTests
 
                     Press(save);
                     Assert.False(window.WorkArea.IsEnabled, "the save did not start: " + window.StatusText.Text);
+                    System.Windows.Input.FocusManager.SetFocusedElement(window, null);
                     await held.RollbackAsync(ct);
                 }
 
-                System.Windows.Input.FocusManager.SetFocusedElement(window, null);
                 await UntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny, "the save to finish");
                 Assert.Same(end, System.Windows.Input.FocusManager.GetFocusedElement(window));
             }
