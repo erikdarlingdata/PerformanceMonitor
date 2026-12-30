@@ -16,14 +16,14 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>What a registration knows about the session files of one instance (#14144).</summary>
 /// <param name="Instance">The instance's name, empty when it reports none.</param>
 /// <param name="Bookmark">The read's position, as <see cref="AgentActivityCollector.Bookmark"/> writes it.</param>
-/// <param name="NewestEvent">The UTC time of the newest event of this instance that the registration stored.</param>
 /// <param name="Periods">Which marked logins were in force in which of its files, oldest first.</param>
 /// <param name="Left">The events that the reads passed and left to other registrations, null for none (#14164).</param>
-/// <param name="RereadTo">The position a second read has to pass, null when none is under way. Events before it can be stored already.</param>
+/// <param name="RereadTo">The position a second read, or one that could not resume, has to pass. Null when none is under way. Events before it can be stored already.</param>
 /// <param name="HasMore">The last read stopped at its cap, so the files hold events that no read has reached (#14164).</param>
+/// <param name="IsFirstRead">No read has reached the end of the files yet. The registration can have stored their events before it had this entry (#14169).</param>
 public sealed record AgentActivityReplica(
-    string Instance, string? Bookmark, DateTime? NewestEvent, IReadOnlyList<AgentLoginPeriod> Periods,
-    AgentActivityLeft? Left = null, string? RereadTo = null, bool HasMore = false)
+    string Instance, string? Bookmark, IReadOnlyList<AgentLoginPeriod> Periods,
+    AgentActivityLeft? Left = null, string? RereadTo = null, bool HasMore = false, bool IsFirstRead = false)
 {
     /// <summary>
     /// This entry as the next read starts from it (#14164). When a registration stopped reading the instance before it passed the events left
@@ -36,15 +36,16 @@ public sealed record AgentActivityReplica(
         ArgumentNullException.ThrowIfNull(bookmarkOf);
         ArgumentNullException.ThrowIfNull(readers);
         var rereadTo = HasPassed(Bookmark, RereadTo) ? null : RereadTo;
+        var next = this with { RereadTo = rereadTo, IsFirstRead = IsFirstRead && (Bookmark is null || HasMore) };
         if (Left is not { } left)
         {
-            return this with { RereadTo = rereadTo };
+            return next;
         }
 
         var behind = left.ServerIds.Where(id => !HasPassed(bookmarkOf(id), left.To)).ToList();
-        return behind.Count == 0 ? this with { Left = null, RereadTo = rereadTo }
-            : behind.All(readers.Contains) ? this with { RereadTo = rereadTo }
-            : this with { Bookmark = left.From, Left = null, RereadTo = rereadTo ?? Bookmark };
+        return behind.Count == 0 ? next with { Left = null }
+            : behind.All(readers.Contains) ? next
+            : next with { Bookmark = left.From, Left = null, RereadTo = rereadTo ?? Bookmark };
     }
 
     private static bool HasPassed(string? bookmark, string? position) =>
@@ -108,5 +109,5 @@ public sealed class AgentActivityReplicas
         }
     }
 
-    private static AgentActivityReplica Empty(string instance) => new(instance, null, null, []);
+    private static AgentActivityReplica Empty(string instance) => new(instance, null, [], IsFirstRead: true);
 }

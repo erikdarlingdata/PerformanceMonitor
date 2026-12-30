@@ -73,7 +73,7 @@ public sealed class ObjectUsageWarmTests : IClassFixture<SharedDuckDbFixture>, I
 
     private string TextOf(int queryId) => $"SELECT * FROM dbo.vWarm{queryId}_{_tag} WHERE a = 1";
 
-    private async Task InsertStatementAsync(int queryId, DateTime collected, DateTime intervalStart, int executions = 1)
+    private async Task InsertStatementAsync(int queryId, DateTime collected, DateTime intervalStart, int executions = 1, string? text = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         using var connection = _duckDb.CreateConnection();
@@ -85,7 +85,7 @@ public sealed class ObjectUsageWarmTests : IClassFixture<SharedDuckDbFixture>, I
             VALUES ($1,$2,$3,$4,$5,$6,1,'Regular','Adhoc',$7,$8,$9,$10,$10,$11)";
         void P(object? v) => cmd.Parameters.Add(new DuckDBParameter { Value = v ?? DBNull.Value });
         P(_nextId--); P(collected); P(_serverId); P(ServerName); P(Database); P(queryId); P(executions); P(collected); P(801); P(intervalStart);
-        P(TextOf(queryId));
+        P(text ?? TextOf(queryId));
         await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
@@ -137,6 +137,27 @@ public sealed class ObjectUsageWarmTests : IClassFixture<SharedDuckDbFixture>, I
         Assert.Equal(Statements, cold.Scans);
         Assert.Equal(Statements, WarmViews(first).Count);
         Assert.Equal(withoutTheWarm.GetProperty("objects").GetRawText(), first.GetProperty("objects").GetRawText());
+    }
+
+    /// <summary>#14155: one id has two texts in one slice and a third text in an older one.</summary>
+    [Fact]
+    public async Task AReusedQueryId_HasEachOfItsTextsParsedByTheWarm_AndNoneByTheFirstCall()
+    {
+        await InsertStatementAsync(700, _interval.AddMinutes(10), _interval);
+        await InsertStatementAsync(700, _interval.AddMinutes(80), _interval.AddHours(1), text: TextOf(701));
+        var older = _interval.AddDays(-20);
+        await InsertStatementAsync(700, older.AddMinutes(10), older, text: TextOf(702));
+        await InsertStatementAsync(700, older.AddMinutes(80), older.AddHours(1));
+        var kept = new QueryTextScanCache();
+
+        var warm = await _dataService.WarmObjectUsageParseCacheAsync(
+            _serverId, DateTime.UtcNow.AddDays(-McpObjectUsageTools.MaxDaysBack), TimeSpan.FromMinutes(5), kept, TestContext.Current.CancellationToken);
+        Assert.Equal(3, warm.Texts);
+        Assert.Equal(3, kept.Scans);
+
+        var reply = await CallAsync(kept);
+        Assert.Equal(3, kept.Scans);
+        Assert.Equal(3, WarmViews(reply).Count);
     }
 
     [Fact]

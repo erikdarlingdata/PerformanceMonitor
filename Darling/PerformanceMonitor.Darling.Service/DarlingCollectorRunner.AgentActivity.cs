@@ -119,7 +119,8 @@ public sealed partial class DarlingCollectorRunner
 
         if (!registrations.Any(static r => r.IsCollecting && r.IsMarked))
         {
-            /* No instance needs the session, so the read drops it. */
+            /* No instance needs the session, so the read drops it. The entries say whether events are left unread (#14167). */
+            context.AgentActivityReplicas = AgentActivityReplicas.Parse(context.State.GetValueOrDefault(AgentActivityCollector.ReplicasStateKey));
             return null;
         }
 
@@ -410,17 +411,6 @@ AND   cs.state_value IS NOT NULL");
         return position is not null;
     }
 
-    /// <summary>Adds the newest of the rows this run stores to what it stages, so it is saved with the position that passes them (#14144).</summary>
-    private static void StageNewestAgentActivity(CollectorContext context, List<AgentActivityCollector.Row> rows)
-    {
-        var replica = context.AgentActivityReplicas.Current;
-        var newest = rows.Max(static r => r.EventTime);
-        if (replica.NewestEvent is not { } known || newest > known)
-        {
-            AgentActivityCollector.StageReplica(context, replica with { NewestEvent = newest });
-        }
-    }
-
     /// <summary>The rows without the events that another registration of the instance has stored.</summary>
     private async Task<List<AgentActivityCollector.Row>> DropAgentActivityOfSiblingsAsync(
         NpgsqlConnection connection, List<AgentActivityCollector.Row> rows, int serverId, CollectorContext context, CancellationToken cancellationToken)
@@ -433,10 +423,10 @@ AND   cs.state_value IS NOT NULL");
             siblings = siblings.Union(AgentActivitySiblingsOf(serverId, InstanceOf(serverId, stamp, registrations), registrations)).ToList();
         }
 
-        if (context.AgentActivityReplicas.Current is { NewestEvent: null } or { RereadTo: not null })
+        if (context.AgentActivityReplicas.Current is { IsFirstRead: true } or { RereadTo: not null })
         {
             /* This registration can have stored rows of the instance before its entry was dropped, or under the instance's earlier name (#14144),
-               or in the first read of what it reads again (#14164). */
+               or in the first read of what it reads again (#14164, #14167). */
             siblings = [.. siblings, serverId];
         }
 

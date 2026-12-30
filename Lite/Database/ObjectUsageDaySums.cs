@@ -120,7 +120,7 @@ SELECT
         }
     }
 
-    /// <summary>The tables, created empty (v95).</summary>
+    /// <summary>The tables, created empty (v95, <c>text_hash</c> of the statements v99).</summary>
     internal static IEnumerable<string> TableStatements()
     {
         yield return @"CREATE TABLE IF NOT EXISTS object_usage_day_catalog (
@@ -139,7 +139,8 @@ SELECT
     database_name VARCHAR NOT NULL,
     query_id BIGINT,
     executions BIGINT,
-    last_execution_time TIMESTAMP
+    last_execution_time TIMESTAMP,
+    text_hash UBIGINT
 )";
         yield return @"CREATE TABLE IF NOT EXISTS object_usage_day_modules (
     server_id INTEGER NOT NULL,
@@ -161,6 +162,82 @@ SELECT
     query_text VARCHAR NOT NULL
 )";
     }
+
+    /// <summary>Gives the statements table its <c>text_hash</c> column (v99, #14155) and fills it. The caller holds the write lock.</summary>
+    internal static void AddTextHashes(DuckDBConnection connection, DateTime nowUtc)
+    {
+        Execute(connection, $"ALTER TABLE {StatementsTable} ADD COLUMN IF NOT EXISTS text_hash UBIGINT");
+        FillTextHashes(connection, nowUtc);
+    }
+
+    /// <summary>Fills the hashes of sums restored from a copy. The restored catalog vouches for days without a hash until then, so a failure
+    /// empties it before it throws: the days are read from their rows (#14155).</summary>
+    internal static void FillRestoredTextHashes(DuckDBConnection connection, DateTime nowUtc)
+    {
+        try
+        {
+            FillTextHashes(connection, nowUtc);
+        }
+        catch
+        {
+            Execute(connection, $"DELETE FROM {CatalogTable}");
+            throw;
+        }
+    }
+
+    /// <summary>Fills the hash of the sums stored without one from the day's texts. A day where such an id has several texts, a NULL one
+    /// counted, leaves the sums and is read from its rows until a pass builds it again. The next pass then writes the kept rows again, so the
+    /// removed blocks are freed. Changes nothing when every day has its hashes (#14155).</summary>
+    private static void FillTextHashes(DuckDBConnection connection, DateTime nowUtc)
+    {
+        InTransactionDo(connection, () =>
+        {
+            Execute(connection, UnhashedTextsSql);
+            foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
+            {
+                Execute(connection, $@"
+DELETE FROM {table} AS s
+USING (SELECT DISTINCT server_id, day FROM object_usage_unhashed_texts WHERE texts > 1) AS u
+WHERE s.server_id = u.server_id
+AND   s.day = u.day");
+            }
+
+            if (Scalar(connection, "SELECT count(*) FROM object_usage_unhashed_texts WHERE texts > 1") > 0)
+            {
+                MarkRewriteOwed(connection, nowUtc);
+            }
+
+            Execute(connection, @"
+UPDATE object_usage_day_statements AS s
+SET text_hash = u.text_hash
+FROM object_usage_unhashed_texts AS u
+WHERE s.server_id = u.server_id
+AND   s.day = u.day
+AND   s.database_name = u.database_name
+AND   s.query_id IS NOT DISTINCT FROM u.query_id");
+            Execute(connection, "DROP TABLE object_usage_unhashed_texts");
+        });
+    }
+
+    /* An id with a text always has a hash on one of its rows when its day was built with the column. hash(NULL) is a value, so only a hash
+       that the text dimension holds is a text. */
+    private const string UnhashedTextsSql = @"
+CREATE OR REPLACE TEMP TABLE object_usage_unhashed_texts AS
+SELECT t.server_id, t.day, t.database_name, t.query_id, count(*) AS texts, max(d.text_hash) AS text_hash
+FROM object_usage_day_texts AS t
+LEFT JOIN object_usage_text_dim AS d ON d.text_hash = t.text_hash
+WHERE NOT EXISTS
+(
+    SELECT 1
+    FROM object_usage_day_statements AS s
+    WHERE s.server_id = t.server_id
+    AND   s.day = t.day
+    AND   s.database_name = t.database_name
+    AND   s.query_id IS NOT DISTINCT FROM t.query_id
+    AND   s.text_hash IS NOT NULL
+)
+GROUP BY t.server_id, t.day, t.database_name, t.query_id
+HAVING count(d.text_hash) > 0";
 
     /* The rows a day owns: the interval starts on the day, and the row passes the floor every window that holds the whole day passes. */
     private const string DayRows = @"
@@ -1110,21 +1187,24 @@ AND   c.day < CAST($3 AS DATE)";
         return (Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture) == 0, reader.GetString(0));
     }
 
+    /* An interval counts for the newest text it was stored with, as in ObjectUsageStatementsSql: arg_max skips a NULL hash (#14155). */
     private static void InsertStatements(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
         Execute(connection, @"
-INSERT INTO object_usage_day_statements
+INSERT INTO object_usage_day_statements (server_id, day, database_name, query_id, executions, last_execution_time, text_hash)
 SELECT $1, CAST($2 AS DATE), database_name, query_id,
        CAST(SUM(struct_extract(newest, 'execution_count')) AS BIGINT),
-       MAX(struct_extract(newest, 'last_execution_time'))
+       MAX(struct_extract(newest, 'last_execution_time')),
+       text_hash
 FROM
 (
     SELECT database_name, query_id,
+           arg_max(CASE WHEN query_text IS NOT NULL THEN hash(query_text) END, (collection_time, COALESCE(execution_count, -1))) AS text_hash,
            arg_max(struct_pack(execution_count := execution_count, last_execution_time := last_execution_time), (collection_time, COALESCE(execution_count, -1))) AS newest
     " + DayRows + @"
     AND   database_name IS NOT NULL
     GROUP BY " + IntervalKey + @"
 )
-GROUP BY database_name, query_id", serverId, dayStart, dayEnd);
+GROUP BY database_name, query_id, text_hash", serverId, dayStart, dayEnd);
 
     private static void InsertModules(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
         Execute(connection, @"
@@ -1148,18 +1228,18 @@ GROUP BY database_name, struct_extract(newest, 'module_name')", serverId, daySta
     {
         Execute(connection, @"
 CREATE OR REPLACE TEMP TABLE object_usage_day_text_stage AS
-SELECT database_name, query_id, hash(query_text) AS text_hash, any_value(query_text) AS query_text
+SELECT database_name, query_id, hash(query_text) AS text_hash, query_text
 " + DayRows + @"
 AND   database_name IS NOT NULL
-GROUP BY database_name, query_id, hash(query_text)", serverId, dayStart, dayEnd);
+GROUP BY database_name, query_id, query_text", serverId, dayStart, dayEnd);
         Execute(connection, @"
 INSERT INTO object_usage_text_dim
-SELECT s.text_hash, any_value(s.query_text)
+SELECT s.text_hash, s.query_text
 FROM object_usage_day_text_stage AS s
 WHERE s.text_hash IS NOT NULL
 AND   s.query_text IS NOT NULL
 AND   NOT EXISTS (SELECT 1 FROM object_usage_text_dim AS d WHERE d.text_hash = s.text_hash)
-GROUP BY s.text_hash");
+GROUP BY s.text_hash, s.query_text");
         Execute(connection, "INSERT INTO object_usage_day_texts SELECT $1, CAST($2 AS DATE), database_name, query_id, text_hash FROM object_usage_day_text_stage", serverId, dayStart);
         Execute(connection, "DROP TABLE object_usage_day_text_stage");
     }
@@ -1271,7 +1351,7 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = e
         }
     }
 
-    /// <summary>Stores that the sums are owed a rewrite. The caller holds the read lock and the removal's transaction.</summary>
+    /// <summary>Stores that the sums are owed a rewrite. The caller holds the store's lock and the removal's transaction.</summary>
     private static void MarkRewriteOwed(DuckDBConnection connection, DateTime nowUtc)
     {
         var at = DateTime.SpecifyKind(nowUtc, DateTimeKind.Unspecified);

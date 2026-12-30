@@ -145,7 +145,6 @@ public sealed partial class DarlingCollectorRunner
                 return 0;
             }
 
-            StageNewestAgentActivity(context, activityRows);
             rows = (List<TRow>)(object)activityRows;
         }
 

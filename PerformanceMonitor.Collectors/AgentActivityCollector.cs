@@ -276,12 +276,17 @@ WHERE 1 = 0;";
                     files.Add(position.File);
                 }
 
-                /* A read that did not resume can return events an earlier one stored. In a second read the store's own rows tell. */
+                /* A read that did not resume can return events an earlier one stored. The stored rows tell, because an unread event can be as
+                   old as a stored one (#14167). */
+                if (!reader.GetBoolean(3) && replica.RereadTo is null)
+                {
+                    replica = replica with { RereadTo = replica.Bookmark };
+                }
+
                 var row = Parse(
                     reader.GetString(2), time => LoginsAt(position.File, time), scrub.Text,
                     onStoredElsewhere: () => left ??= replica.Left ?? new((finished ?? start)?.ToString(), string.Empty, []));
-                if (row is not null
-                    && (reader.GetBoolean(3) || replica.RereadTo is not null || replica.NewestEvent is not { } stored || row.EventTime > stored))
+                if (row is not null)
                 {
                     rows.Add(row);
                 }
@@ -308,8 +313,9 @@ WHERE 1 = 0;";
                 HasMore = hasMore,
             });
         }
-        else if (replica.HasMore)
+        else if (replica.HasMore && context.AgentLogins.Count > 0)
         {
+            /* With no login to read, the run reads no file, so the mark stays (#14167). */
             StageReplica(context, replica with { HasMore = false });
         }
 
