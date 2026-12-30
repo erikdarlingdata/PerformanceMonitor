@@ -258,6 +258,114 @@ public sealed class AgentActivityRunnerLiveSqlTests
         Assert.Equal(1L, await live.StoredAsync("elsewhere", $"server_id = {Lower}"));
     }
 
+    /// <summary>#14144: the first run on another replica saves its stamp and fails, and the session starts another file before the next run.</summary>
+    [Fact]
+    public async Task AListener_StoresABufferedEvent_WhenItsFirstRunOnAnotherReplicaFailed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: true);
+        await live.RegisterAsync(Higher, null);
+        await live.MarkAsync(Lower, live.Login);
+        await live.MarkAsync(Higher, live.Login);
+        await live.RunAsync(Higher);
+        await live.RunAsync(Lower);
+
+        var other = new OtherReplica { CurrentFile = "other_0_1.xel", PositionFault = new InvalidOperationException("No position.") };
+        live.Runner.TargetProviderOverrideForTests = _ => other;
+        Assert.NotNull(await Record.ExceptionAsync(() => live.RunAsync(Lower)));
+
+        other.AddBatch(live.Login, "buffered_" + live.Suffix, await live.UtcNowAsync());
+        (other.CurrentFile, other.PositionFault) = ("other_0_2.xel", null);
+        await live.RunAsync(Lower);
+        await live.RunAsync(Lower);
+
+        Assert.Equal(1L, await live.StoredAsync("buffered", $"server_id = {Lower}"));
+    }
+
+    /// <summary>#14144: the logins are the same on both replicas, and the other one's files still need their record after the mark goes.</summary>
+    [Fact]
+    public async Task AListener_KeepsTheLoginsOfAnotherReplica_WhenTheyAreTheSameAsOnTheFirst()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: true);
+        var identity = await live.MarkAsync(Lower, live.Login);
+        await live.RunAsync(Lower);
+
+        var other = new OtherReplica { CurrentFile = "other_0_1.xel" };
+        live.Runner.TargetProviderOverrideForTests = _ => other;
+        await live.RunAsync(Lower);
+
+        other.AddBatch(live.Login, "marked_" + live.Suffix, await live.UtcNowAsync());
+        await live.StoreAsync($"DELETE FROM config.agent_identities WHERE identity_id = {identity}");
+        await live.MarkAsync(Lower, "no_such_agent_" + live.Suffix);
+        other.CurrentFile = "other_0_2.xel";
+        await live.RunAsync(Lower);
+
+        Assert.Equal(1L, await live.StoredAsync("marked", $"identity_id = {identity}"));
+    }
+
+    /// <summary>#14144: the listener's write has not committed when the direct registration, marked meanwhile, reads the same statement.</summary>
+    [Fact]
+    public async Task ASharedLogin_IsStoredOnce_WhenTheRunsOfBothRegistrationsWriteAtTheSameTime()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, await live.InstanceAsync(), isReadOnlyIntent: true);
+        await live.RegisterAsync(Higher, await live.InstanceAsync());
+        await live.MarkAsync(Lower, live.Login);
+        await live.RunAsync(Lower);
+        await live.RunAsync(Higher);
+        await live.AgentBatchAsync(live.Login, "overlap");
+        /* Another login replaces the session, which writes the event to the file. */
+        await live.MarkAsync(Lower, "no_such_agent_" + live.Suffix);
+
+        live.Store.Clear();
+        await using var blocker = await live.Store.OpenConnectionAsync(ct);
+        await using var transaction = await blocker.BeginTransactionAsync(ct);
+        await using (var block = new NpgsqlCommand("LOCK TABLE collect.agent_activity IN SHARE MODE", blocker, transaction))
+        {
+            await block.ExecuteNonQueryAsync(ct);
+        }
+
+        /* The lock lets a run look for stored copies and holds its write. */
+        var listener = live.RunAsync(Lower);
+        await TestWait.UntilAsync(async () => (await live.WritersAsync()).Blocked == 1, "the listener's write to wait", TimeSpan.FromSeconds(60), ct);
+        await live.MarkAsync(Higher, live.Login);
+        var direct = live.RunAsync(Higher);
+        await TestWait.UntilAsync(
+            async () => await live.WritersAsync() is { Blocked: 2 } or { Blocked: 1, Idle: > 0 }, "the direct registration's write to wait", TimeSpan.FromSeconds(60), ct);
+        await transaction.CommitAsync(ct);
+        await Task.WhenAll(listener, direct);
+
+        Assert.Equal(1L, await live.StoredAsync("overlap"));
+    }
+
+    /// <summary>#14144: a direct registration that is new to the instance runs from start to end while the listener reads.</summary>
+    [Fact]
+    public async Task ASharedLogin_IsStoredOnce_WhenANewRegistrationStoresItDuringTheListenersRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: true);
+        await live.MarkAsync(Lower, live.Login);
+        var other = new OtherReplica();
+        other.AddBatch(live.Login, "new_registration_" + live.Suffix, await live.UtcNowAsync());
+        live.Runner.TargetProviderOverrideForTests = _ => other;
+        other.DuringNextFileRead = async () =>
+        {
+            await live.RegisterAsync(Higher, null);
+            await live.MarkAsync(Higher, live.Login);
+            await live.RunAsync(Higher);
+            Assert.Equal(1L, await live.StoredAsync("new_registration", $"server_id = {Higher}"));
+        };
+
+        await live.RunAsync(Lower);
+
+        Assert.Equal(1L, await live.StoredAsync("new_registration"));
+    }
+
     /// <summary>#14134: two registrations of one instance. The read-only intent one stores only the login that the other does not mark.</summary>
     [Fact]
     public async Task ASharedLogin_IsStoredByTheDirectRegistration_AndAListenersOwnLoginByTheListener()
@@ -472,6 +580,15 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
     {
         private readonly List<string> _events = [];
 
+        /// <summary>The file its session writes to, null while the session does not run.</summary>
+        public string? CurrentFile { get; set; }
+
+        /// <summary>What the read of the session's current file throws.</summary>
+        public Exception? PositionFault { get; set; }
+
+        /// <summary>Runs once, inside the next read of the session's files.</summary>
+        public Func<Task>? DuringNextFileRead { get; set; }
+
         public void AddBatch(string login, string text, DateTime timeUtc) => _events.Add($@"
 <event name=""{AgentActivityXeSession.BatchEvent}"" timestamp=""{timeUtc.ToString("yyyy-MM-ddTHH:mm:ss.fff", CultureInfo.InvariantCulture)}Z"">
 <data name=""batch_text""><value>{text}</value></data>
@@ -528,6 +645,19 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
             public override void Prepare() { }
             protected override DbParameter CreateDbParameter() => new SqlParameter();
 
+            protected override async Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken)
+            {
+                if (IsFileRead && replica.DuringNextFileRead is { } during)
+                {
+                    replica.DuringNextFileRead = null;
+                    await during();
+                }
+
+                return ExecuteDbDataReader(behavior);
+            }
+
+            private bool IsFileRead => CommandText.Contains("fn_xe_file_target_read_file", StringComparison.Ordinal);
+
             protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
             {
                 var rows = new DataTable();
@@ -537,7 +667,21 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
                     rows.Columns.Add("server_start_time", typeof(DateTime));
                     rows.Rows.Add("OTHER_REPLICA", new DateTime(2030, 1, 1));
                 }
-                else if (CommandText.Contains("fn_xe_file_target_read_file", StringComparison.Ordinal))
+                else if (CommandText == AgentActivityXeSession.CurrentPositionSql)
+                {
+                    if (replica.PositionFault is { } fault)
+                    {
+                        throw fault;
+                    }
+
+                    rows.Columns.Add("file_name", typeof(string));
+                    rows.Columns.Add("server_time_utc", typeof(DateTime));
+                    if (replica.CurrentFile is { } file)
+                    {
+                        rows.Rows.Add(file, DateTime.UtcNow);
+                    }
+                }
+                else if (IsFileRead)
                 {
                     rows.Columns.Add("file_name", typeof(string));
                     rows.Columns.Add("file_offset", typeof(long));
@@ -696,6 +840,21 @@ AND   sese.name = N'{AgentActivityXeSession.BatchEvent}';", _admin);
             await using var reader = await command.ExecuteReaderAsync(_ct);
             Assert.True(await reader.ReadAsync(_ct), "The session does not run.");
             return (reader.GetInt32(0), AgentActivityXeSession.LoginNamesIn(reader.GetString(1)));
+        }
+
+        /// <summary>The agent activity writes that wait for a table lock, and the collector's store connections that ran nothing for a second.</summary>
+        public async Task<(long Blocked, long Idle)> WritersAsync()
+        {
+            await using var command = Store.CreateCommand(@"
+SELECT count(*) FILTER (WHERE a.wait_event_type = 'Lock'),
+       count(*) FILTER (WHERE a.state = 'idle' AND a.state_change < clock_timestamp() - interval '1 second')
+FROM pg_stat_activity AS a
+WHERE a.datname = current_database()
+AND   a.application_name = $1");
+            command.Parameters.AddWithValue(StoreSessionNames.ForCollector(AgentActivityCollector.Instance.Name));
+            await using var reader = await command.ExecuteReaderAsync(_ct);
+            await reader.ReadAsync(_ct);
+            return (reader.GetInt64(0), reader.GetInt64(1));
         }
 
         public async Task<long> StoredAsync(string marker, string filter = "true")
