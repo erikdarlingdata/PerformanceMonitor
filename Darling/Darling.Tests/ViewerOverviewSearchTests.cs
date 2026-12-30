@@ -55,6 +55,10 @@ public sealed class ViewerOverviewSearchTests
     {
         Assert.Equal(new[] { "gamma" }, Names(OverviewCardView.Project(Fleet(), false, "GAMMA")));
         Assert.Equal(new[] { "alpha" }, Names(OverviewCardView.Project(Fleet(), false, "ALPHA.CORP")));
+
+        var fleet = Fleet();
+        fleet[2].ShownName = "gamma (gamma.corp)";
+        Assert.Equal(new[] { "gamma" }, Names(OverviewCardView.Project(fleet, false, fleet[2].ShownName)));
     }
 
     [Fact]
@@ -249,13 +253,13 @@ public sealed class ViewerOverviewSearchTests
         var cycle = new List<DarlingTag> { Tag(1, "A", 2), Tag(2, "B", 1) };
         var looped = TaggedCard("looped", 1, cycle, 1);
         Assert.Equal(new[] { "looped" }, Names(OverviewCardView.Project(new[] { looped }, false, "B")));
-        Assert.Equal(new[] { "A", "B" }, OverviewCardView.SearchFields(looped).Skip(2));
+        Assert.Equal(new[] { "A", "B" }, OverviewCardView.SearchFields(looped).Skip(3));
 
         /* A parent id with no row contributes no name and is not an error. */
         var dangling = new List<DarlingTag> { Tag(1, "ORPHAN", 99) };
         var orphan = TaggedCard("orphaned", 2, dangling, 1);
         Assert.Equal(new[] { "orphaned" }, Names(OverviewCardView.Project(new[] { orphan }, false, "orphan")));
-        Assert.Equal(new[] { "ORPHAN" }, OverviewCardView.SearchFields(orphan).Skip(2));
+        Assert.Equal(new[] { "ORPHAN" }, OverviewCardView.SearchFields(orphan).Skip(3));
 
         /* A chain far deeper than the tag rules allow still stamps, and the nearest parents are searchable. */
         var chain = Enumerable.Range(1, 200).Select(i => Tag(i, "level-" + i, i == 1 ? null : i - 1)).ToList();

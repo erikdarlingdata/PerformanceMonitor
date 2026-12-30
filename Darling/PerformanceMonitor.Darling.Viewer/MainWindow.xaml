@@ -697,7 +697,7 @@
                                     <TextBlock Grid.Column="1" Grid.Row="0"
                                                Text="{Binding Server.DisplayName}"
                                                TextTrimming="CharacterEllipsis"
-                                               ToolTip="{Binding Server.SameMachineTooltip}"
+                                               ToolTip="{Binding Server.SidebarTooltip}"
                                                FontSize="13" FontWeight="SemiBold"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
 
@@ -705,7 +705,7 @@
                                     <TextBlock Grid.Column="1" Grid.Row="1"
                                                Text="{Binding Server.SidebarDetail}"
                                                TextTrimming="CharacterEllipsis"
-                                               ToolTip="{Binding Server.SameMachineTooltip}"
+                                               ToolTip="{Binding Server.SidebarTooltip}"
                                                FontSize="11"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
 
@@ -1054,10 +1054,11 @@
                                                     Focusable="True"
                                                     MouseLeftButtonUp="FleetWorstServer_Click"
                                                     KeyDown="FleetWorstServer_KeyDown">
-                                                <!-- #12805: the row trims the reason, so the tooltip holds all of it. -->
+                                                <!-- #12805: the row trims the name and the reason, so the tooltip holds all of both. -->
                                                 <Border.ToolTip>
                                                     <ToolTip MaxWidth="480">
                                                         <StackPanel>
+                                                            <TextBlock Text="{Binding ShownName}" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                                             <TextBlock Text="{Binding Reason}" TextWrapping="Wrap"/>
                                                             <TextBlock Text="Open this server's tab" Margin="0,4,0,0"/>
                                                         </StackPanel>
@@ -1082,7 +1083,7 @@
                                                     <TextBlock Text="{Binding BandLabel}" Foreground="{Binding BandBrush}"
                                                                FontSize="11" FontWeight="SemiBold" Width="58"
                                                                VerticalAlignment="Center" DockPanel.Dock="Left"/>
-                                                    <TextBlock Text="{Binding DisplayName}" Foreground="{DynamicResource ForegroundBrush}"
+                                                    <TextBlock Text="{Binding ShownName}" Foreground="{DynamicResource ForegroundBrush}"
                                                                FontSize="11" FontWeight="SemiBold" Width="160" Margin="0,0,10,0"
                                                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis" DockPanel.Dock="Left"/>
                                                     <TextBlock Text="{Binding Reason}" Foreground="{DynamicResource ForegroundMutedBrush}"
@@ -1180,9 +1181,9 @@
                                                     <Ellipse Width="10" Height="10" Fill="{Binding StatusLineBrush}"
                                                              ToolTip="{Binding StatusTooltip}"
                                                              DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0"/>
-                                                    <TextBlock Text="{Binding DisplayName}" AutomationProperties.AutomationId="OverviewServerCardName"
+                                                    <TextBlock Text="{Binding ShownName}" AutomationProperties.AutomationId="OverviewServerCardName"
                                                                Style="{StaticResource PanelTitleText}"
-                                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayName}"/>
+                                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding ShownName}"/>
                                                 </DockPanel>
                                                 <!-- #2422: the status line carries the reason it is that colour. The
                                                      card already computed the sentence (FleetRollup.BuildReason, from
@@ -1609,17 +1610,18 @@
                             <TextBlock Text="Server:" VerticalAlignment="Center" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,6,0"/>
                             <ComboBox x:Name="RecommendationsServerSelector" Width="260" VerticalAlignment="Center"
                                       Style="{StaticResource DarkCombo}"
+                                      ToolTip="{Binding SelectedItem.PickerName, RelativeSource={RelativeSource Self}}"
                                       AutomationProperties.Name="Server"
                                       SelectionChanged="RecommendationsServerSelector_SelectionChanged">
                                 <!-- A screen reader announces each item (and the selection) by the server's name, not the model's type name. -->
                                 <ComboBox.ItemContainerStyle>
                                     <Style TargetType="ComboBoxItem" BasedOn="{StaticResource DarkComboItem}">
-                                        <Setter Property="AutomationProperties.Name" Value="{Binding DisplayName, Mode=OneTime}"/>
+                                        <Setter Property="AutomationProperties.Name" Value="{Binding PickerName, Mode=OneTime}"/>
                                     </Style>
                                 </ComboBox.ItemContainerStyle>
                                 <ComboBox.ItemTemplate>
                                     <DataTemplate>
-                                        <TextBlock Text="{Binding DisplayName}"/>
+                                        <TextBlock Text="{Binding PickerName}" TextTrimming="CharacterEllipsis" ToolTip="{Binding PickerName}"/>
                                     </DataTemplate>
                                 </ComboBox.ItemTemplate>
                             </ComboBox>

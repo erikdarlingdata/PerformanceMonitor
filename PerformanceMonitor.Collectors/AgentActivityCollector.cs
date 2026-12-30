@@ -32,17 +32,14 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
     {
     }
 
-    /// <summary>The state key of the file bookmark: <c>&lt;offset&gt;|&lt;file path&gt;</c>.</summary>
-    public const string BookmarkStateKey = "event_file_bookmark";
+    /// <summary>The state key of the <see cref="AgentActivityReplicas"/>. One value holds a position and what it depends on, so they are saved together.</summary>
+    public const string ReplicasStateKey = "replicas";
 
     /// <summary>The state key of the filter the last run left the session with. Empty when no login is marked.</summary>
     public const string FilterStateKey = "session_filter";
 
     /// <summary>The state key of the newest <see cref="AgentActivityFinding"/>, which the self-alert reads.</summary>
     public const string FindingStateKey = "session_finding";
-
-    /// <summary>The state key of the <see cref="AgentLoginPeriod"/>s the unread files need.</summary>
-    public const string PeriodsStateKey = "login_periods";
 
     /// <summary>The state key of the instance the last run left the session on. A listener can take a connection to another one.</summary>
     public const string InstanceStateKey = "session_instance";
@@ -55,6 +52,9 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
 
     /// <summary>The count of events the running session has dropped since it started.</summary>
     public const string DroppedEventsMeasurement = "dropped_events_since_session_start";
+
+    /// <summary>Set on a run that ends while the session's files hold events that no read has reached (#14164).</summary>
+    public const string HasMoreMeasurement = "agent_events_not_read_yet";
 
     /// <summary>The most events one run reads. More than one 4096 KB session's buffer can hold, so a full read always finishes a buffer.</summary>
     public const int MaxEventsPerRun = 10_000;
@@ -77,6 +77,7 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
         long? RowCount,
         long? DurationMicroseconds);
 
+    /// <summary>A position in the session's files: <c>&lt;offset&gt;|&lt;file path&gt;</c>.</summary>
     public readonly record struct Bookmark(string File, long Offset)
     {
         public override string ToString() => Offset.ToString(CultureInfo.InvariantCulture) + "|" + File;
@@ -102,9 +103,10 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
     /// <summary>Darling stores the identities and their activity. Lite has no twin.</summary>
     public override bool IsDarlingOnly => true;
 
-    public override string? WatermarkColumn => "event_time";
+    /// <summary>Each run reads the session's files on from the position kept for the instance it reached (#14144).</summary>
+    public override bool ResumesFromStoredPosition => true;
 
-    public override IReadOnlyList<string> StateKeys { get; } = [BookmarkStateKey, FilterStateKey, FindingStateKey, PeriodsStateKey, InstanceStateKey, StampStateKey];
+    public override IReadOnlyList<string> StateKeys { get; } = [ReplicasStateKey, FilterStateKey, FindingStateKey, InstanceStateKey, StampStateKey];
 
     /// <summary>
     /// Not Azure SQL Database, where a session is database scoped, and not Managed Instance, where an event_file target takes only a
@@ -188,7 +190,7 @@ WHERE 1 = 0;";
         var stem = AgentActivityXeSession.FileStem(
             context.AlwaysOnSessionName ?? throw new InvalidOperationException(AgentActivityXeSession.NoSessionNameMessage),
             context.Target.IsAwsRds);
-        var bookmark = StoredBookmark(context);
+        var bookmark = Bookmark.Parse(context.AgentActivityReplicas.Current.Bookmark);
         return new CollectorQuery(ReadSql, new List<CollectorParameter>
         {
             new("@file_pattern", stem + "*.xel", CollectorParameterType.NVarChar260),
@@ -198,8 +200,13 @@ WHERE 1 = 0;";
         });
     }
 
-    private static Bookmark? StoredBookmark(CollectorContext context) =>
-        context.State.TryGetValue(BookmarkStateKey, out var stored) ? Bookmark.Parse(stored) : null;
+    /// <summary>Changes what this run knows about the instance it reached, and stages it for the transaction of the run's rows.</summary>
+    public static void StageReplica(CollectorContext context, AgentActivityReplica replica)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        context.AgentActivityReplicas = context.AgentActivityReplicas.WithCurrent(replica);
+        context.StagedItemState[ReplicasStateKey] = context.AgentActivityReplicas.Serialize();
+    }
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -230,10 +237,13 @@ WHERE 1 = 0;";
         Bookmark? current = null;
         var rowsBeforeCurrent = 0;
         var events = 0;
+        AgentActivityLeft? left = null;
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (StoredBookmark(context) is { } start)
+        var replica = context.AgentActivityReplicas.Current;
+        var start = Bookmark.Parse(replica.Bookmark);
+        if (start is { } resumed)
         {
-            files.Add(start.File);
+            files.Add(resumed.File);
         }
 
         IReadOnlyList<AgentLogin> logins = context.AgentLogins;
@@ -241,11 +251,11 @@ WHERE 1 = 0;";
 
         IReadOnlyList<AgentLogin> LoginsAt(string file, DateTime eventTime)
         {
-            var at = (file, AgentLoginPeriod.IndexFor(context.AgentLoginPeriods, file, eventTime));
+            var at = (file, AgentLoginPeriod.IndexFor(replica.Periods, file, eventTime));
             if (at != mapped)
             {
                 mapped = at;
-                logins = AgentLoginPeriod.LoginsFor(context.AgentLoginPeriods, at.Item2, file, context.AgentLogins);
+                logins = AgentLoginPeriod.LoginsFor(replica.Periods, at.Item2, file, context.AgentLogins, context.AgentActivityOtherPeriods);
             }
 
             return logins;
@@ -266,9 +276,12 @@ WHERE 1 = 0;";
                     files.Add(position.File);
                 }
 
-                /* A read that did not resume can return events an earlier one stored. */
-                var row = Parse(reader.GetString(2), time => LoginsAt(position.File, time), scrub.Text);
-                if (row is not null && (reader.GetBoolean(3) || context.Watermark is not { } stored || row.EventTime > stored))
+                /* A read that did not resume can return events an earlier one stored. In a second read the store's own rows tell. */
+                var row = Parse(
+                    reader.GetString(2), time => LoginsAt(position.File, time), scrub.Text,
+                    onStoredElsewhere: () => left ??= replica.Left ?? new((finished ?? start)?.ToString(), string.Empty, []));
+                if (row is not null
+                    && (reader.GetBoolean(3) || replica.RereadTo is not null || replica.NewestEvent is not { } stored || row.EventTime > stored))
                 {
                     rows.Add(row);
                 }
@@ -277,7 +290,8 @@ WHERE 1 = 0;";
         while (await reader.NextResultAsync(cancellationToken));
 
         /* The cap can stop inside a buffer, and a bookmark skips whole buffers, so the next run reads that buffer from its start. */
-        if (events >= MaxEventsPerRun && finished is not null)
+        var hasMore = events >= MaxEventsPerRun;
+        if (hasMore && finished is not null)
         {
             rows.RemoveRange(rowsBeforeCurrent, rows.Count - rowsBeforeCurrent);
             current = finished;
@@ -285,19 +299,31 @@ WHERE 1 = 0;";
 
         if (current is { } reached)
         {
-            context.StagedItemState[BookmarkStateKey] = reached.ToString();
-            var needed = AgentLoginPeriod.From(context.AgentLoginPeriods, reached.File, files);
-            if (needed.Count < context.AgentLoginPeriods.Count)
+            StageReplica(context, replica with
             {
-                context.StagedItemState[PeriodsStateKey] = AgentLoginPeriod.Serialize(needed);
-            }
+                Bookmark = reached.ToString(),
+                Periods = AgentLoginPeriod.From(replica.Periods, reached.File, files),
+                Left = left is null ? replica.Left
+                    : left with { To = reached.ToString(), ServerIds = left.ServerIds.Union(context.AgentActivityReaders).ToList() },
+                HasMore = hasMore,
+            });
+        }
+        else if (replica.HasMore)
+        {
+            StageReplica(context, replica with { HasMore = false });
+        }
+
+        if (context.AgentActivityReplicas.HasMore)
+        {
+            context.Measure(HasMoreMeasurement, 1);
         }
 
         return rows;
     }
 
     /// <summary>One event as a row, or null for a connection pool reset, a login with no mark and one that another registration stores.</summary>
-    public static Row? Parse(string eventXml, Func<DateTime, IReadOnlyList<AgentLogin>> loginsAt, Func<string, string?> scrub)
+    public static Row? Parse(
+        string eventXml, Func<DateTime, IReadOnlyList<AgentLogin>> loginsAt, Func<string, string?> scrub, Action? onStoredElsewhere = null)
     {
         ArgumentNullException.ThrowIfNull(loginsAt);
         ArgumentNullException.ThrowIfNull(scrub);
@@ -320,8 +346,14 @@ WHERE 1 = 0;";
         var logins = loginsAt(eventTime);
         var login = logins.FirstOrDefault(l => string.Equals(l.LoginName, loginName, StringComparison.Ordinal))
             ?? logins.FirstOrDefault(l => string.Equals(l.LoginName, loginName, StringComparison.OrdinalIgnoreCase));
-        if (login is null or { StoredElsewhere: true } || string.Equals(objectName, PoolReset, StringComparison.OrdinalIgnoreCase))
+        if (login is null || string.Equals(objectName, PoolReset, StringComparison.OrdinalIgnoreCase))
         {
+            return null;
+        }
+
+        if (login.StoredElsewhere)
+        {
+            onStoredElsewhere?.Invoke();
             return null;
         }
 

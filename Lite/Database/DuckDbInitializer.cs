@@ -3165,7 +3165,10 @@ public partial class DuckDbInitializer : IDisposable
 
     /// <summary>
     /// Runs <paramref name="sql"/> (the prefetch SET) on a just-opened connection. It only speeds Parquet reads, so a DuckDB
-    /// error logs one Warning and the open carries on (#9553). Other exceptions, cancellation included, propagate.
+    /// error logs one Warning and the open carries on (#9553). An invalidated database is reported instead (#14161), so the
+    /// reopen starts whoever opens the connection. Other exceptions, cancellation included, propagate.
+    /// <para>Only the initializer that holds the store open reports: a second one on the same file (a dialog's) cannot close the
+    /// first one's sentinel, so its reopen would fail. The first start has no sentinel yet and reports its own failure.</para>
     /// </summary>
     internal void ApplyPrefetchSetting(DuckDBConnection connection, string sql = PrefetchParquetFilesSql)
     {
@@ -3174,6 +3177,13 @@ public partial class DuckDbInitializer : IDisposable
             using var command = connection.CreateCommand();
             command.CommandText = sql;
             command.ExecuteNonQuery();
+        }
+        catch (DuckDBException ex) when (IsDatabaseInvalidated(ex))
+        {
+            if (Volatile.Read(ref _sentinel) is not null || _sentinelLeftClosed)
+            {
+                ReportFailure(ex);
+            }
         }
         catch (DuckDBException ex)
         {

@@ -55,7 +55,7 @@
 
             <StackPanel Grid.Column="3" Orientation="Horizontal">
                 <Button x:Name="CopyFromDefaultButton" Content="Copy from _Default" Click="CopyFromDefault_Click" Margin="0,0,8,0"/>
-                <ComboBox x:Name="CopyFromServerCombo" Width="160" Visibility="Collapsed"/>
+                <ComboBox x:Name="CopyFromServerCombo" Width="160" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Visibility="Collapsed"/>
                 <Button x:Name="CopyFromServerButton" Content="Copy from Se_rver" Click="CopyFromServer_Click" Visibility="Collapsed"/>
             </StackPanel>
         </Grid>

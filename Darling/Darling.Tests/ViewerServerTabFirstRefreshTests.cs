@@ -1199,6 +1199,31 @@ public sealed class ViewerServerTabFirstRefreshTests
         Assert.DoesNotContain(true, failed);
     }
 
+    /// <summary>#14148: the Recommendations server box tells two servers with one name apart, in the item and in its tooltip.</summary>
+    [Fact]
+    public void TheRecommendationsPicker_ShowsTheAddressOfASharedName() => RunThemed(() =>
+    {
+        List<DarlingServer> servers =
+        [
+            new(1, "sql-a.example.com", "Sales Reporting", true, 16), new(2, "sql-b.example.com", "Sales Reporting", true, 16),
+            new(3, "sql-c.example.com", "Billing", true, 16),
+        ];
+        DarlingServer.NameApart(servers);
+        var picker = (ComboBox)Shell().FindName("RecommendationsServerSelector");
+        var items = servers.Select(s =>
+        {
+            var item = (TextBlock)picker.ItemTemplate.LoadContent();
+            item.DataContext = s;
+            return item;
+        }).ToList();
+        StaTestThread.WaitForIdle(picker.Dispatcher, TimeSpan.FromSeconds(10));
+
+        string[] expected = ["Sales Reporting (sql-a.example.com)", "Sales Reporting (sql-b.example.com)", "Billing"];
+        Assert.Equal(expected, items.Select(i => i.Text));
+        Assert.Equal(expected, items.Select(i => i.ToolTip as string));
+        return Task.CompletedTask;
+    });
+
     /// <summary>The main window, built and never shown. Its XAML asks for theme styles by StaticResource, so the Dark theme sits in the application
     /// resources for the construction only. The constructor also seeds the process-wide display mode, which is put back.</summary>
     private static MainWindow Shell()

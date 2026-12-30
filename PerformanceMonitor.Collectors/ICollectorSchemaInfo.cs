@@ -185,4 +185,7 @@ public interface ICollectorSchemaInfo
     /// <see cref="CollectorContext.Watermark"/>. Null when the collector needs no watermark.
     /// </summary>
     string? WatermarkColumn => null;
+
+    /// <summary>True when the collector stores its own read position and each run reads on from it, with no watermark column (#14144).</summary>
+    bool ResumesFromStoredPosition => false;
 }

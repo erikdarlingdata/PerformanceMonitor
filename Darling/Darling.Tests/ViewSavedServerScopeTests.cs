@@ -97,6 +97,20 @@ public sealed class ViewSavedServerScopeTests
         Assert.Contains("every panel is set to SQL2025", r.GetProperty("noteOnServer").GetString());
     }
 
+    /// <summary>#14148: panels set to a name that two servers share are set to neither one, so no note names one of them.</summary>
+    [Fact]
+    public void PanelsSetToANameTwoServersShare_HaveNoPanelServer()
+    {
+        if (!TryRun(out var r)) return;
+        Assert.Equal("sql-c.example.com", r.GetProperty("twinUnique").GetProperty("value").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("twinShared").ValueKind);
+        /* The view opens on both. Its own filter stays there, and gives way when the reader picks a third server. */
+        var filters = r.GetProperty("twinFilters");
+        Assert.Equal(new[] { "sql-a.example.com", "sql-b.example.com" }, Names(filters.GetProperty("opensOn")));
+        Assert.Equal(1, filters.GetProperty("onBoth").GetInt32());
+        Assert.Equal(0, filters.GetProperty("onBilling").GetInt32());
+    }
+
     [Theory]
     [InlineData("panelServerMixed")]
     [InlineData("panelServerOnePanelUnfiltered")]

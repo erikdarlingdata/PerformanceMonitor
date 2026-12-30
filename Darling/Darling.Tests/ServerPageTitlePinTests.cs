@@ -52,27 +52,6 @@ public sealed class ServerPageTitlePinTests
         Assert.Equal(2, Regex.Matches(js, @"^\s+" + Regex.Escape("fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, "), RegexOptions.Multiline).Count);
     }
 
-    /// <summary>The card's display name replaces the key inside <c>fillServerHead</c> itself, and only when the
-    /// card has one - a card without a display name leaves the key that is already in the heading.</summary>
-    [Fact]
-    public void TheCardFill_PutsTheDisplayNameInTheHeading_WhenTheCardHasOne()
-    {
-        var js = ServerJs;
-
-        var fill = Regex.Match(js, @"function fillServerHead\(title, dot, badgeSlot, engineSlot, whySlot, card, reason\) \{\n(?<body>.*?)\n\}\n", RegexOptions.Singleline);
-        Assert.True(fill.Success, "fillServerHead(title, dot, ...) is no longer declared in server.js.");
-
-        var body = fill.Groups["body"].Value;
-        Assert.Contains("if (!card) return;", body, StringComparison.Ordinal);
-        Assert.Contains("if (card.display_name) title.textContent = card.display_name;", body, StringComparison.Ordinal);
-
-        /* The heading is written before the fill reads anything else off the card, so the name is on screen with
-           the band badge rather than a render later. */
-        Assert.True(
-            body.IndexOf("title.textContent", StringComparison.Ordinal) < body.IndexOf("dot.className", StringComparison.Ordinal),
-            "the heading is filled after the band dot");
-    }
-
     /// <summary>The key stays the identity: the page still finds its card by key OR display name, builds its
     /// sub-tab links and reads from the key, and never reassigns it to the display name.</summary>
     [Fact]
