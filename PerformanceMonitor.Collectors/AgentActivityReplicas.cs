@@ -41,10 +41,13 @@ public sealed class AgentActivityReplicas
     /// <summary>The entries with the one of <paramref name="instance"/> first. An instance with no entry gets an empty one.</summary>
     public AgentActivityReplicas Reach(string? instance)
     {
-        var name = instance ?? string.Empty;
-        bool IsReached(AgentActivityReplica entry) => string.Equals(entry.Instance, name, StringComparison.OrdinalIgnoreCase);
-        return new([_entries.FirstOrDefault(IsReached) ?? Empty(name), .. _entries.Where(e => !IsReached(e)).Take(MaxKept - 1)]);
+        var reached = Find(instance);
+        return new([reached ?? Empty(instance ?? string.Empty), .. _entries.Where(e => e != reached).Take(MaxKept - 1)]);
     }
+
+    /// <summary>The entry of <paramref name="instance"/>, or null when no run reached it.</summary>
+    public AgentActivityReplica? Find(string? instance) =>
+        _entries.FirstOrDefault(e => string.Equals(e.Instance, instance ?? string.Empty, StringComparison.OrdinalIgnoreCase));
 
     public AgentActivityReplicas WithCurrent(AgentActivityReplica current) => new([current, .. _entries.Skip(1)]);
 

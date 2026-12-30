@@ -283,6 +283,44 @@ public sealed class AgentActivityRunnerLiveSqlTests
         Assert.Equal(1L, await live.StoredAsync("buffered", $"server_id = {Lower}"));
     }
 
+    /// <summary>
+    /// #14144: a listener comes back to a replica whose direct registration stopped. The statement is stored once, whether the direct
+    /// registration stored it or not, and whether the session still writes to the statement's file or not.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "other_0_2.xel", "UPDATE config.config_monitored_servers SET is_enabled = false")]
+    [InlineData(true, "other_0_1.xel", "UPDATE config.config_monitored_servers SET is_enabled = false")]
+    [InlineData(true, "other_0_2.xel", "UPDATE config.config_monitored_servers SET is_enabled = false")]
+    [InlineData(true, "other_0_1.xel", "DELETE FROM config.config_monitored_servers")]
+    public async Task AListener_StoresAStatementOnce_WhenItReturnsAfterTheDirectRegistrationStopped(bool isStoredByDirect, string fileOnReturn, string stop)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: true);
+        await live.RegisterAsync(Higher, null);
+        await live.MarkAsync(Lower, live.Login);
+        await live.MarkAsync(Higher, live.Login);
+        var first = new OtherReplica { Name = "REPLICA_A", CurrentFile = "other_0_1.xel" };
+        await live.RunOnAsync(Higher, first);
+        await live.RunOnAsync(Lower, first);
+        await live.RunOnAsync(Lower, new OtherReplica { Name = "REPLICA_B", CurrentFile = "other_0_1.xel" });
+
+        first.AddBatch(live.Login, "stopped_" + live.Suffix, await live.UtcNowAsync());
+        if (isStoredByDirect)
+        {
+            await live.RunOnAsync(Higher, first);
+        }
+
+        Assert.Equal(isStoredByDirect ? 1L : 0L, await live.StoredAsync("stopped"));
+        await live.StoreAsync($"{stop} WHERE server_id = {Higher}");
+        first.CurrentFile = fileOnReturn;
+        await live.RunOnAsync(Lower, first);
+        await live.RunOnAsync(Lower, first);
+
+        Assert.Equal(1L, await live.StoredAsync("stopped"));
+        Assert.Equal(1L, await live.StoredAsync("stopped", $"server_id = {(isStoredByDirect ? Higher : Lower)}"));
+    }
+
     /// <summary>#14144: the logins are the same on both replicas, and the other one's files still need their record after the mark goes.</summary>
     [Fact]
     public async Task AListener_KeepsTheLoginsOfAnotherReplica_WhenTheyAreTheSameAsOnTheFirst()

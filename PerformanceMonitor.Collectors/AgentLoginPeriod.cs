@@ -96,13 +96,17 @@ public sealed record AgentLoginPeriod(long FromFile, IReadOnlyList<AgentLogin> L
     /// <summary>
     /// The logins to map a file's events of one period with. A name that the period lacks comes from the next period that has it, because the
     /// session can get a name, through another registration, before this one records it. For the same reason a login another registration
-    /// stores is this one's when a later period of the file says so, and a row that both read is stored once.
+    /// stores is this one's when a later period says so, and a row that both read is stored once. A period that starts after the file counts
+    /// only when none of <paramref name="others"/>, the periods of the registrations that still read the instance, stores the login from it.
     /// </summary>
-    public static IReadOnlyList<AgentLogin> LoginsFor(IReadOnlyList<AgentLoginPeriod> periods, int index, string file, IReadOnlyList<AgentLogin> current)
+    public static IReadOnlyList<AgentLogin> LoginsFor(
+        IReadOnlyList<AgentLoginPeriod> periods, int index, string file, IReadOnlyList<AgentLogin> current, IReadOnlyList<IReadOnlyList<AgentLoginPeriod>> others)
     {
         var number = FileNumber(file) ?? 0;
         var unread = periods.Skip(index).ToList();
-        var own = unread.Where(p => p.FromFile <= number).SelectMany(static p => p.Logins).Where(static l => !l.StoredElsewhere).ToList();
+        var storedByOthers = others.SelectMany(static p => p).Where(p => p.FromFile <= number).SelectMany(static p => p.Logins)
+            .Where(static l => !l.StoredElsewhere).Select(static l => l.LoginName).ToHashSet(StringComparer.Ordinal);
+        var own = unread.SelectMany(p => p.Logins.Where(l => !l.StoredElsewhere && (p.FromFile <= number || !storedByOthers.Contains(l.LoginName)))).ToList();
         var logins = new List<AgentLogin>();
         foreach (var next in unread.Select(static p => p.Logins).Append(current))
         {

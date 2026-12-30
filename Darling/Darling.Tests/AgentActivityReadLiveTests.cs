@@ -207,6 +207,27 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
         Assert.Equal(status, (string?)(await DarlingWebEndpoints.AgentActivityBodyAsync(store, ServerId, null, null, Now, false, ct))!["status"]);
     });
 
+    /// <summary>#14144: a run reads on from the last one's position, so the time between two runs is not unwatched.</summary>
+    [Fact]
+    public Task AnEmptyRead_IsAllClear_OverAGapThatTheNextRunCaughtUp() => RunAsync(async (store, connection, ct) =>
+    {
+        await AddServerAsync(connection, ct);
+        var id = (await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
+        await AddEventsAsync(connection, ct, 1000, id, "agent", "42", 1);
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER (), $1, $2, $3, t, 10, 'SUCCESS', 0
+FROM generate_series($4::timestamp - interval '26 hours', $5::timestamp, interval '1 minute') AS t
+WHERE t <= $4::timestamp - interval '10 hours'
+OR    t >= $4::timestamp - interval '8 hours'",
+            ServerId, ServerName, AgentActivityCollector.Instance.Name, DateTime.SpecifyKind(Now, DateTimeKind.Unspecified), DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
+
+        var empty = await ReadAsync(store, ct, tag: "43");
+
+        Assert.Equal("empty", (string?)empty["status"]);
+        Assert.DoesNotContain("watched", (string?)empty["message"], StringComparison.Ordinal);
+    });
+
     /// <summary>The worker's own removal step reads the marks: the session goes with the last registration that has one.</summary>
     [Fact]
     public Task RemovingAServerWithAMark_DropsItsSession_UnlessAnotherRegistrationHasAMark() => RunAsync(async (store, _, ct) =>

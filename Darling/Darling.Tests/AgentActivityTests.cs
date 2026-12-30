@@ -142,6 +142,14 @@ public sealed class AgentActivityTests
             return stored.Select(static r => r.IdentityId).Distinct();
         }
 
+        /* A file from before the period: this registration's event once the login's owner stopped, and the owner's while it still reads. */
+        var earlier = Context(after);
+        earlier.AgentActivityReplicas = On(periods);
+        Assert.Equal([8L], (await ReadAsync(earlier, ct, At("s_0_100.xel", 1, "agent_b", 3))).Select(static r => r.IdentityId));
+        earlier.AgentActivityReplicas = On(periods);
+        earlier.AgentActivityOtherPeriods = [[new(0, [new(20, "agent_b")]), new(200, [new(8, "agent_b", StoredElsewhere: true)])]];
+        Assert.Empty(await ReadAsync(earlier, ct, At("s_0_100.xel", 1, "agent_b", 3)));
+
         var late = At("s_0_300.xel", 2, "agent_a", 3);
         Assert.Equal([9L], await NextRunAsync([.. Enumerable.Repeat(At("s_0_300.xel", 1, "agent_a", 5), AgentActivityCollector.MaxEventsPerRun - 1), late]));
         Assert.Equal([7L], await NextRunAsync(late));

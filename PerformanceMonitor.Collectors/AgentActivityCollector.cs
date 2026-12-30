@@ -100,6 +100,9 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
     /// <summary>Darling stores the identities and their activity. Lite has no twin.</summary>
     public override bool IsDarlingOnly => true;
 
+    /// <summary>Each run reads the session's files on from the position kept for the instance it reached (#14144).</summary>
+    public override bool ResumesFromStoredPosition => true;
+
     public override IReadOnlyList<string> StateKeys { get; } = [ReplicasStateKey, FilterStateKey, FindingStateKey, InstanceStateKey, StampStateKey];
 
     /// <summary>
@@ -247,7 +250,7 @@ WHERE 1 = 0;";
             if (at != mapped)
             {
                 mapped = at;
-                logins = AgentLoginPeriod.LoginsFor(replica.Periods, at.Item2, file, context.AgentLogins);
+                logins = AgentLoginPeriod.LoginsFor(replica.Periods, at.Item2, file, context.AgentLogins, context.AgentActivityOtherPeriods);
             }
 
             return logins;
