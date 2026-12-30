@@ -97,8 +97,8 @@ public sealed class WebTextTruths8095Tests
     }
 
     /// <summary>#14156: a card and a "Needs attention" row whose display name another server has show the address too, a name of its own
-    /// stays plain, and each opens its own server, whose
-    /// page shows the reason the row gave. A filter that hides the namesake keeps the address.</summary>
+    /// stays plain, and each opens its own server,
+    /// whose page shows the reason the row gave. A filter that hides the namesake keeps the address.</summary>
     [Fact]
     public void ServersThatShareADisplayName_AreToldApart_AndOpenTheirOwnServer()
     {

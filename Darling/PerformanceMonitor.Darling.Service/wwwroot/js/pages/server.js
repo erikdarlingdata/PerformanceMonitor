@@ -946,7 +946,7 @@ function loadServerCard(server, onCard) {
     /* The reason belongs to the RANKING, not to the card, so it travels as its own value rather than being
        stapled onto the card object — and a server outside the ranking has none, which stays a null here
        rather than becoming a sentence invented in the browser. */
-    const ranked = (res.data.worst_servers || []).find((w) => w.display_name === server);
+    const ranked = (res.data.worst_servers || []).find((w) => (card ? w.server_id === card.server_id : w.display_name === server));
     onCard(card, ranked && ranked.reason ? ranked.reason : null, found);
   })();
 }
