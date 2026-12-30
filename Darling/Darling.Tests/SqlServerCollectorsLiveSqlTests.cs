@@ -8,9 +8,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -24,7 +26,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #14079: every SQL Server collector of <see cref="CollectorCatalog.All"/>, through the worker's own dispatch entry against a real SQL
-/// Server as the monitoring login. A new collector runs here by default. A note or a logged failure needs a row in <see cref="Expected"/>.
+/// Server as the monitoring login. A new collector runs here by default. A note, a logged failure or an error
+/// that a CATCH takes needs a row in <see cref="Expected"/>.
 /// </summary>
 /* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
 [Collection("schema-xe-live-sql")]
@@ -38,7 +41,7 @@ public sealed class SqlServerCollectorsLiveSqlTests(ITestOutputHelper output)
     /// Notes and log entries that are right on a server the leg runs on: the collector, the start of the text and the reason. Any other one
     /// fails the test, because a collector whose second statement fails ends as a success and says so only there.
     /// </summary>
-    private static readonly (string Collector, string Start, string Reason)[] Expected =
+    private static readonly (string Collector, string Text, string Reason)[] Expected =
     [
         ("ssrs_execution_log", EnumeratedCollectorDriver.EmptyEnumerationMessage,
             "a container has no report server database. SsrsExecutionLogLiveSqlTests builds one and reads its log"),
@@ -96,10 +99,13 @@ public sealed class SqlServerCollectorsLiveSqlTests(ITestOutputHelper output)
         };
     }
 
+    /// <summary>The scaffolding connection's application name, so the error session can tell its markers from the product's statements.</summary>
+    private static readonly string s_scaffolding = "Darling.Tests scaffolding " + Guid.NewGuid().ToString("N");
+
     /// <summary>The scaffolding connection: the admin pair when it is set, else the main pair.</summary>
     private static async Task<SqlConnection> OpenAdminAsync(ServerRuntime runtime, CancellationToken ct)
     {
-        var builder = new SqlConnectionStringBuilder(runtime.ConnectionString) { Pooling = false };
+        var builder = new SqlConnectionStringBuilder(runtime.ConnectionString) { Pooling = false, ApplicationName = s_scaffolding };
         if (Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER") is { Length: > 0 } admin)
         {
             builder.UserID = admin;
@@ -122,14 +128,96 @@ public sealed class SqlServerCollectorsLiveSqlTests(ITestOutputHelper output)
         return await command.ExecuteScalarAsync(ct);
     }
 
+    private sealed record RaisedError(string Run, int Number, string Message, string Sql);
+
+    /// <summary>
+    /// Starts a session that keeps every error above severity 10 of the product's login, also one that a statement's own CATCH takes. When
+    /// the product runs as sa, the errors of other sa sessions count too, which can only make the test fail.
+    /// </summary>
+    private static async Task StartErrorSessionAsync(SqlConnection admin, ServerRuntime runtime, string session, CancellationToken ct)
+    {
+        await using var product = new SqlConnection(runtime.ConnectionString);
+        await product.OpenAsync(ct);
+        var login = (string)(await AdminAsync(product, "SELECT ORIGINAL_LOGIN();", ct))!;
+
+        await AdminAsync(admin, $"""
+CREATE EVENT SESSION [{session}] ON SERVER
+ADD EVENT sqlserver.error_reported (ACTION (package0.event_sequence, sqlserver.sql_text)
+    WHERE severity > 10 AND (sqlserver.session_server_principal_name = N'{login.Replace("'", "''", StringComparison.Ordinal)}' OR sqlserver.client_app_name = N'{s_scaffolding}'))
+ADD TARGET package0.ring_buffer (SET max_memory = 4096, max_events_limit = 5000)
+WITH (EVENT_RETENTION_MODE = ALLOW_SINGLE_EVENT_LOSS, MAX_DISPATCH_LATENCY = 1 SECONDS);
+ALTER EVENT SESSION [{session}] ON SERVER STATE = START;
+""", ct);
+
+        /* The control: an error of the product's login that its own CATCH takes. The session has to see it. */
+        await AdminAsync(product, "BEGIN TRY EXEC(N'SELECT pm14079_control FROM sys.dm_os_sys_info;'); END TRY BEGIN CATCH END CATCH;", ct);
+    }
+
+    private const string Marker = "pm14079 end of ";
+    private const string Control = "the control";
+
+    /// <summary>Puts a marker into the error session: the errors in front of it, back to the marker before, belong to <paramref name="run"/>.</summary>
+    private static Task MarkAsync(SqlConnection admin, string run, CancellationToken ct) =>
+        AdminAsync(admin, "BEGIN TRY RAISERROR(@text, 11, 1); END TRY BEGIN CATCH SET @text = NULL; END CATCH;", ct, ("@text", Marker + run));
+
+    /// <summary>The errors of each run. Fails when a marker is missing or the session dropped an event, because an error could be lost then too.</summary>
+    private static async Task<List<RaisedError>> ReadErrorsAsync(SqlConnection admin, string session, IReadOnlyList<string> runs, CancellationToken ct)
+    {
+        const string Read = """
+SELECT CONCAT(s.dropped_event_count, N'/', s.dropped_buffer_count, N'|', CONVERT(nvarchar(max), t.target_data))
+FROM sys.dm_xe_sessions AS s
+JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = s.address
+WHERE s.name = @session;
+""";
+        static string Value(XElement e, string name) => e.Elements().FirstOrDefault(x => (string?)x.Attribute("name") == name)?.Element("value")?.Value ?? string.Empty;
+
+        /* A buffer reaches the target up to a second or two after its events. */
+        for (var attempt = 1; ; attempt++)
+        {
+            var text = (string)(await AdminAsync(admin, Read, ct, ("@session", session)))!;
+            var split = text.IndexOf('|', StringComparison.Ordinal);
+            var target = XElement.Parse(text[(split + 1)..]);
+            var events = target.Elements("event").OrderBy(e => long.Parse(Value(e, "event_sequence"), CultureInfo.InvariantCulture)).ToList();
+            var marked = events.Select(e => Value(e, "message")).Where(m => m.StartsWith(Marker, StringComparison.Ordinal)).Select(m => m[Marker.Length..]).ToList();
+            if (marked.Count < runs.Count && attempt < 30)
+            {
+                await Task.Delay(500, ct);
+                continue;
+            }
+
+            Assert.Equal("0/0", text[..split]);
+            Assert.Equal(("0", "0"), ((string?)target.Attribute("truncated") ?? "0", (string?)target.Attribute("droppedCount") ?? "0"));
+            Assert.Equal(runs, marked);
+
+            var errors = new List<RaisedError>();
+            var run = 0;
+            foreach (var e in events)
+            {
+                if (Value(e, "message").StartsWith(Marker, StringComparison.Ordinal))
+                {
+                    run++;
+                    continue;
+                }
+
+                errors.Add(new RaisedError(
+                    run < runs.Count ? runs[run] : "after the last run",
+                    int.Parse(Value(e, "error_number"), CultureInfo.InvariantCulture),
+                    Value(e, "message"),
+                    string.Join(' ', Value(e, "sql_text").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))));
+            }
+
+            return errors;
+        }
+    }
+
     [Fact]
     public void ExpectedNotes_NameASqlServerDefinition_AndGiveAReason()
     {
-        foreach (var (collector, start, reason) in Expected)
+        foreach (var (collector, text, reason) in Expected)
         {
             Assert.True(CollectorCatalog.Find(collector) is { TargetEngine: CollectorTargetEngine.SqlServer },
                 $"Expected names '{collector}', which is not a SQL Server definition in CollectorCatalog.All; remove the row or fix the name.");
-            Assert.False(string.IsNullOrWhiteSpace(start) || string.IsNullOrWhiteSpace(reason), $"Expected gives no text or no reason for '{collector}'.");
+            Assert.False(string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(reason), $"Expected gives no text or no reason for '{collector}'.");
         }
     }
 
@@ -184,12 +272,23 @@ VALUES (gen_random_uuid(), 1, $1, 'test', 'query_performance', 'test', now(), no
         const string SessionNames = "SELECT ISNULL(STUFF((SELECT N'|' + name FROM sys.server_event_sessions FOR XML PATH(N'')), 1, 1, N''), N'');";
         var sessionsBefore = ((string)(await AdminAsync(admin, SessionNames, ct))!).Split('|');
         var quoted = DarlingXeSessionCleanup.BracketQuote(database!);
+        var errorSession = "pm14079_errors_" + installId;
+        var runs = new List<string>();
+        async Task EndOfAsync(string run)
+        {
+            runs.Add(run);
+            await MarkAsync(admin, run, ct);
+        }
+
         try
         {
             await AdminAsync(admin, $"USE {quoted}; EXEC(N'CREATE PROCEDURE dbo.{procedure} AS SELECT COUNT_BIG(*) AS c FROM sys.all_columns AS a JOIN sys.all_objects AS o ON o.object_id = a.object_id;'); USE master;", ct);
             var workload = $"USE {quoted}; EXEC dbo.{procedure}; EXEC dbo.{procedure}; EXEC sys.sp_query_store_flush_db; USE master;";
             await AdminAsync(admin, workload, ct);
 
+            await StartErrorSessionAsync(admin, runtime, errorSession, ct);
+            await EndOfAsync(Control);
+            await DarlingServerConnector.ConnectAsync(config!, log, ct);
             /* The sessions the capture collectors read, made the way a connect makes them. */
             await DarlingXeSessions.EnsureAllAsync(runtime, runner, log, ct);
             await DarlingXeSessions.ReconcileLongQueryCompletionsAsync(
@@ -203,7 +302,7 @@ VALUES (gen_random_uuid(), 1, $1, 'test', 'query_performance', 'test', now(), no
             {
                 foreach (var text in texts)
                 {
-                    var expected = Expected.Any(e => e.Collector == collector && text.StartsWith(e.Start, StringComparison.Ordinal));
+                    var expected = Expected.Any(e => e.Collector == collector && text == e.Text);
                     output.WriteLine($"  {(expected ? "expected" : "NOT EXPECTED")}: {collector}: {text}");
                     if (!expected)
                     {
@@ -213,6 +312,7 @@ VALUES (gen_random_uuid(), 1, $1, 'test', 'query_performance', 'test', now(), no
             }
 
             Judge("connect and sessions", "before the passes", log.Take());
+            await EndOfAsync("before the passes: connect and sessions");
             foreach (var pass in new[] { 1, 2 })
             {
                 if (pass == 2)
@@ -255,7 +355,20 @@ VALUES (gen_random_uuid(), 1, $1, 'test', 'query_performance', 'test', now(), no
                     }
 
                     Judge(definition.Name, $"pass {pass}", log.Take());
+                    await EndOfAsync($"pass {pass}: {definition.Name}");
                 }
+            }
+
+            var errors = await ReadErrorsAsync(admin, errorSession, runs, ct);
+            var control = Assert.Single(errors, e => e.Run == Control);
+            Assert.Equal(207, control.Number);
+            Assert.Contains("pm14079_control", control.Message, StringComparison.Ordinal);
+            output.WriteLine($"  raised in {control.Run}: {control.Number}: {control.Message}");
+            foreach (var error in errors.Where(e => e.Run != Control))
+            {
+                var at = error.Run.Split(": ", 2);
+                output.WriteLine($"  raised in {error.Run}: {error.Number} by: {error.Sql[..Math.Min(error.Sql.Length, 300)]}");
+                Judge(at[^1], at[0], [$"error {error.Number}: {error.Message}"]);
             }
 
             output.WriteLine($"SQL Server {runtime.Target.SqlMajorVersion}: ran {ran.Count}: {string.Join(", ", ran)}");
@@ -284,6 +397,7 @@ VALUES (gen_random_uuid(), 1, $1, 'test', 'query_performance', 'test', now(), no
         }
         finally
         {
+            await AdminAsync(admin, $"IF EXISTS (SELECT 1 FROM sys.server_event_sessions WHERE name = N'{errorSession}') DROP EVENT SESSION [{errorSession}] ON SERVER;", CancellationToken.None);
             var sessionsAfter = ((string)(await AdminAsync(admin, SessionNames, CancellationToken.None))!).Split('|');
             await AdminAsync(admin, $"USE {quoted}; DROP PROCEDURE IF EXISTS dbo.{procedure}; USE master;", CancellationToken.None);
             var own = DarlingXeSessionCleanup.NamesToDrop(installId);
