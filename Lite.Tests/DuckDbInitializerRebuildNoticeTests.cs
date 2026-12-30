@@ -99,6 +99,57 @@ public sealed class DuckDbInitializerRebuildNoticeTests : IDisposable
         Assert.Equal(exportDir, outcome.ExportFolder);
     }
 
+    /// <summary>The catalog vouches for the other day-sums tables, so an import that loses their texts leaves it empty (#14178).</summary>
+    [Fact]
+    public async Task ImportFailingAtTheUsageTexts_LeavesNoDayTheCatalogVouchesFor()
+    {
+        var path = Path.Combine(_dir, "sums.duckdb");
+        using (var conn = new DuckDBConnection($"Data Source={path}"))
+        {
+            conn.Open();
+            foreach (var sql in ObjectUsageDaySums.TableStatements().Concat(
+            [
+                "INSERT INTO object_usage_day_catalog VALUES (1, DATE '2026-11-10', 1, 1, 5, NULL, NULL, true)",
+                "INSERT INTO object_usage_day_statements (server_id, day, database_name, query_id, executions, text_hash) VALUES (1, DATE '2026-11-10', 'Db', 1, 5, 7)",
+                "INSERT INTO object_usage_day_modules (server_id, day, database_name, module_name, executions) VALUES (1, DATE '2026-11-10', 'Db', 'dbo.p', 5)",
+                "INSERT INTO object_usage_day_texts VALUES (1, DATE '2026-11-10', 'Db', 1, 7)",
+                "INSERT INTO object_usage_text_dim VALUES (7, 'SELECT a FROM dbo.v')",
+            ]))
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        /* The import loads the tables in the order they were created, so an unreadable text file fails it after the catalog is loaded. */
+        using var initializer = new DuckDbInitializer(path)
+        {
+            MoveFileForTests = (source, destination) =>
+            {
+                File.Move(source, destination);
+                if (string.Equals(source, path, StringComparison.Ordinal))
+                    File.WriteAllText(Assert.Single(Directory.GetFiles(_archive, "object_usage_text_dim*.parquet", SearchOption.AllDirectories)), "not a parquet file");
+            }
+        };
+
+        await initializer.MigrateViaParquetAsync(_archive);
+
+        Assert.NotNull(initializer.RebuildOutcome?.ExportFolder);
+        using var after = new DuckDBConnection($"Data Source={path}");
+        after.Open();
+        Assert.Equal(1L, Count(after, "object_usage_day_statements"));
+        Assert.Equal(0L, Count(after, "object_usage_text_dim"));
+        Assert.Equal(0L, Count(after, "object_usage_day_catalog"));
+    }
+
+    private static long Count(DuckDBConnection connection, string table)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"SELECT count(*) FROM {table}";
+        return (long)cmd.ExecuteScalar()!;
+    }
+
     [Fact]
     public void NoticeText_NamesTheBackupPath_AndTheExportFolderOnlyWhenThereIsOne()
     {
