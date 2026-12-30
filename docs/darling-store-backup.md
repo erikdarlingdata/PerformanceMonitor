@@ -291,7 +291,7 @@ Some data follows its own horizon, not a collector's.
 | `analysis_findings`, finished rows of `config.config_command`, and closed versions in `collect.schema_objects` (a current version stays while a pass still sees its database) | 30 |
 | `collection_log` | 60 |
 | Hourly history rollups, and `config_alert_log` | 90 |
-| `collect.plan_force_actions` | 365 |
+| `collect.plan_force_actions` and `collect.agent_permission_changes` | 365 |
 | Daily history rollups | No limit |
 
 The [store sizing guide](darling-store-sizing.md#the-retention-horizons-behind-these-numbers) lists the rollup tiers and the Query Store tables in more detail.

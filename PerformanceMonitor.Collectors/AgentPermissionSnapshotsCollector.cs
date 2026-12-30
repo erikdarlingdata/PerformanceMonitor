@@ -36,23 +36,6 @@ public sealed class AgentPermissionSnapshotsCollector : CollectorDefinitionBase<
     /* Runs inside each database, where the users are matched to the identity by sid. The catalog views are joined for the names,
        because OBJECT_NAME and its siblings wait on schema locks. */
     private const string DatabaseText = @"
-IF  ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), N'DATABASE', N'VIEW DEFINITION'), 0) = 0
-AND ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), N'DATABASE', N'VIEW SECURITY DEFINITION'), 0) = 0
-BEGIN
-    INSERT
-        #agent_grants
-    (
-        identity_id,
-        row_type,
-        database_name
-    )
-    SELECT /* PerformanceMonitorLite */
-        ai.identity_id,
-        N'unread',
-        DB_NAME()
-    FROM #agent_identities AS ai;
-END;
-
 TRUNCATE TABLE
     #agent_principals;
 
@@ -114,6 +97,45 @@ SELECT /* PerformanceMonitorLite */
 FROM #agent_identities AS ai
 JOIN sys.database_principals AS dp
   ON dp.sid = ai.principal_sid;
+
+IF  ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), N'DATABASE', N'VIEW DEFINITION'), 0) = 0
+AND ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), N'DATABASE', N'VIEW SECURITY DEFINITION'), 0) = 0
+BEGIN
+    INSERT
+        #agent_grants
+    (
+        identity_id,
+        row_type,
+        database_name
+    )
+    SELECT /* PerformanceMonitorLite */
+        ai.identity_id,
+        N'unread',
+        DB_NAME()
+    FROM #agent_identities AS ai;
+END
+ELSE
+BEGIN
+    INSERT
+        #agent_grants
+    (
+        identity_id,
+        row_type,
+        database_name
+    )
+    SELECT /* PerformanceMonitorLite */
+        ai.identity_id,
+        N'no_database_user',
+        DB_NAME()
+    FROM #agent_identities AS ai
+    WHERE NOT EXISTS
+          (
+              SELECT
+                  1/0
+              FROM #agent_principals AS ap
+              WHERE ap.identity_id = ai.identity_id
+          );
+END;
 
 INSERT
     #agent_grants
@@ -349,6 +371,18 @@ FROM #agent_identities AS ai
 JOIN sys.server_principals AS sp
   ON sp.principal_id = ai.principal_id
 WHERE sp.is_disabled = 0
+
+UNION ALL
+
+SELECT
+    ai.identity_id,
+    N'login_name',
+    N'',
+    sp.name,
+    0
+FROM #agent_identities AS ai
+JOIN sys.server_principals AS sp
+  ON sp.principal_id = ai.principal_id
 
 UNION ALL
 
