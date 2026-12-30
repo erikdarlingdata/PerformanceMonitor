@@ -94,6 +94,18 @@ public sealed class WebServerActionsBehaviourTests
             page.GetProperty("activityUrls").EnumerateArray().Select(static u => u.GetString()!));
     }
 
+    /// <summary>#14086: a refresh whose cut list lacks the picked identity still reads that identity. A server without it clears the pick.</summary>
+    [Fact]
+    public void TheActivitySection_KeepsThePickedIdentity_WhenACutListLeavesItOut()
+    {
+        var page = Run("agentIdentityKept");
+        Assert.Equal("41", page.GetProperty("kept").GetString());
+        Assert.Equal("agent (41)", page.GetProperty("keptText").GetString());
+        Assert.Equal("", page.GetProperty("otherServer").GetString());
+        Assert.Equal(["/api/agent-activity", "/api/agent-activity?identity_id=41", "/api/agent-activity?identity_id=41", "/api/agent-activity?server_id=7"],
+            page.GetProperty("activityUrls").EnumerateArray().Select(static u => u.GetString()!));
+    }
+
     /// <summary>
     /// A click on a switch while another change was in flight hit <c>if (busy) return;</c> and vanished with no message (4 of 5 back-to-back
     /// cycles in a live check). The switches now lock and a Saving line shows until the answer is in, so no click is taken and dropped.

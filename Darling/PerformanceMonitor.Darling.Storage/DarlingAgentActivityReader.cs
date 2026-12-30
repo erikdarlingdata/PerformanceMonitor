@@ -15,7 +15,7 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>One stored batch, procedure call or error of a marked login. <see cref="PrincipalName"/> is the mark's name, or the captured one after an unmark.</summary>
+/// <summary>One stored batch, procedure call or error of a marked login. <see cref="PrincipalName"/> is the mark's name, or the login that connected after an unmark.</summary>
 public sealed record AgentActivityRow(
     long ActivityId, DateTime EventTimeUtc, int ServerId, string ServerName, long IdentityId, string? PrincipalName, string EventType, string? DatabaseName,
     string? ClientAppName, string? ClientHostName, string? RequestTag, string? ObjectName, string? StatementText, long? RowCount, long? DurationMicroseconds);
@@ -51,19 +51,19 @@ AND   a.event_time > $2
 AND   a.event_time <= $3
 AND   ($1::integer IS NULL OR a.server_id = $1)
 AND   ($4::bigint IS NULL OR a.identity_id = $4)
-AND   ($5::text IS NULL OR lower(COALESCE(i.principal_name, a.server_principal_name)) = lower($5))
+AND   ($5::text IS NULL OR lower(COALESCE(i.principal_name, a.session_login_name)) = lower($5))
 AND   ($6::text IS NULL OR a.request_tag = $6)";
 
     private const string PageSql = @"
 SELECT a.collection_id, a.event_time, a.server_id, COALESCE(sv.display_name, a.server_name), a.identity_id,
-       COALESCE(i.principal_name, a.server_principal_name), a.event_type, a.database_name, a.client_app_name, a.client_host_name,
+       COALESCE(i.principal_name, a.session_login_name), a.event_type, a.database_name, a.client_app_name, a.client_host_name,
        a.request_tag, a.object_name, a.statement_text, a.row_count, a.duration_microseconds" + From + @"
 AND   ($7::timestamp IS NULL OR (a.event_time, a.collection_id) < ($7, $8))
 ORDER BY a.event_time DESC, a.collection_id DESC
 LIMIT $9";
 
     private const string SummarySql = @"
-SELECT a.identity_id, max(COALESCE(i.principal_name, a.server_principal_name)), count(*), min(a.event_time), max(a.event_time),
+SELECT a.identity_id, max(COALESCE(i.principal_name, a.session_login_name)), count(*), min(a.event_time), max(a.event_time),
        COALESCE(array_agg(DISTINCT a.database_name) FILTER (WHERE a.database_name IS NOT NULL), ARRAY[]::text[])" + From + @"
 GROUP BY a.identity_id
 ORDER BY 3 DESC, 1";

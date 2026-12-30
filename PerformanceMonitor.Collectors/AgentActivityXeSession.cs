@@ -38,10 +38,14 @@ public enum AgentActivitySessionStep
 public static partial class AgentActivityXeSession
 {
     /// <summary>The events the session captures.</summary>
-    public static readonly IReadOnlyList<string> Events = ["sql_batch_completed", "rpc_completed", ErrorEvent];
+    public static readonly IReadOnlyList<string> Events = [BatchEvent, RpcEvent, ErrorEvent];
 
     /// <summary>The event of an error the login received. A denied permission is severity 14.</summary>
     public const string ErrorEvent = "error_reported";
+
+    public const string BatchEvent = "sql_batch_completed";
+
+    public const string RpcEvent = "rpc_completed";
 
     /// <summary>The lowest severity of an error the session captures.</summary>
     public const int MinErrorSeverity = 14;
@@ -171,7 +175,7 @@ OPTION(RECOMPILE);";
 CREATE EVENT SESSION
     [{name}]
 ON SERVER
-ADD EVENT sqlserver.sql_batch_completed
+ADD EVENT sqlserver.{BatchEvent}
 (
     SET collect_batch_text = 1
     ACTION
@@ -179,7 +183,7 @@ ADD EVENT sqlserver.sql_batch_completed
     )
     WHERE {predicate}
 ),
-ADD EVENT sqlserver.rpc_completed
+ADD EVENT sqlserver.{RpcEvent}
 (
     SET collect_statement = 1
     ACTION

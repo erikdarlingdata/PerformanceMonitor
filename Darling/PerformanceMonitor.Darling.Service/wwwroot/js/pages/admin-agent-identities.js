@@ -120,6 +120,8 @@ export function agentActivityRows(events) {
 
 let serverId = "";
 let identityFilter = "";
+/* The name of the picked identity, and the server it was picked under. */
+let identityPick = { name: "", serverId: "" };
 
 function activityUrl(params) {
   const query = Object.entries(params).filter(([, value]) => value).map(([key, value]) => key + "=" + encodeURIComponent(value));
@@ -132,9 +134,12 @@ function activityAnswer(res) {
 }
 
 /** The Activity section. A pick of another identity starts a new read, and an answer to an older read is dropped. */
-function activitySection(identities, generation, ctx) {
-  const names = new Map(identities.map((i) => [String(i.identity_id), i.principal_name]));
-  if (!names.has(identityFilter)) identityFilter = "";
+function activitySection(data, generation, ctx) {
+  const names = new Map((data.identities || []).map((i) => [String(i.identity_id), i.principal_name]));
+  if (names.has(identityFilter)) identityPick = { name: names.get(identityFilter), serverId };
+  /* A cut or changed list can lack the picked identity (#14086). Only another server's whole list shows that it does not apply. */
+  else if (identityFilter && (identityPick.serverId === serverId || identitiesCut(data))) names.set(identityFilter, identityPick.name);
+  else identityFilter = "";
   const section = el("div", {});
   const select = el("select", { "aria-label": "Activity identity" }, [el("option", { value: "", text: "All identities" })]
     .concat([...names].map(([id, name]) => el("option", { value: id, text: name + " (" + id + ")" }))));
@@ -189,6 +194,7 @@ function activitySection(identities, generation, ctx) {
   };
   select.addEventListener("change", () => {
     identityFilter = select.value;
+    identityPick = { name: names.get(identityFilter) || "", serverId };
     return load();
   });
   return { section, load };
@@ -226,7 +232,7 @@ export async function buildAgentIdentities(body, generation, ctx) {
   }
 
   const cut = agentIdentityCutText(data);
-  const activity = activitySection(data.identities || [], generation, ctx);
+  const activity = activitySection(data, generation, ctx);
   const table = (title, key, rows, columns, emptyText) => [
     el("h3", { text: title }),
     VIZ.table({ [key]: rows }, { id: "agent-identities-" + key, rowsKey: key, columns, emptyText }),

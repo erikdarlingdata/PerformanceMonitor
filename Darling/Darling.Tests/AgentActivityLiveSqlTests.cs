@@ -132,12 +132,12 @@ public sealed class AgentActivityLiveSqlTests
             await Assert.ThrowsAsync<InvalidOperationException>(() => EnsureAsync(tooMany));
             Assert.Equal(AgentActivitySessionStep.None, await EnsureAsync(more));
             var batch = Assert.Single(first, r => r.StatementText!.Contains("batch_" + suffix, StringComparison.Ordinal));
-            Assert.Equal((7L, "sql_batch_completed", "42", "master"), (batch.IdentityId, batch.EventType, batch.RequestTag, batch.DatabaseName));
+            Assert.Equal((7L, "batch", "42", "master"), (batch.IdentityId, batch.EventType, batch.RequestTag, batch.DatabaseName));
             Assert.NotNull(batch.DurationMicroseconds);
             Assert.Equal(1L, batch.RowCount);
             var call = Assert.Single(first, r => r.StatementText!.Contains("rpc_" + suffix, StringComparison.Ordinal));
-            Assert.Equal(("rpc_completed", "sp_executesql"), (call.EventType, call.ObjectName));
-            Assert.Contains(first, r => r.EventType == "error_reported" && r.IdentityId == 7 && r.RequestTag == "42" && r.StatementText!.StartsWith("Error ", StringComparison.Ordinal));
+            Assert.Equal(("rpc", "sp_executesql"), (call.EventType, call.ObjectName));
+            Assert.Contains(first, r => r.EventType == "error" && r.IdentityId == 7 && r.RequestTag == "42" && r.StatementText!.StartsWith("Error ", StringComparison.Ordinal));
             Assert.DoesNotContain(first, r => r.StatementText!.Contains("other_" + suffix, StringComparison.Ordinal));
 
             await RunAsync(agent, $"SELECT marker = N'second_{suffix}';");
