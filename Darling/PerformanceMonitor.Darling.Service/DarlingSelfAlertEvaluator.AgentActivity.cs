@@ -46,8 +46,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         _lastAgentActivityPass[key] = now;
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        var (finding, announced) = await ReadAgentActivityFindingAsync(connection, serverId, cancellationToken);
+        var (finding, announced) = await ReadAgentActivityFindingAsync(postgres, serverId, cancellationToken);
         if (finding is null
             || (announced is { } at && finding.FoundUtc <= at && !(finding.IsStanding && now - at >= AgentActivityRepeat)))
         {
@@ -61,15 +60,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
             [new(finding.IsStanding ? "The session is still not in line" : "The session was repaired", text)],
             "The session runs as Darling created it", AlertSeverityLevel.Critical, "capture problem", now, cancellationToken))
         {
-            await StampAgentMarksAsync(connection, serverId, [AgentActivityMark], now, cancellationToken);
+            await StampAgentMarksAsync(postgres, serverId, [AgentActivityMark], now, cancellationToken);
         }
     }
 
     /// <summary>The stored finding and when it was last announced. No finding on a server with no marked login.</summary>
     private static async Task<(AgentActivityFinding? Finding, DateTime? Announced)> ReadAgentActivityFindingAsync(
-        NpgsqlConnection connection, int serverId, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(@"
+        await using var command = postgres.CreateCommand(@"
 SELECT cs.state_value, am.alerted_at
 FROM collect.collector_state AS cs
 LEFT JOIN collect.agent_alert_marks AS am
@@ -84,7 +83,7 @@ AND   EXISTS
           FROM config.agent_identities AS ai
           WHERE ai.kind = $5
           AND   (ai.server_id = $1 OR ai.server_id IS NULL)
-      )", connection);
+      )");
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(AgentActivityCollector.Instance.Name);

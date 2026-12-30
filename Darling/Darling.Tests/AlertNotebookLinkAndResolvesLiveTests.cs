@@ -424,7 +424,7 @@ END $d$;");
     }
 
     [Fact]
-    public async Task SharedName_PicksNeitherServer()
+    public async Task SharedName_PicksNeitherServer_AndEachConnectionNameOpensItsOwnAlert()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await OpenAsync(ct);
@@ -432,10 +432,16 @@ END $d$;");
         await RegisterAsync(store, Mine, "box-one", "twin", true, ct);
         await RegisterAsync(store, Other, "box-two", "twin", true, ct);
         await FireAsync(store, anchor, Mine, "twin", "High CPU", ct);
+        await FireAsync(store, anchor, Other, "twin", "High CPU", ct);
 
         using var document = await OpenNotebookAsync(store, "twin", "High CPU", anchor, ct);
 
         Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("alert").ValueKind);
+        foreach (var (key, serverId) in new[] { ("box-one", Mine), ("box-two", Other) })
+        {
+            using var own = await OpenNotebookAsync(store, key, "High CPU", anchor, ct);
+            Assert.Equal(serverId, own.RootElement.GetProperty("alert").GetProperty("server_id").GetInt32());
+        }
     }
 
     [Fact]

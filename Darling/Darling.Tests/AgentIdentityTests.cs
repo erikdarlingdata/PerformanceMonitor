@@ -675,6 +675,46 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.Contains("Vanished", Assert.Single(harness.Deliverer.Outcomes).DetailText, StringComparison.Ordinal);
     });
 
+    /// <summary>The store as a pool of one connection, which a pass that holds one while it asks for another cannot work on (#14182).</summary>
+    internal static NpgsqlDataSource PoolOfOne(string connectionString) => NpgsqlDataSource.Create(
+        new NpgsqlConnectionStringBuilder(connectionString) { SearchPath = "collect,config,public", MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+
+    /// <summary>Uses the evaluator's own pool for each send, as the alert history store does.</summary>
+    internal sealed class PoolUsingDeliverer(NpgsqlDataSource store) : IAlertDeliverer
+    {
+        public Task DeliverAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) => DeliverAndReportAsync(outcome, cancellationToken);
+
+        public async Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default)
+        {
+            await using var command = store.CreateCommand("SELECT 1");
+            await command.ExecuteScalarAsync(cancellationToken);
+            return null;
+        }
+    }
+
+    [Fact]
+    public async Task APass_AnnouncesAChange_OnAPoolOfOneConnection()
+    {
+        var pg = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(pg), "DARLING_TEST_PG not set");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(pg!, ct);
+        await using var store = PoolOfOne(scratch.ConnectionString);
+        var identity = await MarkAsync(store, "agent", AgentIdentity.Login, null, ct);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await CaptureAsync(connection, identity, Start.AddHours(-1), ct, Login);
+            await CaptureAsync(connection, identity, Start, ct, Login, new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner"));
+        }
+
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        harness.Deliverer.Inner = new PoolUsingDeliverer(store);
+        var fired = await PassAsync(harness, harness.Build(), store, Start, ct);
+        Assert.Equal(
+            [DarlingSelfAlertEvaluator.AgentEscalationMetric, DarlingSelfAlertEvaluator.AgentAdministrativeGrantMetric], fired.Select(static o => o.MetricName));
+        Assert.Empty(await PassAsync(harness, harness.Build(), store, Start.AddHours(1), ct));
+    }
+
     private static Task InsertSampleAsync(NpgsqlConnection connection, string login, string program, DateTime at, CancellationToken ct, string? database = null) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO collect.query_snapshots (collection_id, collection_time, server_id, server_name, login_name, program_name, database_name) VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''))",
