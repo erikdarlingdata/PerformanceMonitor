@@ -106,12 +106,15 @@ public partial class RemoteCollectorService
     internal const string CancelledStatus = "CANCELLED";
 
     /// <summary>
-    /// #14060: the daily snapshots that are stored database by database and read as the server's newest <c>collection_time</c>.
+    /// #14060: the snapshots that are stored database by database and read as the server's newest stamp.
     /// </summary>
     private static readonly HashSet<string> s_wholeServerSnapshots = new(StringComparer.Ordinal)
     {
         IndexObjectStatsCollector.Instance.Name,
         DatabaseScopedConfigCollector.Instance.Name,
+        QueryStoreHealthCollector.Instance.Name,
+        DatabaseSizeStatsCollector.Instance.Name,
+        PvsStatsCollector.Instance.Name,
     };
 
     /// <summary>

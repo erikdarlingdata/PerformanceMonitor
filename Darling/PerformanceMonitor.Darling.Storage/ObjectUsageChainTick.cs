@@ -35,6 +35,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para>One builder per store: a session advisory lock held for the run, else skip the hour. Late rows for a folded <c>collection_time</c>
 /// cannot happen on one host: the daily run holds the <c>DetachedCollectorGate</c> slot, the at-connect run and snapshot_now take it first
 /// (<c>TryTakeInlineDailySlot</c>), and times come from <c>CollectionTimeClock.NextStrictlyAfter</c>.</para>
+/// <para>A run that ends early takes its raw rows and the steps folded from them back under the same claim
+/// (<see cref="WholeServerSnapshot"/>, #14066).</para>
 /// </summary>
 public static class ObjectUsageChainTick
 {
