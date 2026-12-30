@@ -2500,8 +2500,9 @@ FROM (
 
         var notes = await CollectorNewestNotes.ReadAsync(
             postgres,
-            [.. rows.Where(r => CollectorNewestNotes.CouldChangeBand(r.Health.CollectorName, r.Health.HealthStatus)).Select(r => (r.ServerId, r.Health.CollectorName))],
-            windowStart, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            [.. rows.Where(r => r.Health.LastRunTime is not null && CollectorNewestNotes.CouldChangeBand(r.Health.CollectorName, r.Health.HealthStatus))
+                .Select(r => (r.ServerId, r.Health.CollectorName, r.Health.LastRunTime!.Value))],
+            McpCommandDeadlines.ReadSeconds, cancellationToken);
         foreach (var (serverId, h) in rows)
         {
             if (notes.TryGetValue((serverId, h.CollectorName), out var note))

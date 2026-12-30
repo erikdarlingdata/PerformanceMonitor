@@ -1122,8 +1122,9 @@ LIMIT 1";
         var notes = await CollectorNewestNotes.ReadAsync(
             connection,
             [.. byServer.SelectMany(s => s.Value
-                .Where(r => CollectorNewestNotes.CouldChangeBand(r.CollectorName, r.HealthStatus)).Select(r => (s.Key, r.CollectorName)))],
-            windowStart, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+                .Where(r => r.LastRunTime is not null && CollectorNewestNotes.CouldChangeBand(r.CollectorName, r.HealthStatus))
+                .Select(r => (s.Key, r.CollectorName, r.LastRunTime!.Value)))],
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         foreach (var (serverId, serverRows) in byServer)
         {
             foreach (var r in serverRows)

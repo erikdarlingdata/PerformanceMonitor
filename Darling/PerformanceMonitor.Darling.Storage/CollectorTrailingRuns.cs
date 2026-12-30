@@ -111,13 +111,13 @@ public static class CollectorNewestNotes
         LongQueryCompletionsCollector.Instance.Name, SystemHealthEventsCollector.Instance.Name,
     };
 
-    /// <summary>One row per requested pair whose newest run succeeded with a note. $1 server ids and $2 collector names (parallel arrays),
-    /// $3 the window start (naive UTC). A keyed index walk per pair, with LIMIT 1.</summary>
+    /// <summary>One row per requested pair whose newest run succeeded with a note. $1 server ids, $2 collector names and $3 the pair's last run
+    /// time (naive UTC), parallel arrays. The time keeps the ordered read to the newest run: the order needs a sort of every run it admits.</summary>
     public const string NewestNoteSql = @"
 SELECT p.server_id,
        p.collector_name,
        n.error_message
-FROM unnest($1::integer[], $2::text[]) AS p(server_id, collector_name)
+FROM unnest($1::integer[], $2::text[], $3::timestamp[]) AS p(server_id, collector_name, last_run_time)
 CROSS JOIN LATERAL
 (
     SELECT v.status,
@@ -125,7 +125,7 @@ CROSS JOIN LATERAL
     FROM v_collection_log v
     WHERE v.server_id = p.server_id
     AND   v.collector_name = p.collector_name
-    AND   v.collection_time >= $3
+    AND   v.collection_time >= p.last_run_time
     ORDER BY v.collection_time DESC, v.log_id DESC
     LIMIT 1
 ) n
@@ -139,8 +139,7 @@ AND   n.error_message IS NOT NULL";
     /// <summary>The note of each pair. Without a pair the store is not touched.</summary>
     public static async Task<Dictionary<(int ServerId, string CollectorName), string>> ReadAsync(
         NpgsqlDataSource dataSource,
-        IReadOnlyList<(int ServerId, string CollectorName)> pairs,
-        DateTime windowStart,
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime LastRunTime)> pairs,
         int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
@@ -148,14 +147,13 @@ AND   n.error_message IS NOT NULL";
         await using var command = dataSource.CreateCommand();
         command.CommandText = NewestNoteSql;
         command.CommandTimeout = commandTimeoutSeconds;
-        return await ReadAsync(command, pairs, windowStart, cancellationToken);
+        return await ReadAsync(command, pairs, cancellationToken);
     }
 
     /// <summary>The same read on the caller's own connection.</summary>
     public static async Task<Dictionary<(int ServerId, string CollectorName), string>> ReadAsync(
         NpgsqlConnection connection,
-        IReadOnlyList<(int ServerId, string CollectorName)> pairs,
-        DateTime windowStart,
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime LastRunTime)> pairs,
         int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
@@ -163,13 +161,12 @@ AND   n.error_message IS NOT NULL";
         await using var command = connection.CreateCommand();
         command.CommandText = NewestNoteSql;
         command.CommandTimeout = commandTimeoutSeconds;
-        return await ReadAsync(command, pairs, windowStart, cancellationToken);
+        return await ReadAsync(command, pairs, cancellationToken);
     }
 
     private static async Task<Dictionary<(int ServerId, string CollectorName), string>> ReadAsync(
         NpgsqlCommand command,
-        IReadOnlyList<(int ServerId, string CollectorName)> pairs,
-        DateTime windowStart,
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime LastRunTime)> pairs,
         CancellationToken cancellationToken)
     {
         var notes = new Dictionary<(int ServerId, string CollectorName), string>();
@@ -180,14 +177,16 @@ AND   n.error_message IS NOT NULL";
 
         var serverIds = new int[pairs.Count];
         var collectors = new string[pairs.Count];
+        var lastRuns = new DateTime[pairs.Count];
         for (var i = 0; i < pairs.Count; i++)
         {
-            (serverIds[i], collectors[i]) = pairs[i];
+            (serverIds[i], collectors[i], var lastRun) = pairs[i];
+            lastRuns[i] = DateTime.SpecifyKind(lastRun, DateTimeKind.Unspecified);
         }
 
         command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds });
         command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = collectors });
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = lastRuns });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
