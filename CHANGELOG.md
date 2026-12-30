@@ -21,6 +21,176 @@ Releases before 3.0.0 are not archived: those entries carry no prose to move.
 
 ## [Unreleased]
 
+## [3.17.0] - 2026-12-31
+
+Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
+
+### Important
+
+- **Upgrading runs Darling store migrations V402, V403, V408, V410, V415 and V417** ([#12809], [#12816], [#12875], [#12844], [#13241], [#13309])
+- **Upgrading runs Darling store migrations V405, V406, V407, V409 and V411** ([#12842], [#12817], [#12844], [#12875], [#13192])
+- **Upgrading runs Darling store migration V404, and a rollback line is in `docs/darling/admin.md`** ([#13117])
+- **Upgrading runs Darling store migrations V412 and V416, and both have rollback lines in `docs/darling/admin.md`** ([#13196], [#13243])
+- **Upgrading runs Darling store migrations V413 and V414, and both have rollback lines in `docs/darling/admin.md`** ([#13213], [#13239])
+- **Upgrading runs Darling store migration V418, and a rollback line is in `docs/darling/admin.md`** ([#13613])
+- **The Lite database stays at schema version 95** ([#13373])
+- **Stop the service yourself before an MSI upgrade from 3.16.0 or earlier when the store is large** ([#13894])
+- **The Severe Error alert now also covers severity 19** ([#14009])
+- **Low disk alerts now cover drives that hold no database files (Darling)** ([#13309])
+- **An alert that could not be checked again no longer says "cleared"** ([#13784], [#13785], [#13779], [#13775], [#13826])
+- **Alerts for different databases, plans and errors no longer share one cooldown** ([#13544], [#13439], [#13440])
+- **Custom alert rules saved with a server's display name now run** ([#13492])
+- **SQL Server on Amazon RDS is read from CloudWatch when the service has AWS credentials** ([#13242], [#13302])
+- **Query Store and FinOps figures can differ from 3.16.0** ([#13328], [#13108], [#13096], [#13749], [#13836])
+- **MAXDOP advice follows a new rule** ([#13337])
+- **Some MCP answers changed shape** ([#13180], [#13733], [#13737], [#13642], [#14046])
+- **`mcp.dataDetail` masks more fields** ([#13141])
+
+### Added
+
+- **Google Cloud SQL for SQL Server is supported in Darling and Lite** ([#13192], [#13258])
+- **Cloud metrics, events and state for SQL Server on Google Cloud, Azure SQL and Amazon RDS (Darling)** ([#13241], [#13243], [#13242])
+- **Google Cloud SQL and AlloyDB for PostgreSQL are supported** ([#13195], [#13213], [#13228], [#13239], [#13274])
+- **Azure HorizonDB clusters are supported** ([#13196])
+- **More data for Azure Database for PostgreSQL** ([#13162], [#13164], [#13238])
+- **Lite and the Viewer have the panels that only the web page had** ([#12805], [#13066])
+- **PostgreSQL server log page** ([#12817], [#13193])
+- **PostgreSQL schema changes are recorded** ([#12809], [#13413])
+- **PostgreSQL security checks** ([#12816])
+- **Compare two periods of a PostgreSQL server** ([#12810], [#13250], [#13575])
+- **PgBouncer monitoring** ([#12844], [#13398])
+- **Patroni clusters** ([#12875], [#13417], [#13418])
+- **Cost findings for Aurora and RDS PostgreSQL** ([#12842])
+- **PostgreSQL configuration checks suggest values** ([#12827])
+- **Scheduler Issues shows deadlocked, non-yielding and stalled schedulers** ([#12885])
+- **The free space of every fixed drive is collected (Darling)** ([#13309])
+- **Custom Views has ready-made dashboards for PostgreSQL** ([#13727], [#13746])
+- **PostgreSQL SLRU caches on the I/O tab** ([#13379])
+- **The blocking alert says when the blocker is asleep with an open transaction** ([#13880])
+- **An alert's page shows the server at the time of the alert** ([#13582])
+- **Permission help for pg_cron on PostgreSQL** ([#13217], [#13425])
+- **Paging and new options in MCP tools** ([#13646], [#13528])
+- **A searchable documentation website** ([#14030])
+- **A trust boundaries page** ([#13947], [#14028])
+
+### Changed
+
+- **The web dashboard shows less text** ([#12805])
+- **Desktop grids say "Loading..." after you pick another range, filter or server** ([#13885], [#13934], [#13830], [#13676], [#13688], [#13974])
+- **Leaving a page stops its reads** ([#13891], [#13886], [#13933], [#13976])
+- **Wait Stats draws every ticked wait** ([#13801], [#13813], [#13821])
+- **Current Waits shows averages and leaves out idle waits** ([#13852], [#13858], [#13860])
+- **Duration trends on the web are labelled as duration per second** ([#13189])
+- **The Query Store duration trend marks points that were read only in part** ([#13927], [#13950], [#13975], [#13895])
+- **Query Store data from a pause in collection is read later** ([#13932], [#13931])
+- **Comparisons say what they compare** ([#13201], [#13253], [#13313], [#13988], [#13633], [#13665], [#13522])
+- **Comparison grids show logical reads and small changes** ([#13316], [#13312], [#13324], [#13800])
+- **WAITFOR statements are left out in any letter case** ([#13797], [#13812], [#13836])
+- **"Show CPU by database" counts all collected queries** ([#13956])
+- **The Default Trace grid shows the newest events of every kind** ([#13918])
+- **Index cleanup is more careful around replicas and failovers** ([#13735], [#13760], [#13739])
+- **FinOps judges a distributed availability group's read-only side as a secondary** ([#13748], [#13766], [#13738])
+- **Enterprise Edition and plan cache advice fits the server** ([#13736], [#13799])
+- **Configuration advice fits cloud servers** ([#13337], [#13343], [#13347], [#13183])
+- **Storage Growth uses the time actually measured** ([#13890], [#13906], [#13954], [#13831])
+- **Custom View panels over several days read stored summaries** ([#13613], [#14008])
+- **Long query and plan lists read less from the store** ([#13282], [#13344], [#13853], [#13854], [#13896], [#14007], [#14024], [#13980], [#14004], [#14044])
+- **The Viewer's Fleet page needs fewer trips to the store** ([#13938], [#13958], [#13926], [#13080])
+- **Lite reads its archive and local database less** ([#13796], [#13809], [#13831], [#13953], [#13973], [#14013], [#14022], [#14023], [#14041])
+- **FinOps Server Inventory follows changes at once** ([#13616], [#13996], [#14010])
+- **The Darling service gives its store more time to stop** ([#13888], [#13894])
+- **The managed store reloads its cache after a restart** ([#13984], [#13992])
+- **A service restart does not repeat finished daily work** ([#14046])
+- **In Lite, a changed mail server or login needs its password typed again** ([#13617], [#13607], [#13624])
+- **The diagnostics bundle replaces cloud resource names** ([#13590])
+- **The connection test names the database it checked on Azure SQL Database** ([#13060])
+- **Server lists name each server's platform** ([#13374])
+- **Plainer text on PostgreSQL and PerfCast pages** ([#13158], [#13184], [#13186], [#13188], [#13191], [#13208], [#13246], [#13368])
+
+### Fixed
+
+- **Get Actual Plan in the wait drill-down runs only the statement you confirmed** ([#13498])
+- **Closing a window or dragging the time strip no longer ends the app** ([#13503], [#13506])
+- **Saving no longer overwrites what you did not change** ([#13500], [#13110], [#13503])
+- **A slow older read no longer replaces a newer answer** ([#13502], [#13606], [#13634], [#13605], [#13050])
+- **A failed read no longer leaves old figures on screen** ([#13501], [#13806], [#13846], [#13689])
+- **Rows stay when a read that only explains them fails** ([#13660])
+- **Availability groups that share a name are told apart** ([#13872], [#13882], [#13889], [#13907])
+- **Pile-up alerts for one statement in two databases** ([#13707], [#13710])
+- **A clear after a service restart closes what the alert opened before it** ([#13586])
+- **Capture Down no longer fires for a session that works** ([#13426])
+- **Database File Growth alert** ([#13788])
+- **Mute rules with a repeat schedule** ([#13395], [#13493])
+- **Unsilence on the web fleet page leaves digest and repeating rules alone** ([#13439])
+- **Custom alert rule edits and tests** ([#13492], [#13393])
+- **Lite keeps alerts through a size reset and an archive pass** ([#13366], [#13367], [#13377])
+- **Active Queries on an Azure SQL Database server added without a database** ([#13661], [#13698], [#13703], [#13720], [#13722])
+- **Live plans on Azure SQL Database** ([#13640], [#13652])
+- **Database Protection lists the right databases and backups** ([#13721], [#13430], [#13587], [#13610])
+- **Client timeouts are counted in full after a restart** ([#13385])
+- **Late CPU samples count in the hour they were measured** ([#13535], [#13645])
+- **A collector with a long interval keeps it across a restart** ([#13428], [#13427])
+- **Collection Health lists scheduled collectors with no run in 7 days** ([#13491], [#13585], [#13609])
+- **Query Store history and its grid count the same intervals** ([#13341], [#13342], [#13437])
+- **Query Store trends and fleet summary count each interval once** ([#13108], [#13117], [#13458], [#13062])
+- **Query Store reads no longer fail when the store's connections are in use** ([#13070], [#13136], [#13139], [#13142])
+- **Query tags are kept when the store is slow** ([#13111])
+- **Stopping the service no longer logs false errors** ([#13049], [#13969])
+- **Query Store figures that SQL Server 2016 does not have** ([#13415])
+- **Query Store after a failover or with another date format** ([#13684], [#13436], [#13435])
+- **Trends and Custom Views over more than 3 days reach the current hour** ([#13381], [#13400], [#13401], [#13438])
+- **Top Procedures counts work before the first sample** ([#13832])
+- **Statements without a query hash are no longer shown as one query** ([#13865])
+- **History windows cover the range of the row they were opened from** ([#13523], [#13520])
+- **Charts and strips no longer draw zeros where nothing was collected** ([#13798], [#13805], [#13820], [#13829], [#13851], [#13905], [#13937], [#13745])
+- **Bar charts on the web are drawn to size** ([#13897], [#13901], [#13995])
+- **The CSV export of bar charts and the Query Heatmap has rows** ([#13821])
+- **Web Compare measures the whole query** ([#13190], [#13200], [#13236], [#13247], [#13305], [#13457])
+- **Web grids keep their state through a refresh** ([#13107], [#13120], [#13124], [#13128], [#13397])
+- **Web Admin edits and results stay with their own server** ([#13423], [#13593], [#13630], [#13709], [#13396])
+- **The web log links, Back and the wait drill-down keep the window you picked** ([#13394])
+- **Deadlock graphs on the web** ([#13780], [#13781])
+- **Deadlock counts say that they cover every database** ([#13967], [#13985])
+- **The wait drill-down names the real head blocker** ([#13459], [#13804], [#13833])
+- **Sessions without a database name are shown** ([#13819], [#13825], [#13835])
+- **FinOps figures and advice** ([#13509], [#13443], [#13431], [#13432], [#13260], [#13487], [#13429], [#13332])
+- **Fixed problems leave the Recommendations list** ([#13771])
+- **Plan force checks and follow-ups** ([#13433], [#13434], [#13445], [#13608], [#13642])
+- **SQL Server findings name the right thing** ([#13567], [#13484], [#13485], [#13488], [#13740])
+- **The health calendar and daily summary count blocking correctly** ([#13486], [#13588])
+- **Database states and names** ([#13441], [#13442], [#13444], [#13515])
+- **Job History and Running Jobs** ([#13489], [#13514], [#13537])
+- **Query tag removal, tests and totals** ([#13504], [#13505])
+- **Lite keeps the picked databases when you open Active Queries** ([#13507], [#13508])
+- **Cancel during an actual plan run in Lite ends as cancelled** ([#13989])
+- **The Fleet page no longer says "all healthy" for servers it could not read** ([#13925], [#13994], [#13911])
+- **Empty results give the right reason** ([#13185], [#13245], [#13254], [#13308], [#13447], [#13521], [#13694], [#13750], [#13756], [#13761], [#13055], [#13135])
+- **MCP answers state only what they read** ([#13734], [#13741], [#13742], [#13456], [#13898], [#13371])
+- **An analysis started as an MCP task no longer fails now and then** ([#13300])
+- **Schedules, tabs and filters** ([#13511], [#13513], [#13517], [#13518])
+- **Late live snapshots and the latest snapshot** ([#13614], [#13682])
+- **Copy and the Equals filter on web grids** ([#13252])
+- **The web plan tree** ([#13187], [#13740])
+- **Text is readable in the light themes** ([#13319], [#13725], [#13732], [#13345])
+- **PostgreSQL alerts no longer repeat or report a replica that is gone** ([#13226], [#13234], [#13387], [#13388])
+- **PostgreSQL findings state only what was measured** ([#13477], [#13478], [#13479], [#13480], [#13335], [#13290], [#13467], [#13468], [#13473], [#13474], [#13483])
+- **PostgreSQL findings about disk and memory** ([#13469], [#13470], [#13471], [#13476], [#13481])
+- **PostgreSQL advice commands are safe to copy** ([#13463], [#13464], [#13475], [#13627], [#13647])
+- **PostgreSQL vacuum and autovacuum advice** ([#13416], [#13420], [#13449], [#13453], [#13482], [#13180])
+- **PostgreSQL reads for one database or time zone** ([#13448], [#13451], [#13617])
+- **PostgreSQL blocking that was only a lock cycle** ([#13276], [#13278])
+- **Cloud events say what was not read** ([#13386], [#13326], [#13452], [#13524], [#13143])
+- **PostgreSQL waits** ([#13292], [#13296], [#13336], [#13410], [#13411], [#13412], [#13454], [#13893], [#13230])
+- **PostgreSQL figures after a failover or restart** ([#13421], [#13408], [#13294])
+- **PostgreSQL I/O latency follows the timing settings** ([#13450], [#13527], [#13574], [#13615])
+- **PostgreSQL index advice** ([#13286], [#13287], [#13298], [#13392], [#13643])
+- **PostgreSQL analysis of a past range reads that range** ([#13465], [#13466], [#13472], [#13641])
+- **PostgreSQL pages in the Viewer show unknown figures as unknown** ([#13525], [#13528], [#13529], [#13530], [#13553], [#13554], [#13304], [#13399])
+- **PostgreSQL collectors on Amazon RDS and Aurora** ([#13272], [#13283], [#13314], [#13384], [#13404], [#13405])
+- **Cloud metric points that arrive late are stored** ([#13406], [#13409])
+- **PostgreSQL collectors that find nothing new stay healthy** ([#13259], [#13389], [#13390], [#13391])
+- **Small screen fixes** ([#13646], [#13662], [#13706], [#13728], [#13751], [#13802], [#13834], [#13855], [#13856], [#13875], [#13879], [#13917], [#13957], [#13971], [#13998])
+
 ## [3.16.0] - 2026-12-24
 
 Full entries: [docs/changelog/3.16.md](docs/changelog/3.16.md)
@@ -10126,3 +10296,445 @@ Full entries: [docs/changelog/3.0.md](docs/changelog/3.0.md)
 [#13043]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13043
 [#13056]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13056
 [#13079]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13079
+[#12805]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/12805
+[#12809]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/12809
+[#12810]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/12810
+[#12816]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/12816
+[#12817]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/12817
+[#12827]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/12827
+[#12842]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/12842
+[#12844]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/12844
+[#12875]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/12875
+[#12885]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/12885
+[#13049]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13049
+[#13050]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13050
+[#13055]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13055
+[#13060]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13060
+[#13062]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13062
+[#13066]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13066
+[#13070]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13070
+[#13080]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13080
+[#13096]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13096
+[#13107]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13107
+[#13108]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13108
+[#13110]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13110
+[#13111]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13111
+[#13117]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13117
+[#13120]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13120
+[#13124]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13124
+[#13128]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13128
+[#13135]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13135
+[#13136]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13136
+[#13139]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13139
+[#13141]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13141
+[#13142]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13142
+[#13143]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13143
+[#13158]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13158
+[#13162]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13162
+[#13164]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13164
+[#13180]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13180
+[#13183]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13183
+[#13184]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13184
+[#13185]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13185
+[#13186]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13186
+[#13187]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13187
+[#13188]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13188
+[#13189]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13189
+[#13190]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13190
+[#13191]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13191
+[#13192]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13192
+[#13193]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13193
+[#13195]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13195
+[#13196]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13196
+[#13200]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13200
+[#13201]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13201
+[#13208]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13208
+[#13213]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13213
+[#13217]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13217
+[#13226]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13226
+[#13228]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13228
+[#13230]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13230
+[#13234]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13234
+[#13236]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13236
+[#13238]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13238
+[#13239]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13239
+[#13241]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13241
+[#13242]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13242
+[#13243]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13243
+[#13245]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13245
+[#13246]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13246
+[#13247]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13247
+[#13250]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13250
+[#13252]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13252
+[#13253]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13253
+[#13254]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13254
+[#13258]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13258
+[#13259]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13259
+[#13260]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13260
+[#13272]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13272
+[#13274]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13274
+[#13276]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13276
+[#13278]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13278
+[#13282]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13282
+[#13283]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13283
+[#13286]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13286
+[#13287]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13287
+[#13290]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13290
+[#13292]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13292
+[#13294]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13294
+[#13296]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13296
+[#13298]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13298
+[#13300]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13300
+[#13302]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13302
+[#13304]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13304
+[#13305]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13305
+[#13308]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13308
+[#13309]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13309
+[#13312]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13312
+[#13313]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13313
+[#13314]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13314
+[#13316]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13316
+[#13319]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13319
+[#13324]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13324
+[#13326]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13326
+[#13328]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13328
+[#13332]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13332
+[#13335]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13335
+[#13336]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13336
+[#13337]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13337
+[#13341]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13341
+[#13342]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13342
+[#13343]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13343
+[#13344]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13344
+[#13345]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13345
+[#13347]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13347
+[#13366]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13366
+[#13367]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13367
+[#13368]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13368
+[#13371]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13371
+[#13373]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13373
+[#13374]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13374
+[#13377]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13377
+[#13379]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13379
+[#13381]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13381
+[#13384]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13384
+[#13385]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13385
+[#13386]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13386
+[#13387]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13387
+[#13388]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13388
+[#13389]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13389
+[#13390]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13390
+[#13391]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13391
+[#13392]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13392
+[#13393]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13393
+[#13394]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13394
+[#13395]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13395
+[#13396]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13396
+[#13397]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13397
+[#13398]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13398
+[#13399]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13399
+[#13400]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13400
+[#13401]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13401
+[#13404]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13404
+[#13405]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13405
+[#13406]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13406
+[#13408]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13408
+[#13409]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13409
+[#13410]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13410
+[#13411]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13411
+[#13412]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13412
+[#13413]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13413
+[#13415]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13415
+[#13416]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13416
+[#13417]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13417
+[#13418]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13418
+[#13420]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13420
+[#13421]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13421
+[#13423]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13423
+[#13425]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13425
+[#13426]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13426
+[#13427]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13427
+[#13428]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13428
+[#13429]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13429
+[#13430]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13430
+[#13431]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13431
+[#13432]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13432
+[#13433]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13433
+[#13434]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13434
+[#13435]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13435
+[#13436]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13436
+[#13437]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13437
+[#13438]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13438
+[#13439]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13439
+[#13440]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13440
+[#13441]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13441
+[#13442]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13442
+[#13443]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13443
+[#13444]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13444
+[#13445]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13445
+[#13447]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13447
+[#13448]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13448
+[#13449]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13449
+[#13450]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13450
+[#13451]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13451
+[#13452]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13452
+[#13453]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13453
+[#13454]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13454
+[#13456]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13456
+[#13457]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13457
+[#13458]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13458
+[#13459]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13459
+[#13463]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13463
+[#13464]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13464
+[#13465]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13465
+[#13466]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13466
+[#13467]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13467
+[#13468]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13468
+[#13469]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13469
+[#13470]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13470
+[#13471]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13471
+[#13472]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13472
+[#13473]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13473
+[#13474]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13474
+[#13475]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13475
+[#13476]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13476
+[#13477]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13477
+[#13478]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13478
+[#13479]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13479
+[#13480]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13480
+[#13481]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13481
+[#13482]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13482
+[#13483]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13483
+[#13484]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13484
+[#13485]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13485
+[#13486]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13486
+[#13487]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13487
+[#13488]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13488
+[#13489]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13489
+[#13491]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13491
+[#13492]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13492
+[#13493]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13493
+[#13498]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13498
+[#13500]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13500
+[#13501]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13501
+[#13502]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13502
+[#13503]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13503
+[#13504]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13504
+[#13505]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13505
+[#13506]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13506
+[#13507]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13507
+[#13508]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13508
+[#13509]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13509
+[#13511]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13511
+[#13513]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13513
+[#13514]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13514
+[#13515]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13515
+[#13517]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13517
+[#13518]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13518
+[#13520]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13520
+[#13521]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13521
+[#13522]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13522
+[#13523]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13523
+[#13524]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13524
+[#13525]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13525
+[#13527]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13527
+[#13528]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13528
+[#13529]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13529
+[#13530]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13530
+[#13535]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13535
+[#13537]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13537
+[#13544]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13544
+[#13553]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13553
+[#13554]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13554
+[#13567]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13567
+[#13574]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13574
+[#13575]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13575
+[#13582]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13582
+[#13585]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13585
+[#13586]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13586
+[#13587]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13587
+[#13588]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13588
+[#13590]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13590
+[#13593]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13593
+[#13605]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13605
+[#13606]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13606
+[#13607]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13607
+[#13608]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13608
+[#13609]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13609
+[#13610]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13610
+[#13613]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13613
+[#13614]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13614
+[#13615]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13615
+[#13616]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13616
+[#13617]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13617
+[#13624]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13624
+[#13627]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13627
+[#13630]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13630
+[#13633]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13633
+[#13634]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13634
+[#13640]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13640
+[#13641]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13641
+[#13642]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13642
+[#13643]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13643
+[#13645]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13645
+[#13646]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13646
+[#13647]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13647
+[#13652]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13652
+[#13660]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13660
+[#13661]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13661
+[#13662]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13662
+[#13665]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13665
+[#13676]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13676
+[#13682]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13682
+[#13684]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13684
+[#13688]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13688
+[#13689]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13689
+[#13694]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13694
+[#13698]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13698
+[#13703]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13703
+[#13706]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13706
+[#13707]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13707
+[#13709]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13709
+[#13710]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13710
+[#13720]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13720
+[#13721]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13721
+[#13722]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13722
+[#13725]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13725
+[#13727]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13727
+[#13728]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13728
+[#13732]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13732
+[#13733]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13733
+[#13734]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13734
+[#13735]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13735
+[#13736]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13736
+[#13737]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13737
+[#13738]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13738
+[#13739]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13739
+[#13740]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13740
+[#13741]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13741
+[#13742]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13742
+[#13745]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13745
+[#13746]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13746
+[#13748]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13748
+[#13749]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13749
+[#13750]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13750
+[#13751]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13751
+[#13756]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13756
+[#13760]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13760
+[#13761]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13761
+[#13766]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13766
+[#13771]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13771
+[#13775]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13775
+[#13779]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13779
+[#13780]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13780
+[#13781]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13781
+[#13784]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13784
+[#13785]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13785
+[#13788]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13788
+[#13796]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13796
+[#13797]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13797
+[#13798]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13798
+[#13799]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13799
+[#13800]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13800
+[#13801]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13801
+[#13802]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13802
+[#13804]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13804
+[#13805]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13805
+[#13806]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13806
+[#13809]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13809
+[#13812]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13812
+[#13813]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13813
+[#13819]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13819
+[#13820]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13820
+[#13821]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13821
+[#13825]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13825
+[#13826]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13826
+[#13829]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13829
+[#13830]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13830
+[#13831]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13831
+[#13832]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13832
+[#13833]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13833
+[#13834]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13834
+[#13835]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13835
+[#13836]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13836
+[#13846]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13846
+[#13851]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13851
+[#13852]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13852
+[#13853]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13853
+[#13854]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13854
+[#13855]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13855
+[#13856]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13856
+[#13858]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13858
+[#13860]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13860
+[#13865]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13865
+[#13872]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13872
+[#13875]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13875
+[#13879]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13879
+[#13880]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13880
+[#13882]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13882
+[#13885]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13885
+[#13886]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13886
+[#13888]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13888
+[#13889]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13889
+[#13890]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13890
+[#13891]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13891
+[#13893]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13893
+[#13894]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13894
+[#13895]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13895
+[#13896]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13896
+[#13897]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13897
+[#13898]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13898
+[#13901]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13901
+[#13905]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13905
+[#13906]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13906
+[#13907]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13907
+[#13911]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13911
+[#13917]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13917
+[#13918]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13918
+[#13925]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13925
+[#13926]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13926
+[#13927]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13927
+[#13931]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13931
+[#13932]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13932
+[#13933]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13933
+[#13934]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13934
+[#13937]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13937
+[#13938]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13938
+[#13947]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13947
+[#13950]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13950
+[#13953]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13953
+[#13954]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13954
+[#13956]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13956
+[#13957]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13957
+[#13958]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13958
+[#13967]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13967
+[#13969]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13969
+[#13971]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13971
+[#13973]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13973
+[#13974]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13974
+[#13975]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13975
+[#13976]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13976
+[#13980]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13980
+[#13984]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13984
+[#13985]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13985
+[#13988]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13988
+[#13989]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13989
+[#13992]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13992
+[#13994]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13994
+[#13995]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13995
+[#13996]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13996
+[#13998]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13998
+[#14004]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14004
+[#14007]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14007
+[#14008]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14008
+[#14009]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14009
+[#14010]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14010
+[#14013]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14013
+[#14022]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14022
+[#14023]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14023
+[#14024]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14024
+[#14028]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14028
+[#14030]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14030
+[#14041]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14041
+[#14044]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14044
+[#14046]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14046
