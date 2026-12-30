@@ -223,8 +223,8 @@ WHERE s.name = @session;
         foreach (var (collector, text, reason) in Expected.Concat(ExpectedCaughtErrors.Select(e => (e.Collector, $"error {e.Number}", e.Reason))))
         {
             Assert.True(CollectorCatalog.Find(collector) is { TargetEngine: CollectorTargetEngine.SqlServer },
-                $"Expected names '{collector}', which is not a SQL Server definition in CollectorCatalog.All; remove the row or fix the name.");
-            Assert.False(string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(reason), $"Expected gives no text or no reason for '{collector}'.");
+                $"Expected or ExpectedCaughtErrors names '{collector}', which is not a SQL Server definition in CollectorCatalog.All; remove the row or fix the name.");
+            Assert.False(string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(reason), $"Expected or ExpectedCaughtErrors gives no text or no reason for '{collector}'.");
         }
     }
 
