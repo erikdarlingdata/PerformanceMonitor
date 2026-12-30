@@ -19,7 +19,7 @@
             <TextBlock Text="PerfCast Projection" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="Bold" FontSize="14"
                        Foreground="{DynamicResource ForegroundBrush}"/>
             <TextBlock Text="Server:" VerticalAlignment="Center" Margin="12,0,4,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
-            <ComboBox x:Name="ServerComboBox" Width="200" VerticalAlignment="Center" SelectionChanged="Picker_SelectionChanged"/>
+            <ComboBox x:Name="ServerComboBox" Width="200" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center" SelectionChanged="Picker_SelectionChanged"/>
             <TextBlock Text="Lookback:" VerticalAlignment="Center" Margin="12,0,4,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
             <ComboBox x:Name="LookbackComboBox" Width="80" VerticalAlignment="Center" SelectionChanged="Picker_SelectionChanged"/>
             <TextBlock Text="Lookahead:" VerticalAlignment="Center" Margin="12,0,4,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
