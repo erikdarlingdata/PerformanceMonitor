@@ -22,11 +22,14 @@ public sealed record AgentUnreadScope(string DatabaseName, bool Carried);
 /// <summary>One marked identity on one server with its newest capture there. A null <see cref="CaptureTimeUtc"/> is no capture yet.</summary>
 public sealed record AgentIdentityPermissions(
     AgentIdentity Identity, bool EveryServer, string MarkedBy, DateTime MarkedAtUtc, string? Note,
-    int ServerId, string ServerName, DateTime? CaptureTimeUtc, string? GrantSetHash, bool Absent, long GrantCount,
+    int ServerId, string ServerName, DateTime? CaptureTimeUtc, string? GrantSetHash, bool Absent, long GrantCount, long RowCount,
     IReadOnlyList<AgentUnreadScope> Unread, IReadOnlyList<AgentGrant> Grants)
 {
     /// <summary>True when the limit left out a grant. <see cref="Grants"/> also lists rows that <see cref="GrantCount"/> does not count.</summary>
     public bool GrantsTruncated => GrantCount > Grants.Count(static g => g.IsRoleOrPermission);
+
+    /// <summary>True when the limit left out any row of <see cref="Grants"/>, a login or database user row included (#14135).</summary>
+    public bool RowsTruncated => RowCount > Grants.Count;
 }
 
 /// <summary>The marks and captures of one server or the fleet. The totals, and <see cref="Captured"/>, also cover what the limits left out.</summary>
@@ -113,7 +116,7 @@ page AS
 )
 SELECT p.identity_id, p.principal_name, p.kind, p.sid, p.every_server, p.marked_by, p.marked_at, p.note, p.server_id, p.server_name,
        newest.collection_time, held.grant_set_hash, COALESCE(held.absent, false), COALESCE(held.grant_count, 0), held.unread_names, held.unread_states,
-       p.total
+       p.total, COALESCE(held.row_count, 0)
 FROM page AS p
 LEFT JOIN LATERAL
 (
@@ -129,6 +132,7 @@ LEFT JOIN LATERAL
     SELECT max(s.grant_set_hash) AS grant_set_hash,
            bool_or(s.row_type = 'absent') AS absent,
            count(*) FILTER (WHERE s.row_type IN (" + RolesAndPermissions + @")) AS grant_count,
+           count(*) FILTER (WHERE s.row_type NOT IN (" + NotListed + @")) AS row_count,
            array_agg(s.database_name ORDER BY s.database_name) FILTER (WHERE s.row_type = 'unread') AS unread_names,
            array_agg(s.permission_state ORDER BY s.database_name) FILTER (WHERE s.row_type = 'unread') AS unread_states
     FROM collect.agent_permission_snapshots AS s
@@ -272,7 +276,7 @@ LIMIT $5";
                     new AgentIdentity(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetFieldValue<byte[]>(3)),
                     reader.GetBoolean(4), reader.GetString(5), reader.GetDateTime(6), reader.IsDBNull(7) ? null : reader.GetString(7),
                     reader.GetInt32(8), reader.GetString(9), reader.IsDBNull(10) ? null : Utc(reader.GetDateTime(10)),
-                    reader.IsDBNull(11) ? null : reader.GetString(11), reader.GetBoolean(12), reader.GetInt64(13), unread, []));
+                    reader.IsDBNull(11) ? null : reader.GetString(11), reader.GetBoolean(12), reader.GetInt64(13), reader.GetInt64(17), unread, []));
                 total = reader.GetInt64(16);
             }
         }

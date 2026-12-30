@@ -254,6 +254,10 @@ internal sealed class AgentIdentitiesViewModel(
         {
             cut.Add("only part of the grants");
         }
+        else if (read.Permissions.Identities.Any(static i => i.RowsTruncated))
+        {
+            cut.Add("only part of the login and user rows");
+        }
 
         if (read.Changes.Count > MaxRows)
         {

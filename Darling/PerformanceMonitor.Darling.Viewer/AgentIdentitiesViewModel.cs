@@ -44,6 +44,8 @@ public sealed record AgentIdentitiesRead(
                 cut.Add($"the first {Permissions.Identities.Count} of {Permissions.IdentityCount} identities");
             if (Permissions.Identities.Any(static i => i.GrantsTruncated))
                 cut.Add("only part of the grants");
+            else if (Permissions.Identities.Any(static i => i.RowsTruncated))
+                cut.Add("only part of the login and user rows");
             if (Changes.Count >= ViewerDataService.AgentIdentityRows)
                 cut.Add($"at most the newest {ViewerDataService.AgentIdentityRows} changes");
             if (Alerts.Count >= ViewerDataService.AgentIdentityRows)

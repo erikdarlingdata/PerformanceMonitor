@@ -172,7 +172,7 @@ public sealed class AgentIdentitiesTabTests
     {
         var server = new AgentIdentityServer(1, "first");
         var captured = new AgentIdentityPermissions(
-            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 0, [], []);
+            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 0, 0, [], []);
         var tab = new AgentIdentitiesTab();
         var read = new AgentIdentitiesRead([server], new AgentPermissionsRead(identityCount, identityCount, true, [captured]), [], [], [], NoActivity);
         tab.Show(read, server);
@@ -206,7 +206,7 @@ public sealed class AgentIdentitiesTabTests
             Assert.True(EmptyState.IsShowingLoading(grid));
 
             var held = new AgentIdentityPermissions(
-                new AgentIdentity(41, "agent", AgentIdentity.UserWithoutLogin, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 0, [], []);
+                new AgentIdentity(41, "agent", AgentIdentity.UserWithoutLogin, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 0, 0, [], []);
             identities.SetResult(new AgentIdentitiesRead([], new AgentPermissionsRead(1, 1, true, [held]), [], [], [], NoActivity));
             await TestWait.UntilAsync(() => asked && grid.Items.Count == 1, "the identities to show while the proposals are awaited", TimeSpan.FromSeconds(10), CancellationToken.None);
             Assert.False(load.IsCompleted);
@@ -230,7 +230,7 @@ public sealed class AgentIdentitiesTabTests
         var second = new AgentIdentityServer(2, "second");
         var grant = new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner");
         var held = new AgentIdentityPermissions(
-            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 1, [], [grant]);
+            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 1, 1, [], [grant]);
         var tab = new AgentIdentitiesTab();
         tab.Initialize(noStore);
         tab.Show(new AgentIdentitiesRead([first, second], new AgentPermissionsRead(1, 1, true, [held]), [], [], [Ran], NoActivity), first);
@@ -262,12 +262,13 @@ public sealed class AgentIdentitiesTabTests
 
     /// <summary>#14135: a listed login row is not counted, so the count alone does not show that a permission was left out.</summary>
     [Theory]
-    [InlineData(1, "")]
-    [InlineData(2, "Shows only part of the grants. Pick one server to see more.")]
-    public void TheCutText_ComparesTheCountWithTheListedPermissions(long grantCount, string expected)
+    [InlineData(1, 2, "")]
+    [InlineData(2, 3, "Shows only part of the grants. Pick one server to see more.")]
+    [InlineData(1, 3, "Shows only part of the login and user rows. Pick one server to see more.")]
+    public void TheCutText_ComparesTheCountsWithTheListedRows(long grantCount, long rowCount, string expected)
     {
         var held = new AgentIdentityPermissions(
-            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, grantCount, [],
+            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, grantCount, rowCount, [],
             [new AgentGrant(AgentGrant.Principal), new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner")]);
         Assert.Equal(expected, new AgentIdentitiesRead([], new AgentPermissionsRead(1, 1, true, [held]), [], [], [], NoActivity).CutText);
     }

@@ -92,6 +92,7 @@ export function agentIdentityCutText(data) {
   const cut = [];
   if (identitiesCut(data)) cut.push("the first " + identities.length + " of " + data.identity_count + " identities");
   if (identities.some((i) => i.grants_truncated)) cut.push("only part of the grants");
+  else if (identities.some((i) => i.rows_truncated)) cut.push("only part of the login and user rows");
   if (data.changes_truncated) cut.push("the newest " + data.changes.length + " changes");
   if (data.alerts_truncated) cut.push("the newest " + data.alerts.length + " alerts");
   return cut.length === 0 ? null : "This page shows " + cut.join(", ") + ". Pick one server to see more.";
