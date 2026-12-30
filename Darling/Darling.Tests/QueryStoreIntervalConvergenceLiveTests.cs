@@ -512,7 +512,7 @@ public sealed class QueryStoreIntervalConvergenceLiveTests
                     while (!Volatile.Read(ref stop))
                     {
                         await using var command = new NpgsqlCommand(
-                            $"SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = '{Wide.Legacy}'::regclass;", watcher);
+                            $"SELECT count(*) FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND NOT granted AND relation = '{Wide.Legacy}'::regclass;", watcher);
                         waiters = Math.Max(waiters, (int)(long)(await command.ExecuteScalarAsync(ct))!);
                         await Task.Delay(20, ct);
                     }

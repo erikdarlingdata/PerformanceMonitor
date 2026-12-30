@@ -1152,7 +1152,8 @@ public sealed partial class DarlingWorker : BackgroundService
         public int ReportCount { get; set; }
     }
 
-    /* MinValue = the first sweep after startup runs the retention purge, then daily. */
+    /* MinValue = the first sweep after startup launches the retention pass, which purges only when the store holds no
+       finished purge from the last 24 hours (RestorePurgeTimesAsync), then daily. */
     private DateTime _nextPurgeUtc = DateTime.MinValue;
 
     /// <summary>The once-per-24-hours rule for the <c>collect.query_store_text</c> prune, shared by the scheduled passes (a pass the wall budget stopped brings the next one forward to within the hour).</summary>

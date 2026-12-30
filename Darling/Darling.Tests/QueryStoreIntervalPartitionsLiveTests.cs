@@ -326,7 +326,7 @@ public sealed class QueryStoreIntervalPartitionsLiveTests
             }
 
             Assert.Equal("ShareUpdateExclusiveLock", (string)(await ScalarAsync(writer,
-                $"SELECT mode FROM pg_locks WHERE locktype = 'relation' AND relation = '{Wide.Legacy}'::regclass AND mode = 'ShareUpdateExclusiveLock' LIMIT 1", ct))!);
+                $"SELECT mode FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND locktype = 'relation' AND relation = '{Wide.Legacy}'::regclass AND mode = 'ShareUpdateExclusiveLock' LIMIT 1", ct))!);
 
             await ExecAsync(writer, "SET lock_timeout = '2s'", ct);
             var upsert = $@"

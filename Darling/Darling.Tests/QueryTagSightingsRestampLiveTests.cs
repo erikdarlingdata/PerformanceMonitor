@@ -261,7 +261,7 @@ public sealed class QueryTagSightingsRestampLiveTests
     {
         for (var attempt = 0; attempt < 1200; attempt++)
         {
-            if (await CountAsync(store, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 10099 AND objid = 327 AND NOT granted", ct) > 0)
+            if (await CountAsync(store, "SELECT count(*) FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND locktype = 'advisory' AND classid = 10099 AND objid = 327 AND NOT granted", ct) > 0)
             {
                 return;
             }

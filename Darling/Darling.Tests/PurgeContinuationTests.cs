@@ -79,6 +79,11 @@ public sealed class PurgeContinuationTests
             return Task.CompletedTask;
         });
 
+        /* #14046: the step row of a purge that left tables is not ok, so a restart does not take it for a run. */
+        Assert.True(DarlingWorker.PurgeStepCounts(BudgetStopped).Failed > 0);
+        Assert.True(DarlingWorker.PurgeStepCounts(Finished with { Failures = 1 }).Failed > 0);
+        Assert.Equal(0, DarlingWorker.PurgeStepCounts(Finished).Failed);
+
         Assert.False(DueAt(worker, end.AddMinutes(59)));
         Assert.True(DueAt(worker, end.AddMinutes(61)));
         Assert.Contains(

@@ -104,7 +104,7 @@ public sealed class AnalyzeServerLightFamiliesFirstLiveTests
     private static async Task<bool> AReadIsWaitingAsync(NpgsqlConnection connection, string relation, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(
-            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'relation' AND relation = $1::regclass)", connection);
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND NOT granted AND locktype = 'relation' AND relation = $1::regclass)", connection);
         command.Parameters.AddWithValue(relation);
         return (bool)(await command.ExecuteScalarAsync(ct))!;
     }

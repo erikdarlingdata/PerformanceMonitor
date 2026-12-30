@@ -287,7 +287,7 @@ public sealed class QueryTextTrigramIndexLiveTests
         for (var i = 0; i < 50 && !queued; i++)
         {
             queued = (bool)(await ScalarAsync(admin,
-                $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = '{QueryTextTrigramIndex.IndexName}'::regclass AND mode = 'AccessExclusiveLock' AND NOT granted)", ct))!;
+                $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND relation = '{QueryTextTrigramIndex.IndexName}'::regclass AND mode = 'AccessExclusiveLock' AND NOT granted)", ct))!;
             if (!queued)
             {
                 await Task.Delay(100, ct);

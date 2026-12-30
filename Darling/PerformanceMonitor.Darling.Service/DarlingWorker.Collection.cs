@@ -1720,9 +1720,10 @@ public sealed partial class DarlingWorker
             /* #4130: fire-and-track, exactly like the per-server sweeps just above and the oversized-plan
                backlog just below — see TryStartScheduledPurge's doc for why the inline await was the
                defect. */
+            var purgeLaunchUtc = DateTime.UtcNow;
             TryStartScheduledPurge(
-                DateTime.UtcNow,
-                token => RunScheduledPurgeAsync(postgres, config, token),
+                purgeLaunchUtc,
+                token => RunScheduledPurgeAsync(purgeLaunchUtc, postgres, config, token),
                 stoppingToken);
 
             /* #3392: drain the oversized-plan backlog. Its own low-frequency cadence off this loop, beside

@@ -276,7 +276,7 @@ WHEN (NEW.follow_up_of = '{refused.Id}') EXECUTE FUNCTION config.refuse_follow_u
                 using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 var patient = new InvestigationRequestStore(dataSource, 0, () => _now) { ForceCheckReadLimit = Timeout.InfiniteTimeSpan };
                 var stopped = patient.SweepAsync(stop.Token);
-                while (!stopped.IsCompleted && await ScalarAsync(connection, "SELECT count(*)::text FROM pg_locks WHERE relation = 'collect.query_store_stats'::regclass AND NOT granted", ct) == "0")
+                while (!stopped.IsCompleted && await ScalarAsync(connection, "SELECT count(*)::text FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND relation = 'collect.query_store_stats'::regclass AND NOT granted", ct) == "0")
                     await Task.Delay(20, ct);
                 await stop.CancelAsync();
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped);
