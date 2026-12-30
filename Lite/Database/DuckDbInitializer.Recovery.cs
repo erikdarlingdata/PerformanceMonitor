@@ -428,6 +428,7 @@ public partial class DuckDbInitializer
 
         bool reopening;
         IReadOnlyList<StoreLockHolder> holds;
+        int collections;
 
         lock (_healthGate)
         {
@@ -438,6 +439,7 @@ public partial class DuckDbInitializer
 
             /* Read before the reopen starts, whose own write lock would be listed too (#14161). */
             holds = StoreLockHolders.Snapshot();
+            collections = CollectionResetGate.CollectionsInFlight;
             reopening = _reopenCycles < MaxReopenCycles;
 
             if (reopening)
@@ -466,12 +468,10 @@ public partial class DuckDbInitializer
                 MaxReopenCycles);
         }
 
-        if (holds.Count > 0)
-        {
-            _logger?.LogError(
-                "Lite's local database was in use when the fatal error was reported. {Holds}",
-                StoreLockTimeoutException.FormatHolders(holds, MaxHoldsNamedAtFailure));
-        }
+        /* A collection writes without the store's lock, so it is not among the holds. */
+        _logger?.LogError(
+            "When the fatal error was reported, {Count} collections were running. {Holds}",
+            collections, holds.Count > 0 ? StoreLockTimeoutException.FormatHolders(holds, MaxHoldsNamedAtFailure) : "Nothing held the store's lock.");
     }
 
     /// <summary>
