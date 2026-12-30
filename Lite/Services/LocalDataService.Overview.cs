@@ -616,8 +616,12 @@ public class ServerSummaryItem : StampedItem
 
     public string DisplayName { get; set; } = "";
 
+    /// <summary>The name the card shows (#14156): <see cref="DisplayName"/>, with the address when another server has that name too.
+    /// For reading only: search, sort and alerts use <see cref="DisplayName"/>.</summary>
+    public string ShownName { get => field ?? DisplayName; private set; }
+
     /// <summary>What a screen reader announces for an Overview card item: the server's name, not the type name.</summary>
-    public override string ToString() => DisplayName;
+    public override string ToString() => ShownName;
 
     public string ServerName { get; set; } = "";
     public int ServerId { get; set; }
@@ -626,6 +630,7 @@ public class ServerSummaryItem : StampedItem
     internal void TakeNames(ServerConnection server)
     {
         ServerName = server.ServerName;
+        ShownName = server.PickerName;
     }
 
     /// <summary>
