@@ -458,6 +458,21 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         Assert.Empty(model.Identities!);
     }
 
+    /// <summary>#14135: a listed login row is not counted, so the count alone does not show that a permission was left out.</summary>
+    [Fact]
+    public async Task TheViewModel_SaysThatGrantsAreCut_WhenAListedRowIsNotCounted()
+    {
+        var identity = await MarkAsync("agent", _alpha);
+        var permissions = Enumerable.Range(0, AgentIdentitiesViewModel.MaxGrants).Select(static i => new AgentGrant(
+            AgentGrant.DatabasePermission, "app", "SELECT", "GRANT", "OBJECT_OR_COLUMN", "dbo", "t" + i.ToString(CultureInfo.InvariantCulture)));
+        Capture(identity, _now.AddDays(-1), [Login, .. permissions]);
+
+        var model = Model();
+        await model.LoadAsync();
+        Assert.Equal((AgentIdentitiesViewModel.MaxGrants, AgentIdentitiesViewModel.MaxGrants), (Assert.Single(model.Identities!).Grants, model.Grants!.Count));
+        Assert.Equal("Shows only part of the grants. Pick one server to see more.", model.CutText);
+    }
+
     [Fact]
     public async Task TheViewModel_SaysWhatACutListLeavesOut()
     {

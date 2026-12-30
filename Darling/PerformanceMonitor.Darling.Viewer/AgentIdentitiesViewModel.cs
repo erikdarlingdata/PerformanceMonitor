@@ -42,7 +42,7 @@ public sealed record AgentIdentitiesRead(
             var cut = new List<string>();
             if (Permissions.IdentityCount > Permissions.Identities.Count)
                 cut.Add($"the first {Permissions.Identities.Count} of {Permissions.IdentityCount} identities");
-            if (Permissions.Identities.Any(static i => i.GrantCount > i.Grants.Count))
+            if (Permissions.Identities.Any(static i => i.GrantsTruncated))
                 cut.Add("only part of the grants");
             if (Changes.Count >= ViewerDataService.AgentIdentityRows)
                 cut.Add($"at most the newest {ViewerDataService.AgentIdentityRows} changes");

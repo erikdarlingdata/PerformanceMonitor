@@ -250,7 +250,7 @@ internal sealed class AgentIdentitiesViewModel(
             cut.Add($"the first {read.Permissions.Identities.Count} of {read.Permissions.IdentityCount} identities");
         }
 
-        if (read.Permissions.Identities.Any(static i => i.GrantCount > i.Grants.Count))
+        if (read.Permissions.Identities.Any(static i => i.GrantsTruncated))
         {
             cut.Add("only part of the grants");
         }

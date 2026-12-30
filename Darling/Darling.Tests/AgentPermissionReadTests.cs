@@ -260,6 +260,18 @@ public sealed class AgentIdentitiesTabTests
     private static readonly AgentActivityRow Ran = new(
         5, new DateTime(2026, 3, 2, 12, 0, 0, DateTimeKind.Utc), 1, "first", 41, "agent", "rpc", "app", "tool", "host", "42", "dbo.p", "SELECT\r\n    1", 3, 1500);
 
+    /// <summary>#14135: a listed login row is not counted, so the count alone does not show that a permission was left out.</summary>
+    [Theory]
+    [InlineData(1, "")]
+    [InlineData(2, "Shows only part of the grants. Pick one server to see more.")]
+    public void TheCutText_ComparesTheCountWithTheListedPermissions(long grantCount, string expected)
+    {
+        var held = new AgentIdentityPermissions(
+            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, grantCount, [],
+            [new AgentGrant(AgentGrant.Principal), new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner")]);
+        Assert.Equal(expected, new AgentIdentitiesRead([], new AgentPermissionsRead(1, 1, true, [held]), [], [], [], NoActivity).CutText);
+    }
+
     /// <summary>#14086: a statement of many lines is one line in the grid with the whole text kept, and an empty list says whether anything is marked.</summary>
     [Fact]
     public void TheActivityRows_KeepTheWholeText_AndAnEmptyListNamesAMissingMark()
