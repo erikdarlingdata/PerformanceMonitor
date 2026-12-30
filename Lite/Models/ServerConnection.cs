@@ -250,7 +250,7 @@ public class ServerConnection : INotifyPropertyChanged
     /// <summary>The labels for a list that names a server per row (#14157). <paramref name="servers"/> is every listed server, and
     /// <paramref name="nameOf"/> builds a server's name the way the rows' names are built.</summary>
     internal static SharedServerNames SharedNames(IEnumerable<ServerConnection> servers, Func<ServerConnection, string> nameOf) =>
-        SharedServerNames.Of(servers.Take(0).Select(s =>
+        SharedServerNames.Of(servers.Select(s =>
             (Services.RemoteCollectorService.GetServerId(s), nameOf(s), Services.RemoteCollectorService.GetServerNameForStorage(s))));
 
     /// <summary>
