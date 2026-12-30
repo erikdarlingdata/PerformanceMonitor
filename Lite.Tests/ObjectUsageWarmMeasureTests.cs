@@ -99,7 +99,7 @@ public sealed class ObjectUsageWarmMeasureTests : IDisposable
         {
             var old = await ReadAsync("AND collection_time >= $2 - INTERVAL '1 day'", 14146, start);
             Keep($"pass {pass} OLD hold {old.Ms:F0} ms texts {old.Rows.Count} chars {old.Rows.Sum(r => (long)r.Item3.Length)}");
-            foreach (var days in new[] { 1, 3, 7, 15, 30 })
+            foreach (var days in new[] { 7, 15 })
             {
                 var holds = new List<double>();
                 var seen = new HashSet<(string, long)>();
@@ -120,8 +120,32 @@ public sealed class ObjectUsageWarmMeasureTests : IDisposable
             }
         }
 
-        for (var pass = 1; pass <= 2; pass++)
+        for (var pass = 1; pass <= 4; pass++)
         {
+            var clock = Stopwatch.StartNew();
+            var oldCache = new QueryTextScanCache();
+            var oldTexts = new List<string>();
+            long chars = 0;
+            double hold;
+            using (var c = await _service.OpenConnectionAsync(timer: null, TestContext.Current.CancellationToken))
+            using (var cmd = c.CreateCommand())
+            {
+                cmd.CommandText = "SELECT MAX(query_text) FROM v_query_store_stats WHERE server_id = $1 AND database_name IS NOT NULL AND query_text IS NOT NULL AND COALESCE(interval_start_time_utc, collection_time) >= $2 AND collection_time >= $2 - INTERVAL '1 day'" + Tail;
+                cmd.Parameters.Add(new DuckDBParameter { Value = 14146 });
+                cmd.Parameters.Add(new DuckDBParameter { Value = start });
+                using var r = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken);
+                while (await r.ReadAsync(TestContext.Current.CancellationToken))
+                {
+                    var text = r.GetString(0);
+                    if (chars + text.Length > 32_000_000) break;
+                    chars += text.Length;
+                    oldTexts.Add(text);
+                }
+            }
+
+            hold = clock.Elapsed.TotalMilliseconds;
+            foreach (var text in oldTexts) oldCache.GetOrScan(text);
+            Keep($"OLD WARM total {clock.Elapsed.TotalMilliseconds:F0} hold {hold:F0} texts {oldTexts.Count} parsed {oldCache.Scans}");
             var warm = await _service.WarmObjectUsageParseCacheAsync(14146, start, TimeSpan.FromMinutes(5), new QueryTextScanCache(), TestContext.Current.CancellationToken);
             Keep($"WARM METHOD total {warm.Elapsed.TotalMilliseconds:F0} texts {warm.Texts} parsed {warm.Parsed} cap {warm.StoppedByCharCap}");
         }
