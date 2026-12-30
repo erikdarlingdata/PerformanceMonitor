@@ -1333,15 +1333,7 @@ public sealed partial class DarlingWorker
                     removed.Runtime.ServerId, remaining, SchemaOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
                 token => LongQueryTraceInstanceGuardFor(
                     removed.Runtime.ServerId, remaining, AttentionOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
-                async token =>
-                {
-                    var marks = (await AgentIdentityStore.ListAsync(runner.Store, ServiceCommandDeadlines.CollectionSweepSeconds, token))
-                        .Where(static m => m.Identity.Kind == AgentIdentity.Login).ToList();
-                    bool ActivityOn(int otherId) => marks.Any(m => m.ServerId is null || m.ServerId == otherId)
-                        && StoreConfigProvider.ResolveSchedule(AgentActivityCollector.Instance.Name, otherId, _scheduleOverrides).Enabled;
-                    return await LongQueryTraceInstanceGuardFor(
-                        removed.Runtime.ServerId, remaining, ActivityOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token));
-                });
+                token => AgentActivityInstanceGuardFor(removed.Runtime.ServerId, remaining, runner, token));
         }
     }
 

@@ -230,12 +230,7 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
         };
         var registry = new MonitoredServerRegistryState();
         registry.Publish([other]);
-        var worker = new DarlingWorker(
-            NullLogger<DarlingWorker>.Instance, NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(), registry, new CollectorRuntimeState(),
-            new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator())
-        {
-            StoreForTests = store,
-        };
+        var worker = WorkerFor(registry, store);
         var removed = new List<RemovedLongQueryServer> { new(config, runtime, LongQueryTraceApplied: false) };
 
         await AgentIdentityStore.MarkAsync(store, config.ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
@@ -245,5 +240,67 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
         await AgentIdentityStore.MarkAsync(store, other.ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
         await worker.DropRemovedServerSessionsAsync(removed, runner, ct);
         Assert.Single(drops);
+    });
+
+    internal static DarlingWorker WorkerFor(MonitoredServerRegistryState registry, NpgsqlDataSource store) =>
+        new(NullLogger<DarlingWorker>.Instance, NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(), registry, new CollectorRuntimeState(),
+            new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator())
+        {
+            StoreForTests = store,
+        };
+
+    [Fact]
+    public Task SwitchingTheCollectorOff_DropsTheSessionOnce_UnlessAnEnabledPeerHasAMark() => RunAsync(async (store, connection, ct) =>
+    {
+        var config = new MonitoredServer { Name = "off", Host = "agent-off" };
+        var peer = new MonitoredServer { Name = "peer", Host = "agent-off", ReadOnlyIntent = true };
+        var runner = new DarlingCollectorRunner(store, new CollectorDeltaCalculator(), installId: () => "0a1b2c3d");
+        var (drops, refuse) = (0, false);
+        runner.AgentActivitySessionDropForTests = (_, _, _) =>
+        {
+            drops++;
+            return refuse ? Task.FromException(new InvalidOperationException("refused")) : Task.CompletedTask;
+        };
+        var registry = new MonitoredServerRegistryState();
+        registry.Publish([config, peer]);
+        var worker = WorkerFor(registry, store);
+        DarlingWorker.ServerLoopState Connected() => new()
+        {
+            Config = config,
+            Runtime = new ServerRuntime
+            {
+                Config = config, ConnectionString = "Server=tcp:agent-off,1433", Target = new CollectorTargetInfo(), StorageName = config.StorageName, ServerId = config.ServerId,
+            },
+        };
+        foreach (var server in new[] { config, peer })
+        {
+            await AgentIdentityStore.MarkAsync(store, server.ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+            await runner.SaveCollectorStateAsync(server.ServerId, ServerEpoch.IdentityCarrierCollectors[0],
+                new Dictionary<string, string> { [ServerEpoch.IdentityStateKey] = ServerEpoch.Serialize(new(new DateTime(2030, 1, 1), "SAME")) }, ct);
+        }
+
+        await runner.SaveCollectorStateAsync(config.ServerId, AgentActivityCollector.Instance.Name,
+            new Dictionary<string, string> { [AgentActivityCollector.FilterStateKey] = "a filter" }, ct);
+
+        var state = Connected();
+        await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now, ct);
+        Assert.Equal(0, drops);
+
+        worker.ScheduleOverridesForTest = [new(config.ServerId, AgentActivityCollector.Instance.Name, null, null, Enabled: false)];
+        await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now, ct);
+        Assert.Equal(0, drops);
+
+        /* The peer's mark goes. A refused drop is tried again five minutes later, and one that worked is not repeated. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config.agent_identities WHERE server_id = $1", peer.ServerId);
+        state = Connected();
+        refuse = true;
+        await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now, ct);
+        refuse = false;
+        await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now.AddMinutes(1), ct);
+        Assert.Equal(1, drops);
+        await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now.AddMinutes(6), ct);
+        await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now.AddDays(1), ct);
+        Assert.Equal(2, drops);
+        Assert.Equal(string.Empty, (await runner.GetCollectorStateAsync(config.ServerId, AgentActivityCollector.Instance.Name, ct))[AgentActivityCollector.FilterStateKey]);
     });
 }

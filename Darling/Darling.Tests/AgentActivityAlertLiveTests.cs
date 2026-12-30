@@ -79,4 +79,39 @@ public sealed class AgentActivityAlertLiveTests
         Assert.Single(await RunAsync(Start.AddDays(6).AddHours(1), "No session.", fault));
         Assert.Empty(await RunAsync(Start.AddDays(8), null));
     }
+
+    /// <summary>The worker's own pass: a run that would clear the finding never comes while the collector is off.</summary>
+    [Fact]
+    public async Task AStandingFinding_IsNotJudged_WhileTheCollectorIsOff()
+    {
+        var pg = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(pg), "DARLING_TEST_PG not set");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(pg!, ct);
+        await using var store = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = "collect,config,public" }.ConnectionString);
+        await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        await new DarlingCollectorRunner(store, new CollectorDeltaCalculator()).SaveCollectorStateAsync(
+            ServerId, AgentActivityCollector.Instance.Name,
+            new Dictionary<string, string> { [AgentActivityCollector.FindingStateKey] = new AgentActivityFinding(Start, true, "No session.").ToString() }, ct);
+        var harness = new DarlingSelfAlertTests.Harness();
+        var worker = SelfAlertFleetPassTests.MakeWorker();
+        worker.StoreForTests = store;
+        worker.SelfAlertsForTests = harness.Build();
+        var server = SelfAlertFleetPassTests.MakeServer("s", connected: true);
+        server.Config.StoredServerId = ServerId;
+
+        async Task<int> FiredByAsync(DateTime at, bool enabled)
+        {
+            worker.ScheduleOverridesForTest = [new(ServerId, AgentActivityCollector.Instance.Name, null, null, enabled)];
+            harness.Now = at;
+            server.NextSelfAlertSweep = DateTime.MinValue;
+            Assert.True(worker.TryStartSelfAlertPass([server], ct));
+            await worker.SelfAlertPassForTests!;
+            return harness.Deliverer.Outcomes.Count(static o => o.MetricName == DarlingSelfAlertEvaluator.AgentActivityStoppedMetric);
+        }
+
+        Assert.Equal(1, await FiredByAsync(Start.AddMinutes(1), enabled: true));
+        Assert.Equal(1, await FiredByAsync(Start.AddDays(1).AddHours(1), enabled: false));
+        Assert.Equal(2, await FiredByAsync(Start.AddDays(1).AddHours(2), enabled: true));
+    }
 }

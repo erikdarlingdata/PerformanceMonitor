@@ -194,6 +194,9 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     private static readonly (string Table, string Column, ClockFrame Frame, string EvidenceFile, string Evidence, string Why)[]
         NonTsqlProvenance =
     [
+        ("agent_activity", "event_time", ClockFrame.Utc,
+            "PerformanceMonitor.Collectors/AgentActivityCollector.cs", ".UtcDateTime",
+            "parsed in C# from the event's timestamp attribute, which is UTC"),
         ("blocked_process_reports", "blocked_last_tran_started", ClockFrame.ServerLocal,
             "PerformanceMonitor.Collectors/BlockedProcessReportCollector.cs", "lasttranstarted",
             "parsed in C# from the blocked-process-report XML, whose attributes carry the server's local clock"),

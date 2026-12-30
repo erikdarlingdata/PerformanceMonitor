@@ -14,6 +14,7 @@ using Microsoft.Data.SqlClient;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -214,6 +215,31 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
         Assert.Empty(harness.Deliverer.Outcomes);
     }
 
+    [Fact]
+    public async Task SwitchingTheCollectorOff_DropsTheSessionOnTheServer_AndTurningItOnAgainIsNoFinding()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        var server = live.ServerFor(Lower);
+        server.Config.StoredServerId = Lower;
+        await live.MarkAsync(Lower, live.Login);
+        await live.RunAsync(Lower);
+        Assert.True(await live.SessionExistsAsync());
+        var registry = new MonitoredServerRegistryState();
+        registry.Publish([server.Config]);
+        var worker = AgentActivityReadLiveTests.WorkerFor(registry, live.Store);
+        var state = new DarlingWorker.ServerLoopState { Config = server.Config, Runtime = server };
+        await worker.DropAgentActivitySessionWhenOffAsync(state, live.Runner, DateTime.UtcNow, ct);
+        Assert.True(await live.SessionExistsAsync());
+
+        worker.ScheduleOverridesForTest = [new(Lower, AgentActivityCollector.Instance.Name, null, null, Enabled: false)];
+        await worker.DropAgentActivitySessionWhenOffAsync(state, live.Runner, DateTime.UtcNow, ct);
+        Assert.False(await live.SessionExistsAsync());
+
+        Assert.DoesNotContain("repaired", await live.RunAsync(Lower), StringComparison.Ordinal);
+        Assert.True(await live.SessionExistsAsync());
+    }
+
     /// <summary>A scratch store, a runner with its own install id, and a login on the SQL Server. Disposing removes all of them.</summary>
     private sealed class Live : IAsyncDisposable
     {
@@ -275,16 +301,18 @@ INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ({ser
 INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
 VALUES ({serverId}, '{ServerEpoch.IdentityCarrierCollectors[0]}', '{ServerEpoch.IdentityStateKey}', '{ServerEpoch.Serialize(new(new DateTime(2030, 1, 1), instance))}', now() AT TIME ZONE 'UTC');"));
 
-        public async Task<string> RunAsync(int serverId)
+        public ServerRuntime ServerFor(int serverId)
         {
             var name = "agent-activity-" + serverId.ToString(CultureInfo.InvariantCulture);
-            var server = new ServerRuntime
+            return new ServerRuntime
             {
                 Config = new MonitoredServer { Name = name, Host = name }, ConnectionString = _connectionString,
                 Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.SqlServer, SqlMajorVersion = 16 }, StorageName = name, ServerId = serverId,
             };
-            return (await Runner.RunAsync(AgentActivityCollector.Instance, server, _ct)).Note ?? string.Empty;
         }
+
+        public async Task<string> RunAsync(int serverId) =>
+            (await Runner.RunAsync(AgentActivityCollector.Instance, ServerFor(serverId), _ct)).Note ?? string.Empty;
 
         public async Task AgentBatchAsync(string login, string marker)
         {

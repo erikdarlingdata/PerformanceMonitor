@@ -154,7 +154,7 @@ internal static class DarlingRemovedServerSessions
         await DropAttentionSessionAsync(
             removed, runner, attentionInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
         await DropAgentActivitySessionAsync(
-            removed, runner, agentActivityInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
+            removed.Runtime, runner, agentActivityInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), "removed server", logger, cancellationToken);
         await DropSchemaSessionAsync(
             removed, runner, others, schemaOn ?? (_ => false), schemaInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
     }
@@ -228,45 +228,49 @@ internal static class DarlingRemovedServerSessions
 
     /// <summary>
     /// This install's agent activity session (#14086). Kept where another registration with a marked login may use it on the same instance
-    /// (<paramref name="instanceGuard"/>). Never throws: a failure is logged.
+    /// (<paramref name="instanceGuard"/>). Never throws: a failure is logged, with <paramref name="owner"/> as what the session belonged to.
     /// </summary>
-    private static async Task DropAgentActivitySessionAsync(
-        RemovedLongQueryServer removed,
+    /// <returns>False when the session may still be there with no other registration known to keep it, so a later try can drop it.</returns>
+    internal static async Task<bool> DropAgentActivitySessionAsync(
+        ServerRuntime server,
         DarlingCollectorRunner runner,
         Func<CancellationToken, Task<LongQueryTraceInstanceGuard>> instanceGuard,
+        string owner,
         ILogger logger,
         CancellationToken cancellationToken)
     {
-        var server = removed.Runtime;
         if (runner.AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.AgentActivity) is not { } sessionName
             || !AgentActivityCollector.Instance.AppliesTo(server.Target))
         {
-            return;
+            return true;
         }
 
         try
         {
-            if ((await instanceGuard(cancellationToken)).RemovalSkipReason() is { } skipReason)
+            var guard = await instanceGuard(cancellationToken);
+            if (guard.RemovalSkipReason() is { } skipReason)
             {
-                logger.LogInformation("[{Server}] The agent activity XE session was left in place on removal: {Reason}.", server.Config.DisplayName, skipReason);
-                return;
+                logger.LogInformation("[{Server}] The agent activity XE session of the {Owner} was left in place: {Reason}.", server.Config.DisplayName, owner, skipReason);
+                return guard.Kept;
             }
 
             if (runner.AgentActivitySessionDropForTests is { } drop)
             {
                 await drop(server, sessionName, cancellationToken);
-                return;
+                return true;
             }
 
             await using var connection = new SqlConnection(DarlingXeSessions.WithoutReadOnlyIntent(server.ConnectionString));
             await connection.OpenAsync(cancellationToken);
             await using var command = new SqlCommand(AgentActivityXeSession.BuildDropIfExistsSql(sessionName), connection) { CommandTimeout = 60 };
             await command.ExecuteNonQueryAsync(cancellationToken);
+            return true;
         }
         catch (Exception ex)
         {
             logger.LogWarning(
-                "[{Server}] Could not drop the agent activity XE session of the removed server; it may remain on the server: {Message}", server.Config.DisplayName, ex.Message);
+                "[{Server}] Could not drop the agent activity XE session of the {Owner}; it may remain on the server: {Message}", server.Config.DisplayName, owner, ex.Message);
+            return false;
         }
     }
 

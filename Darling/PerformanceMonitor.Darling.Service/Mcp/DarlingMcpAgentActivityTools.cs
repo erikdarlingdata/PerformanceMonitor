@@ -215,7 +215,7 @@ public sealed class DarlingMcpAgentActivityTools
         }
 
         var nothing = DarlingAgentActivityReader.NothingStoredText(filter, olderThanCursor);
-        var marks = (await DarlingAgentPermissionReader.ReadCoverageAsync(postgres, filter.ServerId, null, McpCommandDeadlines.ReadSeconds, cancellationToken)).MarkCount;
+        var marks = await DarlingAgentPermissionReader.CountMarksAsync(postgres, filter.ServerId, null, McpCommandDeadlines.ReadSeconds, cancellationToken);
         if (server is not { } s)
         {
             return McpHelpers.Status("empty", marks == 0 ? $"{DarlingAgentActivityReader.NoMarkText} {nothing}." : $"{nothing}. Pick one server to see whether its capture ran.");
