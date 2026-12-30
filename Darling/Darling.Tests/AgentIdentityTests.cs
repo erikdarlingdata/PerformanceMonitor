@@ -125,8 +125,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     [Fact]
     public Task EachAlert_FiresOnTheChangeThatDefinesIt() => RunAsync(async (store, connection, ct) =>
     {
-        var id = await AgentIdentityStore.MarkAsync(store, null, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
-        Assert.Equal(id, await AgentIdentityStore.MarkAsync(store, null, "agent", AgentIdentity.Login, null, "test", "again", 30, ct));
+        var id = (await AgentIdentityStore.MarkAsync(store, null, "agent", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
+        Assert.Equal(id, (await AgentIdentityStore.MarkAsync(store, null, "agent", AgentIdentity.Login, null, "test", "again", 30, ct)).IdentityId);
         var identity = Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct));
         var harness = new DarlingSelfAlertTests.Harness { Now = Start };
         var evaluator = harness.Build();
@@ -191,7 +191,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 
     private static async Task<AgentIdentity> MarkAsync(NpgsqlDataSource store, string name, string kind, byte[]? sid, CancellationToken ct)
     {
-        var id = await AgentIdentityStore.MarkAsync(store, ServerId, name, kind, sid, "test", null, 30, ct);
+        var id = (await AgentIdentityStore.MarkAsync(store, ServerId, name, kind, sid, "test", null, 30, ct)).IdentityId;
         return new AgentIdentity(id, name, kind, sid);
     }
 
@@ -204,7 +204,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 
     private static async Task<AgentIdentity> MarkEveryServerAsync(NpgsqlDataSource store, string name, string kind, byte[]? sid, CancellationToken ct)
     {
-        var id = await AgentIdentityStore.MarkAsync(store, null, name, kind, sid, "test", null, 30, ct);
+        var id = (await AgentIdentityStore.MarkAsync(store, null, name, kind, sid, "test", null, 30, ct)).IdentityId;
         return Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct), i => i.IdentityId == id);
     }
 
@@ -686,6 +686,41 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.Equal("not_found", (string?)JsonNode.Parse(await DarlingMcpAgentIdentityTools.UnmarkAsync(store, id, ct))!["code"]);
     });
 
+    /// <summary>#14101: the undo of a repeated mark puts the earlier sid and note back, in the same scope. Only a new mark's undo removes it.</summary>
+    [Theory]
+    [InlineData(null, "0x0A0B", "first")]
+    [InlineData(ServerName, "0x0A0B", "first")]
+    [InlineData(ServerName, null, null)]
+    public Task TheUndoOfARepeatedMark_RestoresTheEarlierMark(string? server, string? sid, string? note) => RunAsync(async (store, connection, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, $2)", ServerId, ServerName);
+
+        async Task<JsonNode> MarkToolAsync(string? markSid, string? markNote) => JsonNode.Parse(await DarlingMcpAgentIdentityTools.MarkAsync(
+            store, "svc", AgentIdentity.Login, server, markSid, markNote, "test", ct))!;
+
+        async Task UndoAsync(JsonNode answer)
+        {
+            var (tool, arguments) = ((string?)answer["undo"]!["tool"], answer["undo"]!["arguments"]!);
+            var undone = tool == "unmark_agent_identity"
+                ? await DarlingMcpAgentIdentityTools.UnmarkAsync(store, (long)arguments["identity_id"]!, ct)
+                : await DarlingMcpAgentIdentityTools.MarkAsync(store, (string)arguments["principal_name"]!, (string)arguments["kind"]!,
+                    (string?)arguments["server_name"], (string?)arguments["sid"], (string?)arguments["note"], "test", ct);
+            Assert.Contains((string?)JsonNode.Parse(undone)!["status"], new[] { "marked", "unmarked" });
+        }
+
+        var first = await MarkToolAsync(sid, note);
+        await UndoAsync(await MarkToolAsync("0x0C0D", "second"));
+
+        var kept = Assert.Single(await AgentIdentityStore.ListAsync(store, 30, ct));
+        Assert.Equal(
+            ((long)first["identity_id"]!, server is null ? null : (int?)ServerId, sid, note),
+            (kept.Identity.IdentityId, kept.ServerId, kept.Identity.Sid is { } bytes ? "0x" + Convert.ToHexString(bytes) : null, kept.Note));
+
+        await UndoAsync(first);
+        Assert.Empty(await AgentIdentityStore.ListAsync(store, 30, ct));
+    });
+
     private static Task RegisterAsync(NpgsqlConnection connection, CancellationToken ct, int id = ServerId, string name = ServerName, string engine = "sqlserver") =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, engine_kind) VALUES ($1, $2, $2, true, $3)", id, name, engine);
@@ -724,7 +759,7 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         var unread = Assert.Single(held["unread_databases"]!.AsArray())!;
         Assert.Equal(("hr", false), ((string?)unread["database"], (bool)unread["carried"]!));
 
-        var ownId = await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        var ownId = (await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
         await AgentIdentityStore.MarkAsync(store, null, "other", AgentIdentity.Login, null, "test", null, 30, ct);
         await CaptureAsync(connection, fleetMark with { IdentityId = ownId }, Start.AddHours(2), ct, Login);
         var both = (await ReadAsync(ServerName))["identities"]!.AsArray();
@@ -739,7 +774,7 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         /* Recent, because a window that starts before the retention is not answered as empty. */
         var start = DateTime.UtcNow.Date.AddDays(-60).AddHours(12);
         await RegisterAsync(connection, ct);
-        var id = await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        var id = (await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
         var identity = Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct));
         async Task<JsonNode> ReadAsync(int hours, int limit = 100, long? only = null) => JsonNode.Parse(await DarlingMcpAgentPermissionTools.GetAgentPermissionChanges(
             store, ServerName, only, hours, start.AddDays(2).ToString("o"), limit, cancellationToken: ct))!;

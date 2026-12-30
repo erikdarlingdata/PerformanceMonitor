@@ -89,21 +89,50 @@ public sealed class DarlingMcpAgentIdentityTools
                 serverId = id;
             }
 
-            var identityId = await AgentIdentityStore.MarkAsync(owner, serverId, principalName, kind, sidBytes, actor, note, McpCommandDeadlines.ReadSeconds, ct);
-            return new JsonObject
+            var (identityId, replaced) = await AgentIdentityStore.MarkAsync(owner, serverId, principalName, kind, sidBytes, actor, note, McpCommandDeadlines.ReadSeconds, ct);
+            var answer = new JsonObject
             {
                 ["status"] = "marked",
                 ["identity_id"] = identityId,
                 ["principal_name"] = principalName,
                 ["kind"] = kind,
                 ["scope"] = serverId is null ? "every server" : serverName,
-                ["undo"] = new JsonObject { ["tool"] = "unmark_agent_identity", ["arguments"] = new JsonObject { ["identity_id"] = identityId } },
-            }.ToJsonString();
+                ["undo"] = replaced is null
+                    ? new JsonObject { ["tool"] = "unmark_agent_identity", ["arguments"] = new JsonObject { ["identity_id"] = identityId } }
+                    : UndoOfRepeat(principalName, kind, serverId is null ? null : serverName, replaced),
+            };
+            if (replaced is not null)
+            {
+                answer["undo_note"] = "The mark already existed and keeps its id. This call replaced its sid and note, who marked it and when. The undo marks it again with the earlier sid and note.";
+            }
+
+            return answer.ToJsonString();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("mark_agent_identity", ex);
         }
+    }
+
+    private static JsonObject UndoOfRepeat(string principalName, string kind, string? serverName, ReplacedAgentMark replaced)
+    {
+        var arguments = new JsonObject { ["principal_name"] = principalName, ["kind"] = kind };
+        if (serverName is not null)
+        {
+            arguments["server_name"] = serverName;
+        }
+
+        if (replaced.Sid is { } sid)
+        {
+            arguments["sid"] = "0x" + Convert.ToHexString(sid);
+        }
+
+        if (replaced.Note is not null)
+        {
+            arguments["note"] = replaced.Note;
+        }
+
+        return new JsonObject { ["tool"] = "mark_agent_identity", ["arguments"] = arguments };
     }
 
     [DarlingToolAccess(ToolAccess.Write)]
