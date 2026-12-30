@@ -105,9 +105,11 @@ The goal is a record of what each agent identity ran, at a cost that stays flat 
 
 Darling creates and owns one more event session, beside the four that both editions create and the schema change session that only Darling has. It captures completed batches and RPCs for the marked logins only, with the text, the app name, the host, the row count and the duration.
 
+Each install names the session and its file target from its product and its install id. The name follows `AlwaysOnXeSessions.TryOwnNameFor`, which names an install's own deadlock and blocked process sessions: `PerformanceMonitor_{product}_{install id}_AgentActivity`, where the product is `Darling` or `Lite`. Two installs can watch one server with different marked logins, so they must not share a session. Under one fixed name the second install cannot create its session, and reading the first install's session gives it the wrong set of logins. The sample shows a Darling install, with `<install_id>` as a placeholder.
+
 ```sql
 CREATE EVENT SESSION
-    darling_agent_activity
+    [PerformanceMonitor_Darling_<install_id>_AgentActivity]
 ON SERVER
 ADD EVENT sqlserver.sql_batch_completed
 (
@@ -151,7 +153,7 @@ ADD EVENT sqlserver.error_reported
 )
 ADD TARGET package0.event_file
 (
-    SET filename = N'darling_agent_activity',
+    SET filename = N'PerformanceMonitor_Darling_<install_id>_AgentActivity',
         max_file_size = 50,
         max_rollover_files = 4
 )
@@ -174,7 +176,7 @@ The same test found the noise and the field names. `exec sp_reset_connection` ro
 
 The error event catches permission denials, which are the most useful signal of an agent probing past its grant.
 
-The collector reads the file target on its usual cadence. It stores each event with the login, the text and the digest that the other collectors use for query identity. Events reach the target up to 30 seconds after they fire, so a read that follows a request's close must wait at least that long. The collector also stores the session's dropped event count with each read, because a record with drops is not complete.
+The collector reads the file target on its usual cadence. It opens only the files that carry its own install's session name, so it never reads another install's events. It stores each event with the login, the text and the digest that the other collectors use for query identity. Events reach the target up to 30 seconds after they fire, so a read that follows a request's close must wait at least that long. The collector also stores the session's dropped event count with each read, because a record with drops is not complete.
 
 The event file target needs a path that the SQL Server service account can write. On Azure SQL Database the session is database scoped (`ON DATABASE`) and the target is a blob container. On RDS the file lives under the instance's log folder.
 
@@ -209,11 +211,11 @@ This is an extension of Darling, not a separate product. Every source in the tab
 
 - the identity list, with the suggestion query and the per-server or fleet scope
 - the snapshot collector, the daily diff and its three alerts
-- one event session definition and its file reader, beside the sessions that exist today, with the code that creates, starts and drops it in each edition
+- one event session definition and its file reader, beside the sessions that exist today, with the code that creates, starts and drops it in each edition. Each edition creates its own session under its own per-install name, and the reader opens only that install's files
 - the role filter on the statement stats deltas, the ACL snapshot reads and the log reader tag
 - an agent audit page in the Viewer and the web dashboard, and a read-only MCP tool group with the same data
 
-Lite gets Layer 1 and the SQL Server half of Layer 2. The session definition and the parser can be shared. Lite needs its own code to create, start and drop the session, a DuckDB table, a collector schedule entry, a page and an MCP tool. Lite stores SQL Server collectors only, so every PostgreSQL part waits on PostgreSQL targets in Lite, which is its own issue.
+Lite gets Layer 1 and the SQL Server half of Layer 2. The session definition and the parser can be shared. The session itself is not: Lite creates its own session under its own per-install name, and reads only its own files. Lite needs its own code to create, start and drop the session, a DuckDB table, a collector schedule entry, a page and an MCP tool. Lite stores SQL Server collectors only, so every PostgreSQL part waits on PostgreSQL targets in Lite, which is its own issue.
 
 ## Limits to state in the docs
 
