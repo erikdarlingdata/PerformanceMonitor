@@ -32,6 +32,10 @@ internal static class McpCommandDeadlines
     /// </summary>
     internal const int ReadSeconds = StorageCommandDeadlines.ComposedReadSeconds;
 
+    /// <summary>The longest a text match of <c>find_queries_by_text</c> runs on after the call that started it has answered
+    /// (#14120, <see cref="QueryTextMatchReads"/>). No caller waits for it that long.</summary>
+    internal const int TextMatchSeconds = 120;
+
     /// <summary>
     /// The composed-query deadline when the configured value cannot be read (#4442). Any lookup failure lands on this
     /// smaller value, never a larger one. Cancellation is re-thrown.
