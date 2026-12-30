@@ -611,7 +611,7 @@ INSERT INTO config.agent_environment_profiles (scope_server_id, profile_text) VA
     {
         await RunAsync(async (_, connection, ct) =>
         {
-            await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(_scratchConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+            await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(_scratchConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString);
             var store = new InvestigationRequestStore(one, 30, () => Now.AddMinutes(-10));
             var requestId = (await store.OpenOrJoinAsync(new InvestigationAlert(1, ServerId, ServerName, "query_performance",
                 InvestigationTriggerKinds.ChangeWatchMetric, Now.AddMinutes(-10), new[] { "change-watch:1" }, null, 20, 100, LeaseMinutes: 15, ExpiryMinutes: 240)

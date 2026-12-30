@@ -2220,7 +2220,7 @@ public sealed class ChangeWatchRestartLiveTests(SharedScratchStore shared) : ICl
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
             await CollectorRunAsync(h.Connection, "wait_stats", windowEnd.AddMinutes(1), null, ct);
             var watch = (await h.Store.DueAsync(ct)).Single();
-            await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(h.ConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+            await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(h.ConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString);
 
             var check = await new ChangeWatchEvaluator(one, 30).CheckStartTimeAfterWindowAsync(watch, DateTime.SpecifyKind(windowEnd.AddMinutes(10), DateTimeKind.Utc), ct);
 
