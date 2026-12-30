@@ -851,6 +851,26 @@ public sealed class QueryStoreReplicaRunnerTests : IDisposable
         Assert.False(state.Tracker.HasCapturingSecondary(Orders, now));
     }
 
+    /// <summary>#14192: an unreadable file of today costs the seed that file's rows only.</summary>
+    [Fact]
+    public async Task TheSeed_FindsTheSecondaries_BesideAnUnreadableFileOfToday()
+    {
+        var f = await BuildAsync(replica: null);
+        var now = Truncate(DateTime.UtcNow);
+        var day = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        await StoreSecondaryRowAsync(f, Orders, now.AddHours(-4), day + "_0001");
+        await StoreSecondaryRowAsync(f, Sales, now.AddHours(-3));
+        await File.WriteAllTextAsync(
+            Path.Combine(f.DuckDb.ArchivePath, day + "_0002_query_store_stats.parquet"), "not a parquet file", TestContext.Current.CancellationToken);
+        await f.DuckDb.CreateArchiveViewsAsync();
+
+        var state = f.Service.QueryStoreStateFor(f.ServerId);
+        await f.Service.SeedQueryStoreTrackerAsync(f.ServerId, state, now, TestContext.Current.CancellationToken);
+
+        Assert.True(state.Tracker.HasCapturingSecondary(Sales, now));
+        Assert.True(state.Tracker.HasCapturingSecondary(Orders, now));
+    }
+
     private static DateTime Truncate(DateTime value) =>
         new(value.Ticks - (value.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
 

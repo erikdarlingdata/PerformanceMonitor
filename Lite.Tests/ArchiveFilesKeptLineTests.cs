@@ -206,6 +206,21 @@ VALUES ({id}, {Ts(collected)}, {ServerId}, '{ServerName}', 'Sales', '0xA1', '0xA
     }
 
     [Fact]
+    public async Task ATableWithAnUnreadableFile_IsReadThroughTheView()
+    {
+        await SeedAndArchiveAsync();
+        await File.WriteAllTextAsync(Path.Combine(_archiveDir, "imported_damaged_" + StoreTable + ".parquet"), "not a parquet file", TestContext.Current.CancellationToken);
+        await _duckDb.CreateArchiveViewsAsync();
+
+        var plan = await PlanAsync(StoreTable, "last_execution_time", Now.AddDays(-15));
+
+        const string sql = "SELECT count(*) FROM v_query_store_stats";
+        Assert.Equal(sql, plan.Apply(sql, Now.AddDays(-14)));
+        Assert.Null(_duckDb.ArchiveFilesPickedAt(StoreTable, Now.AddDays(-15)));
+        Execute(plan.Apply(sql, Now.AddDays(-14)));
+    }
+
+    [Fact]
     public async Task AListingThatThrows_IsReportedAsKeepingTheView()
     {
         await SeedAndArchiveAsync();

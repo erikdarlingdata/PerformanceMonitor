@@ -213,4 +213,31 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             await _duckDb.CreateArchiveViewsAsync();
         }
     }
+
+    /// <summary>#14192: with an unreadable file of the window's own day, the view reads the other files, and so does this read.</summary>
+    [Fact]
+    public async Task ARiseIsFound_BesideAnUnreadableFileOfTheSameDay()
+    {
+        Directory.CreateDirectory(_duckDb.ArchivePath);
+        var day = DateTime.UtcNow.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        var good = Path.Combine(_duckDb.ArchivePath, day + "_0001_query_store_stats.parquet").Replace('\\', '/');
+        var damaged = Path.Combine(_duckDb.ArchivePath, day + "_0002_query_store_stats.parquet");
+        try
+        {
+            await SeedCollectionAsync(Base, failures: 2, forced: true, "MANUAL", "NO_PLAN");
+            await ArchiveHotRowsAsync(good);
+            await SeedCollectionAsync(Base.AddMinutes(15), failures: 5, forced: true, "MANUAL", "NO_PLAN");
+            await File.WriteAllTextAsync(damaged, "not a parquet file", TestContext.Current.CancellationToken);
+            await _duckDb.CreateArchiveViewsAsync();
+
+            var row = Assert.Single(await new LocalDataService(_duckDb).GetForcePlanFailuresAsync(ServerId, TestContext.Current.CancellationToken));
+            Assert.Equal(3L, row.FailureDelta);
+        }
+        finally
+        {
+            File.Delete(good);
+            File.Delete(damaged);
+            await _duckDb.CreateArchiveViewsAsync();
+        }
+    }
 }
