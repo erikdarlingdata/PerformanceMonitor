@@ -105,7 +105,12 @@ public sealed partial class DarlingCollectorRunner
                 new() { [AgentActivityCollector.FilterStateKey] = string.Empty, [AgentActivityCollector.FindingStateKey] = string.Empty }, cancellationToken);
         }
 
-        var registrations = await ReadAgentActivityRegistrationsAsync(server.ServerId, cancellationToken);
+        IReadOnlyCollection<AgentActivityRegistration> registrations;
+        await using (var store = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken))
+        {
+            registrations = await ReadAgentActivityRegistrationsAsync(store, server.ServerId, cancellationToken);
+        }
+
         if (!registrations.Any(static r => r.IsMarked))
         {
             /* No instance needs the session, so the read drops it. */
@@ -221,10 +226,9 @@ public sealed partial class DarlingCollectorRunner
             _postgres, serverId, (sid, token) => DarlingAgentActivitySession.LoginNameAsync(connection, sid, token), CommandTimeoutSeconds, cancellationToken);
 
     private async Task<IReadOnlyCollection<AgentActivityRegistration>> ReadAgentActivityRegistrationsAsync(
-        int serverId, CancellationToken cancellationToken, NpgsqlConnection? connection = null)
+        NpgsqlConnection connection, int serverId, CancellationToken cancellationToken)
     {
-        await using var command = connection?.CreateCommand() ?? _postgres.CreateCommand();
-        command.CommandText = @"
+        await using var command = new NpgsqlCommand(@"
 SELECT r.server_id,
        cs.state_key,
        cs.state_value,
@@ -251,7 +255,7 @@ LEFT JOIN config.config_monitored_servers AS own
 LEFT JOIN collect.collector_state AS cs
   ON  cs.server_id = r.server_id
   AND ((cs.collector_name = ANY ($2) AND cs.state_key = $3) OR (cs.collector_name = $4 AND cs.state_key IN ($6, $7, $8)))
-WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)";
+WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)", connection);
         command.CommandTimeout = CommandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(ServerEpoch.IdentityCarrierCollectors.ToArray());
@@ -398,7 +402,7 @@ AND   cs.state_value IS NOT NULL");
         var siblings = context.AgentActivitySiblings;
         if (context.AgentActivityStamp is { } stamp)
         {
-            var registrations = await ReadAgentActivityRegistrationsAsync(serverId, cancellationToken, connection);
+            var registrations = await ReadAgentActivityRegistrationsAsync(connection, serverId, cancellationToken);
             siblings = siblings.Union(AgentActivitySiblingsOf(serverId, InstanceOf(serverId, stamp, registrations), registrations)).ToList();
         }
 
