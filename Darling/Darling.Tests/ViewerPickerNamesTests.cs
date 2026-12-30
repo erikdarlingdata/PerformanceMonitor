@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Darling.Viewer;
@@ -47,7 +48,8 @@ public sealed class ViewerPickerNamesTests
     {
         var second = new AgentIdentityServer(2, "Prod", "host-b");
         var tab = new AgentIdentitiesTab();
-        var read = new AgentIdentitiesRead([new AgentIdentityServer(1, "Prod", "host-a"), second], new AgentPermissionsRead(0, 0, true, []), [], []);
+        var read = new AgentIdentitiesRead([new AgentIdentityServer(1, "Prod", "host-a"), second], new AgentPermissionsRead(0, 0, true, []), [], [], [],
+            new AgentActivityFilter(1, new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 3, 8, 0, 0, 0, DateTimeKind.Utc)));
 
         tab.Show(read, second);
         var picked = Assert.IsType<AgentIdentityServer>(tab.ServerPicker.SelectedItem);
