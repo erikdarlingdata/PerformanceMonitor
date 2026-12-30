@@ -331,12 +331,12 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
     public async Task Removal_KeepsTheAgentActivitySession_ForAnotherRegistrationOfTheInstance(string otherInstance, int expectedDrops)
     {
         var rig = BuildRig(azureSqlDatabase: false);
-        var connections = new AgentActivityReadLiveTests.DropConnections();
+        var connections = new AgentActivityReadLiveTests.DropConnections { Reached = "sql01" };
         rig.Runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
 
         await DarlingRemovedServerSessions.DropAsync(
             rig.Removed, rig.Runner, rig.Remaining, _ => false, _ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers), rig.Logger, CancellationToken.None,
-            agentActivityInstanceGuard: _ => Task.FromResult(new LongQueryTraceInstanceGuard("sql01", new[] { Instance(traceOn: true, otherInstance) })));
+            agentActivityInstanceGuard: (reached, _) => Task.FromResult(new LongQueryTraceInstanceGuard(reached, new[] { Instance(traceOn: true, otherInstance) })));
 
         Assert.Equal(expectedDrops, connections.Drops.Count);
     }

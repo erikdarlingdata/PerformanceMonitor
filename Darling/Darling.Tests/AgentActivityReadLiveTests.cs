@@ -391,7 +391,7 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
         var config = new MonitoredServer { Name = "off", Host = "agent-off" };
         var peer = new MonitoredServer { Name = "peer", Host = "agent-off", ReadOnlyIntent = true };
         var runner = new DarlingCollectorRunner(store, new CollectorDeltaCalculator(), installId: () => "0a1b2c3d");
-        var connections = new DropConnections();
+        var connections = new DropConnections { Reached = "SAME" };
         runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
         var registry = new MonitoredServerRegistryState();
         registry.Publish([config, peer]);
@@ -420,7 +420,8 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
 
         worker.ScheduleOverridesForTest = [new(config.ServerId, AgentActivityCollector.Instance.Name, null, null, Enabled: false)];
         await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now, ct);
-        Assert.Empty(connections.Opened);
+        Assert.Empty(connections.Drops);
+        connections.Opened.Clear();
 
         /* The peer's mark goes. A refused drop is tried again five minutes later, and one that worked is not repeated. */
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config.agent_identities WHERE server_id = $1", peer.ServerId);

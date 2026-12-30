@@ -146,7 +146,7 @@ internal static class DarlingRemovedServerSessions
         Func<int, bool>? schemaOn = null,
         Func<CancellationToken, Task<LongQueryTraceInstanceGuard>>? schemaInstanceGuard = null,
         Func<CancellationToken, Task<LongQueryTraceInstanceGuard>>? attentionInstanceGuard = null,
-        Func<CancellationToken, Task<LongQueryTraceInstanceGuard>>? agentActivityInstanceGuard = null)
+        Func<string?, CancellationToken, Task<LongQueryTraceInstanceGuard>>? agentActivityInstanceGuard = null)
     {
         var others = (remaining ?? Array.Empty<MonitoredServer>()).Where(other => other.ServerId != removed.Runtime.ServerId).ToList();
         await DropLongQuerySessionAsync(removed, runner, others, traceOn, instanceGuard, logger, cancellationToken);
@@ -154,7 +154,7 @@ internal static class DarlingRemovedServerSessions
         await DropAttentionSessionAsync(
             removed, runner, attentionInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
         await DropAgentActivitySessionAsync(
-            removed.Runtime, runner, agentActivityInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), "removed server", logger, cancellationToken);
+            removed.Runtime, runner, agentActivityInstanceGuard ?? ((_, _) => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), "removed server", logger, cancellationToken);
         await DropSchemaSessionAsync(
             removed, runner, others, schemaOn ?? (_ => false), schemaInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
     }
@@ -228,7 +228,8 @@ internal static class DarlingRemovedServerSessions
 
     /// <summary>
     /// This install's agent activity session (#14086). Kept where another registration with a marked login may use it on the same instance
-    /// (<paramref name="instanceGuard"/>). Drops nothing on an instance other than the one the last run left it on.
+    /// (<paramref name="instanceGuard"/>, given the name of the instance the drop's connection reached, #14115). Drops nothing on an instance
+    /// other than the one the last run left it on.
     /// Never throws: a failure is logged, with <paramref name="owner"/> as what the session belonged to.
     /// </summary>
     /// <param name="logOtherInstance">Asked before another instance is logged. Unset, it is.</param>
@@ -236,7 +237,7 @@ internal static class DarlingRemovedServerSessions
     internal static async Task<bool> DropAgentActivitySessionAsync(
         ServerRuntime server,
         DarlingCollectorRunner runner,
-        Func<CancellationToken, Task<LongQueryTraceInstanceGuard>> instanceGuard,
+        Func<string?, CancellationToken, Task<LongQueryTraceInstanceGuard>> instanceGuard,
         string owner,
         ILogger logger,
         CancellationToken cancellationToken,
@@ -250,13 +251,6 @@ internal static class DarlingRemovedServerSessions
 
         try
         {
-            var guard = await instanceGuard(cancellationToken);
-            if (guard.RemovalSkipReason() is { } skipReason)
-            {
-                logger.LogInformation("[{Server}] The agent activity XE session of the {Owner} was left in place: {Reason}.", server.Config.DisplayName, owner, skipReason);
-                return guard.Kept;
-            }
-
             var state = await runner.GetCollectorStateAsync(server.ServerId, AgentActivityCollector.Instance.Name, cancellationToken);
 
             /* The registration's own intent, as the create has it: through a listener, another intent reaches another replica (#14086). */
@@ -274,6 +268,13 @@ internal static class DarlingRemovedServerSessions
                 }
 
                 return false;
+            }
+
+            var guard = await instanceGuard(reached, cancellationToken);
+            if (guard.RemovalSkipReason() is { } skipReason)
+            {
+                logger.LogInformation("[{Server}] The agent activity XE session of the {Owner} was left in place: {Reason}.", server.Config.DisplayName, owner, skipReason);
+                return guard.Kept;
             }
 
             await connection.ExecuteAsync(AgentActivityXeSession.BuildDropIfExistsSql(sessionName), cancellationToken);
