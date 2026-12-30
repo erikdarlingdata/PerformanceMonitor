@@ -166,10 +166,10 @@ public sealed class IoHashBucketCoveringIndexesLiveTests
             await PgMigrations.MigrateAsync(c, ct);
             Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The V353 tests index continuous aggregates, which need TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-            await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(c, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(c, null, ct);
             await TimescaleSupport.EnsureAggregateCompressionAsync(c, null, ct);
-            await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(c, ct);
             var hourly = await MaterializationAsync(c, TimescaleSupport.QueryStatsIoHourlyView, ct);
             var daily = await MaterializationAsync(c, TimescaleSupport.QueryStatsIoDailyView, ct);
             if (seed)

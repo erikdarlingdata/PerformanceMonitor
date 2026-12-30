@@ -169,7 +169,7 @@ public sealed class WaitStatsDailyRollupLiveTests
         var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
         Assert.SkipWhen(!timescaleEnabled, "The live #8549 fresh-store test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         Assert.True(await ScalarAsync<bool>(connection, TimescaleSupport.BaselineRelationIsContinuousAggregateSql(TimescaleSupport.WaitStatsDailyView), ct),

@@ -215,7 +215,7 @@ public sealed class CaggGroupIndexDropUpgradeLiveTests
                precedent): the refresh policy CreateV151ShapeRollupsAsync installs below would otherwise
                launch its own first run and contend with this test's own ACCESS SHARE lock, which measured
                as a 40P01 deadlock rather than the clean queue-and-wait this pin means to exercise. */
-            await ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
             /* Roll the version stamp back and create the rollups the V151-era way (the default
                create_group_indexes shape) — the same fixture CreateV151ShapeRollupsAsync builds for the

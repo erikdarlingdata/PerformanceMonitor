@@ -46,7 +46,7 @@ public sealed class PerfmonRegroupTimingLiveTests
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "TimescaleDB is not available on this cluster.");
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await RequirePerChunkSettingsAsync(connection, ct);
         await ExecAsync(connection, TimescaleSupport.CreateHypertableSql(TimescaleSupport.PerfmonStatsTable, "collection_time"), ct);
         await ExecAsync(connection, "ALTER TABLE perfmon_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id')", ct);

@@ -275,7 +275,7 @@ public sealed class RetentionCleanupAllowanceTests
             {
                 await TimescaleSupport.ConvertToHypertablesAsync(setup, null, ct);
                 await TimescaleSupport.EnsureContinuousAggregatesAsync(setup, null, ct);
-                await ExecAsync(setup, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+                await ScratchPostgres.StopSchedulerAsync(setup, ct);
             }
 
             await using var connection = await dataSource.OpenConnectionAsync(ct);

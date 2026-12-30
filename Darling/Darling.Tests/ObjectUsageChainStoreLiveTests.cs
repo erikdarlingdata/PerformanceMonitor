@@ -83,7 +83,7 @@ SELECT (SELECT string_agg(c.relname || '.' || a.attname || ':' || format_type(a.
         Assert.True(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "TimescaleDB must be available for this test");
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         var bodySucceeded = false;
         try
@@ -138,7 +138,7 @@ FROM timescaledb_information.hypertables h WHERE h.hypertable_schema = 'collect'
         await connection.OpenAsync(ct);
         if (timescale)
         {
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             Assert.True(await TimescaleSupport.EnsureObjectUsageHypertablesAsync(connection, NullLogger.Instance, ct));
         }

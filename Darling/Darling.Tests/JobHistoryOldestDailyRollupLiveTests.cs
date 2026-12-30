@@ -224,7 +224,7 @@ VALUES (860000010, (now() AT TIME ZONE 'utc') - interval '1 day', 8002, 'jh-olde
         Assert.SkipWhen(!timescaleEnabled, "The live #8549 job history tests need TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
         return connection;
     }

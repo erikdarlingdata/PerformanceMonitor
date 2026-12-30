@@ -64,7 +64,7 @@ public sealed class ForcePlanTargetRecommendationIndexLiveTests
             if (scratch.TimescaleEnabled)
             {
                 await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-                await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", null, ct);
+                await ScratchPostgres.StopSchedulerAsync(connection, ct);
             }
 
             await PgTableTuning.ApplyAsync(connection, null, ct);

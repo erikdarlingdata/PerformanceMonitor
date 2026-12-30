@@ -51,10 +51,7 @@ public sealed class RollupCoverageCeilingLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         /* No background worker racing the fixture's own refresh calls below. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var oldest = now.AddHours(-6);
@@ -153,7 +150,7 @@ public sealed class RollupCoverageCeilingLiveTests
 
         Assert.True(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "TimescaleDB must be available on CI for the live #7240 fallback test");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var oldest = now.AddHours(-6);

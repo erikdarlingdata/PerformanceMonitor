@@ -112,7 +112,7 @@ public sealed class DeadlockDuplicateCleanupLiveTests
                         "the dev fixture is expected to have TimescaleDB installed");
                     await ExecAsync(setup, "SELECT create_hypertable('collect.deadlocks', by_range('collection_time', INTERVAL '1 days'), if_not_exists => true)", ct);
                     await ExecAsync(setup, "ALTER TABLE collect.deadlocks SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id')", ct);
-                    await ExecAsync(setup, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+                    await ScratchPostgres.StopSchedulerAsync(setup, ct);
                     await ExecAsync(setup, TimescaleSupport.CreateDeadlockBaselineSql, ct);
                 }
 
@@ -231,7 +231,7 @@ public sealed class DeadlockDuplicateCleanupLiveTests
                     "the dev fixture is expected to have TimescaleDB installed");
                 await ExecAsync(setup, "SELECT create_hypertable('collect.deadlocks', by_range('collection_time', INTERVAL '1 days'), if_not_exists => true)", ct);
                 await ExecAsync(setup, "ALTER TABLE collect.deadlocks SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id')", ct);
-                await ExecAsync(setup, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+                await ScratchPostgres.StopSchedulerAsync(setup, ct);
 
                 // Two different events, one per day: nothing to remove anywhere.
                 await InsertAsync(setup, D1Earliest, ServerA, Day1.AddHours(9).AddMinutes(31), EventOne, GraphOne, ct);

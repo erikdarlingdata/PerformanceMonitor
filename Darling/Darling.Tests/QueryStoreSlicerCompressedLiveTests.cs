@@ -255,7 +255,7 @@ public sealed class QueryStoreSlicerCompressedLiveTests
         await ExecAsync(connection, "SELECT create_hypertable('collect.query_store_stats', by_range('collection_time', INTERVAL '6 hours'), if_not_exists => true, migrate_data => true)", ct);
         await ExecAsync(connection, "SELECT set_chunk_time_interval('collect.query_store_stats', INTERVAL '6 hours')", ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql("collect.query_store_stats"), ct);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await SeedBulkAsync(connection, ct);
         await SeedTiesAsync(connection, FirstHour.AddHours(83), 1, ct);   // raw chunks, the copies on the two sides of a chunk boundary

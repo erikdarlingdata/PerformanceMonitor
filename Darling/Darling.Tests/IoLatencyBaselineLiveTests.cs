@@ -133,7 +133,7 @@ public sealed class IoLatencyBaselineLiveTests(IoLatencyBaselineLiveTests.Plante
         await c.OpenAsync(ct);
         await PgMigrations.MigrateAsync(c, ct);
         Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled on this cluster.");
-        await ExecAsync(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(c, ct);
 
         /* Migration leaves the tables plain (#7152): the service's conversion step makes file_io_stats a hypertable, and the store
            compresses its old chunks. */

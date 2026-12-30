@@ -74,7 +74,7 @@ public sealed class PersonalTokenStoreLiveTests : IClassFixture<PersonalTokenSto
             await using var connection = new NpgsqlConnection(_scratch.ConnectionString);
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         public async ValueTask DisposeAsync()

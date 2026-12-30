@@ -123,10 +123,7 @@ public class CollectionHealthAggregateTests
             await scratch.DisposeAsync();
             return null;
         }
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         Assert.Equal(0L, await SchedulersAsync(connection, ct));
 
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));

@@ -161,7 +161,7 @@ public sealed class QueryStatsSpillsIndexRungTests
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The chunk read needs TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             Assert.Equal(1L, await ScalarAsync(connection,
                 "SELECT count(*) FROM timescaledb_information.hypertables WHERE hypertable_schema = 'collect' AND hypertable_name = 'query_stats'", ct));
 
@@ -206,7 +206,7 @@ public sealed class QueryStatsSpillsIndexRungTests
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The hypertable climb needs TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion - 1, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM darling_schema_version WHERE version >= {RungVersion}");
             Assert.Null(await IndexOidAsync(connection, ct));

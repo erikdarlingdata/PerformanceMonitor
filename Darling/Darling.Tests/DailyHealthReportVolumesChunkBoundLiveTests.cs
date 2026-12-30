@@ -96,7 +96,7 @@ ANALYZE collect.database_size_stats;";
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await ExecAsync(connection, "SELECT set_chunk_time_interval('collect.database_size_stats', interval '6 hours')", ct);
         var end = LiveClock.AnchoredEnd();

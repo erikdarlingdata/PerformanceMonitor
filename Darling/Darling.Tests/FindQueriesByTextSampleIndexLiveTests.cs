@@ -370,7 +370,7 @@ public sealed class FindQueriesByTextSampleIndexLiveTests
             await PgMigrations.MigrateAsync(c, ct);
             Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "TimescaleDB is not available; the per-chunk build needs a hypertable.");
             await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-            await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(c, ct);
             await FindQueriesByTextIndexScopeLiveTests.SeedAsync(c, ct);
         }
 

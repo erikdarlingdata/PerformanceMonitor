@@ -36,7 +36,7 @@ public sealed class SnapshotLookupChunksLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = LiveClock.AnchoredEnd();
@@ -67,7 +67,7 @@ public sealed class SnapshotLookupChunksLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = LiveClock.AnchoredEnd();
@@ -137,7 +137,7 @@ public sealed class SnapshotLookupChunksLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = LiveClock.AnchoredEnd();

@@ -98,7 +98,7 @@ public sealed class CollectionLogSegmentByLiveTests
 
         Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct),
             "TimescaleDB is not available on this cluster.");
-        await StopBackgroundWorkersAsync(connection, ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await RequirePerChunkSettingsAsync(connection, ct);
 
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
@@ -137,7 +137,7 @@ public sealed class CollectionLogSegmentByLiveTests
 
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await StopBackgroundWorkersAsync(connection, ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await RequirePerChunkSettingsAsync(connection, ct);
         await PgMigrations.MigrateAsync(connection, ct);
 
@@ -395,7 +395,7 @@ public sealed class CollectionLogSegmentByLiveTests
         Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct),
             "TimescaleDB is not available on this cluster; the compressed-chunk plan shape needs it.");
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await StopBackgroundWorkersAsync(connection, ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.EnsureBaselineFallbackViewsAsync(connection, null, ct);
 
         await SeedAsync(connection, "collector_name", new[] { ServerA }, AnalysisTime.AddDays(-35), AnalysisTime.AddMinutes(-15), ct);
@@ -458,7 +458,7 @@ public sealed class CollectionLogSegmentByLiveTests
         }
 
         Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(connectionString, ct), "TimescaleDB is not available on this cluster.");
-        await StopBackgroundWorkersAsync(connection, ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await RequirePerChunkSettingsAsync(connection, ct);
 
         await ExecAsync(connection, TimescaleSupport.CreateHypertableSql(TimescaleSupport.CollectionLogTable, TimescaleSupport.CollectionLogTimeColumn), ct);
@@ -527,9 +527,6 @@ public sealed class CollectionLogSegmentByLiveTests
             await ExecAsync(connection, $"SELECT compress_chunk('{chunk}')", ct);
         }
     }
-
-    private static Task StopBackgroundWorkersAsync(NpgsqlConnection connection, CancellationToken ct) =>
-        ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
 
     /// <summary>collection_log's compression policy jobs: one row per policy, and TimescaleDB allows at most one.</summary>
     private const string CompressionPolicyJobsSql =

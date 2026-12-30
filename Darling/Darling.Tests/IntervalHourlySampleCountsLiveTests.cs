@@ -361,7 +361,7 @@ SELECT count(*) FROM (
         Assert.True(timescaleEnabled, "The V323 live tests need TimescaleDB on DARLING_TEST_PG.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerA, NameA, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerB, NameB, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);

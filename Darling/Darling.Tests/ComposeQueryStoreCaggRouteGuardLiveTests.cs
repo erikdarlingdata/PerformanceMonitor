@@ -41,7 +41,7 @@ public sealed class ComposeQueryStoreCaggRouteGuardLiveTests
         {
             Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "TimescaleDB must be enabled on the test cluster");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await ComposeStampLiveSupport.ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
             /* A fleet-sized wide-table estimate: three servers at 3.2 M rows a day, 9.6 M a day, over the 6.8 M limit for a single day. */

@@ -608,7 +608,7 @@ public sealed class IoHourlyThreeWayStitchLiveTests
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "The #10226 hourly three-way stitch test needs TimescaleDB on DARLING_TEST_PG.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
     }

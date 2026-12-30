@@ -55,7 +55,7 @@ public sealed class IoDailyRetentionArmLiveTests
             Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "The #10226 retention arm test needs TimescaleDB on DARLING_TEST_PG.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
@@ -155,11 +155,5 @@ public sealed class IoDailyRetentionArmLiveTests
     {
         await using var command = new NpgsqlCommand(sql, connection);
         return (T)(await command.ExecuteScalarAsync(ct))!;
-    }
-
-    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(ct);
     }
 }

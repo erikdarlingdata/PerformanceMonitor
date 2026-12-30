@@ -613,7 +613,7 @@ public sealed class QueryFleetSummaryDailyMidLiveTests
             /* The daily policy ends a day behind. */
             await Refresh(c, TimescaleSupport.QueryStatsIntervalDailyView, from.Date.AddDays(1), t.DEnd.AddDays(-1), ct);
             await Exec(c, "VACUUM (ANALYZE) collect.query_stats", ct);
-            await Exec(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(c, ct);
             await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
 
             var (plan, hourlyRelation, rawFrom, _) = await PlanAsync(pg, t, ct);

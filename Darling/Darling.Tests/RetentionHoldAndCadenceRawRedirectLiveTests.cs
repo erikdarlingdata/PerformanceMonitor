@@ -51,10 +51,7 @@ public sealed class RetentionHoldAndCadenceRawRedirectLiveTests
             Assert.SkipWhen(!enabled, "The live #4299 redirect pins need TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, default);
 
-            await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection) { CommandTimeout = SetupTimeoutSeconds })
-            {
-                await stop.ExecuteNonQueryAsync();
-            }
+            await ScratchPostgres.StopSchedulerAsync(connection, TestContext.Current.CancellationToken);
 
             return (connection, scratch);
         }

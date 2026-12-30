@@ -164,12 +164,6 @@ public sealed class QueryFleetSummaryDailyMidProbeOracleLiveTests
         return new Timeline(end, hoursBack, now);
     }
 
-    private static async Task Exec(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(ct);
-    }
-
     private static async Task Refresh(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken ct)
     {
         await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
@@ -285,7 +279,7 @@ public sealed class QueryFleetSummaryDailyMidProbeOracleLiveTests
                 Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The live #10007 tests need TimescaleDB.");
                 await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
                 Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(c, null, ct));
-                await Exec(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+                await ScratchPostgres.StopSchedulerAsync(c, ct);
                 foreach (var (id, name) in Servers)
                 {
                     await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);

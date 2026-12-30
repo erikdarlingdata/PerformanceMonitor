@@ -293,7 +293,7 @@ INSERT INTO zz9224.ul SELECT g, md5(g::text) FROM generate_series(1, 500) AS g;"
             await ExecAsync(connection, vacuum, ct);
         }
 
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await using var version = new NpgsqlCommand("SELECT current_setting('server_version_num')::int", connection);
         var serverVersion = (int)(await version.ExecuteScalarAsync(ct))!;

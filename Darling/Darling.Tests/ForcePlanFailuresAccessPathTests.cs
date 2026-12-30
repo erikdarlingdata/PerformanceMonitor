@@ -120,10 +120,7 @@ public sealed class ForcePlanFailuresAccessPathTests
         {
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             /* No background policy job reshapes the chunks under the plan assertion. */
-            await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-            {
-                await stop.ExecuteNonQueryAsync(ct);
-            }
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         await PgTableTuning.ApplyAsync(connection, null, ct);

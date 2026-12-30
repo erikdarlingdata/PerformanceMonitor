@@ -219,8 +219,7 @@ VALUES ($1,$2,$3,$4,$5,$6,'UPDATE t SET c = 1','<deadlock/>',$7,'PlanFlagsDb')",
         if (await LiveTimescaleProbe.TryEnableAsync(connectionString, ct))
         {
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-            await stop.ExecuteNonQueryAsync(ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
     }
 

@@ -132,7 +132,7 @@ public sealed class TuningConvergedAlterLiveTests
         await RunAsync(async (scratch, connection, ct) =>
         {
             Assert.SkipUnless(scratch.TimescaleEnabled, NeedsTimescale);
-            await StopBackgroundWorkersAsync(connection, ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
             const string table = "collect.tuning_alter_probe";
             const string statement = "ALTER TABLE " + table + " SET (" + PgTableTuning.InsertTuningOptions + ")";
@@ -224,11 +224,8 @@ public sealed class TuningConvergedAlterLiveTests
     private static async Task ConvertToHypertablesAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await StopBackgroundWorkersAsync(connection, ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
     }
-
-    private static Task StopBackgroundWorkersAsync(NpgsqlConnection connection, CancellationToken ct) =>
-        ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
 
     /// <summary>One row, so the hypertable has a chunk.</summary>
     private static Task SeedQueryStatsRowAsync(NpgsqlConnection connection, CancellationToken ct) =>

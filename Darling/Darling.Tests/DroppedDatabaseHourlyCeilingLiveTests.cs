@@ -98,7 +98,7 @@ public sealed class DroppedDatabaseHourlyCeilingLiveTests
         Assert.SkipWhen(!timescaleEnabled, "The live hourly WAITFOR test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         const string serverName = "waitfor-hourly-top";
         var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
@@ -164,10 +164,7 @@ public sealed class DroppedDatabaseHourlyCeilingLiveTests
         Assert.SkipWhen(!timescaleEnabled, "The live hourly dropped-database ceiling test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         const string serverName = "dropped-hourly-ceiling";
         var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);

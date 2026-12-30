@@ -74,9 +74,9 @@ public sealed class QueryFleetSummaryDailyHashIndexLiveTests
             Assert.SkipWhen(!timescaleEnabled, "The live #9223 tests need TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             return new Store(scratch, connection);
         }
         catch
@@ -376,7 +376,7 @@ public sealed class QueryFleetSummaryDailyHashIndexLiveTests
             await Refresh(c, TimescaleSupport.QueryStoreStatsIntervalHourlyView, t.Start.Date.AddDays(-1), t.End, ct);
             await Refresh(c, TimescaleSupport.QueryStoreStatsCorrectedHourlyView, t.Start.Date.AddDays(-1), t.End, ct);
             await Refresh(c, TimescaleSupport.QueryStoreStatsCorrectedDailyView, t.Start.Date, t.DEnd, ct);
-            await Exec(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(c, ct);
             var daily = await DailyMaterializationAsync(c, ct);
             foreach (var table in new[] { "collect.query_store_stats", daily })
             {

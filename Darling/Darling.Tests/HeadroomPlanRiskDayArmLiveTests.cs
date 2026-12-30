@@ -121,7 +121,7 @@ VALUES (90, $3, $1, $2, 'Sales', '0xC01', '0xC01_SQL', 0, 400, 400000000, 1000, 
     private static readonly PreparedStore Seeded = new(PreparedStore.Aggregates, async (c, _, ct) =>
     {
         await TimescaleSupport.EnsureAggregateCompressionAsync(c, null, ct);
-        await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(c, ct);
         await DarlingMcpTestData.RegisterServerAsync(c, ServerId, ServerName, ct);
         await SeedRawAsync(c, ct);
         await DarlingMcpTestData.ExecAsync(c, ct,

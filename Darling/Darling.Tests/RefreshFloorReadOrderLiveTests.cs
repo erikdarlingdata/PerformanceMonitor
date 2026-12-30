@@ -234,7 +234,7 @@ FROM generate_series(1, $2) AS n", connection) { CommandTimeout = SetupTimeoutSe
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, default);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
             await TimescaleSupport.EnsureMaterializationChunkIntervalAsync(connection, null, default);
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(connection, TestContext.Current.CancellationToken);
 
             await body(connection);
             bodySucceeded = true;

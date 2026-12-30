@@ -76,10 +76,7 @@ ORDER BY c.relname COLLATE ""C""";
         var bodySucceeded = false;
         try
         {
-            await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-            {
-                await stop.ExecuteNonQueryAsync(ct);
-            }
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
             /* The start path's store setup: the service's own list of idempotent store-object steps, in its
                order, run through the same one-step runner both the start path and the hourly pass use. */

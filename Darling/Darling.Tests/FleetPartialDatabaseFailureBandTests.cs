@@ -557,10 +557,7 @@ VALUES ($1, $2, -6690, 'srv-6690', $2, 'testdb', $3, 0, $4, 0, 100, 'KEY', 'X', 
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");
 
         /* No scheduler: the refresh policy's own run must not move the watermark under the test. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
@@ -674,10 +671,7 @@ VALUES ($1, $2, -6690, 'srv-6690', $2, 'testdb', $3, 0, $4, 0, 100, 'KEY', 'X', 
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -695,10 +689,7 @@ VALUES ($1, $2, -6690, 'srv-6690', $2, 'testdb', $3, 0, $4, 0, 100, 'KEY', 'X', 
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 

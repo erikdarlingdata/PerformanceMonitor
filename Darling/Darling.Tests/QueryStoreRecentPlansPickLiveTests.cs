@@ -358,8 +358,7 @@ public sealed class QueryStoreRecentPlansPickLiveTests
             if (scratch.TimescaleEnabled)
             {
                 await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-                await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-                await stop.ExecuteNonQueryAsync(ct);
+                await ScratchPostgres.StopSchedulerAsync(connection, ct);
             }
 
             /* The service's own order: the tuning list creates idx_query_store_stats_server_db_query_plan_time, the index the pair filter reads. */
