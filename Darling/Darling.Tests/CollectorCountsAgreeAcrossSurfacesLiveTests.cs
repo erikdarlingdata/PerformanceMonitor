@@ -171,10 +171,9 @@ VALUES (6828001, $1, $2, $3, 'Edition', '15.0.2000.5', 'RTM', 3, $4::boolean)", 
             foreach (var (collector, note, noteAt) in new[] { ("deadlocks", evicted, 19), ("blocked_process_report", truncated, 19), ("long_query_completions", evicted, 18) })
             {
                 await SeedAsync(connection, ct, collector, logId, end.AddMinutes(i - 19), 1);
-                if (i == noteAt)
-                {
-                    await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET error_message = $1 WHERE log_id = $2", note, logId);
-                }
+                /* A clean run writes its counts as a note too. */
+                await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET error_message = $1 WHERE log_id = $2",
+                    i == noteAt ? note : "shred_gated=0 events_read=1 events_stored=1", logId);
 
                 logId++;
             }
