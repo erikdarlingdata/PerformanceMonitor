@@ -19,28 +19,48 @@ namespace Darling.Tests;
 [Trait("LiveSql", "leg")]
 public sealed class AgentPermissionSnapshotsSqlServerTests
 {
-    [Fact]
-    public async Task AUserWhoseNameDiffersFromItsLogin_IsFoundBySid_WithItsGrantsResolved()
+    /* The statement under test reads over the main pair, which the nightly job sets to the monitoring login. The scratch database and
+       login are scaffolding and take the admin pair when it is set, and the main pair when it is not. */
+    private static string? ConnectionString(bool admin = false)
     {
         var host = Environment.GetEnvironmentVariable("DARLING_TEST_SQL");
-        Assert.SkipWhen(string.IsNullOrWhiteSpace(host), "DARLING_TEST_SQL not set");
-        Assert.SkipWhen(Environment.GetEnvironmentVariable("DARLING_TEST_SQL_READONLY") == "1", "The server is read-only for tests");
-        var ct = TestContext.Current.CancellationToken;
+        if (string.IsNullOrWhiteSpace(host) || Environment.GetEnvironmentVariable("DARLING_TEST_SQL_READONLY") == "1")
+        {
+            return null;
+        }
+
         var user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_USER");
+        var password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD");
+        if (admin && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER")))
+        {
+            user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER");
+            password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_PASSWORD");
+        }
+
         var builder = new SqlConnectionStringBuilder { DataSource = host, InitialCatalog = "master", TrustServerCertificate = true, IntegratedSecurity = string.IsNullOrEmpty(user) };
         if (!string.IsNullOrEmpty(user))
         {
             builder.UserID = user;
-            builder.Password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD");
+            builder.Password = password ?? string.Empty;
         }
 
-        await using var connection = new SqlConnection(builder.ConnectionString);
-        await connection.OpenAsync(ct);
+        return builder.ConnectionString;
+    }
+
+    [Fact]
+    public async Task AUserWhoseNameDiffersFromItsLogin_IsFoundBySid_WithItsGrantsResolved()
+    {
+        var connectionString = ConnectionString();
+        Assert.SkipWhen(connectionString is null, "DARLING_TEST_SQL not set, or DARLING_TEST_SQL_READONLY=1");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var admin = new SqlConnection(ConnectionString(admin: true));
+        await admin.OpenAsync(ct);
         var suffix = Guid.NewGuid().ToString("N")[..10];
         var (database, login) = ($"agent'db_{suffix}", $"agent_login_{suffix}");
         async Task ExecAsync(string sql)
         {
-            await using var command = new SqlCommand(sql, connection);
+            await using var command = new SqlCommand(sql, admin);
             await command.ExecuteNonQueryAsync(ct);
         }
 
@@ -57,6 +77,8 @@ ALTER ROLE db_owner ADD MEMBER [outer_role]; GRANT DELETE ON dbo.orders TO [oute
                 ServerId = 1, ServerName = "s", CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator(),
                 AgentIdentities = [new AgentIdentity(7, login, AgentIdentity.Login, null), new AgentIdentity(8, "no_such_login_" + suffix, AgentIdentity.Login, null)],
             };
+            await using var connection = new SqlConnection(connectionString);
+            await connection.OpenAsync(ct);
             await using var command = new SqlCommand(AgentPermissionSnapshotsCollector.Instance.BuildQuery(context).Text, connection);
             await using var reader = await command.ExecuteReaderAsync(ct);
             var rows = await AgentPermissionSnapshotsCollector.Instance.ReadAsync(reader, context, ct);
