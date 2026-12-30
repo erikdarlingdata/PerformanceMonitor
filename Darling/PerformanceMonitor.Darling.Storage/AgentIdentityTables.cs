@@ -147,7 +147,7 @@ RETURNING identity_id");
     /// <summary>
     /// The logins seen since <paramref name="sinceUtc"/> with an agent-like program name (<see cref="AgentProgramPatterns"/>), without
     /// the marked logins and contained users. Once a capture finds a mark's sid under another name, the marked name counts only for older samples.
-    /// A contained user's mark counts only for samples of a database that holds the user, because another database can have its own user of that name.
+    /// A contained user's mark counts only for samples of a database that holds the user, under the names captures found there, because another database can have its own user of that name.
     /// With <paramref name="unrecordedOnly"/> a login that has an alert mark is left out too. It reads <c>query_snapshots</c>, because
     /// <c>session_stats</c> stores no login.
     /// </summary>
@@ -223,8 +223,9 @@ marked AS MATERIALIZED
 
     UNION ALL
 
-    /* A contained user signs in under its user name, which can differ between the databases that hold its sid. */
-    SELECT h.principal_name,
+    /* A contained user signs in under its user name, which can differ between the databases that hold its sid.
+       The marked name counts only in a database where a capture found the sid under it. */
+    SELECT CASE WHEN h.last_marked_at IS NOT NULL THEN h.principal_name END AS principal_name,
            u.object_name AS current_name,
            h.database_name,
            /* The first capture of another name, or of no user, after the last capture of the marked name in the database. */
@@ -235,23 +236,14 @@ marked AS MATERIALIZED
                AND   s.identity_id = h.identity_id
                AND   s.database_name = h.database_name
                AND   s.row_type IN ($8, $10)
-               AND   s.collection_time > COALESCE(
-                     (
-                         SELECT max(o.collection_time)
-                         FROM collect.agent_permission_snapshots AS o
-                         WHERE o.server_id = $1
-                         AND   o.identity_id = h.identity_id
-                         AND   o.database_name = h.database_name
-                         AND   o.row_type = $8
-                         AND   o.object_name = h.principal_name
-                     ), '-infinity')
+               AND   s.collection_time > h.last_marked_at
            ) AS named_at
     FROM
     (
-        SELECT DISTINCT
-               ai.identity_id,
+        SELECT ai.identity_id,
                ai.principal_name,
-               d.database_name
+               d.database_name,
+               max(d.collection_time) FILTER (WHERE d.object_name = ai.principal_name) AS last_marked_at
         FROM config.agent_identities AS ai
         JOIN collect.agent_permission_snapshots AS d
           ON  d.server_id = $1
@@ -259,6 +251,7 @@ marked AS MATERIALIZED
           AND d.row_type = $8
         WHERE ai.kind = $9
         AND   (ai.server_id = $1 OR ai.server_id IS NULL)
+        GROUP BY ai.identity_id, ai.principal_name, d.database_name
     ) AS h
     LEFT JOIN collect.agent_permission_snapshots AS u
       ON  u.server_id = $1
