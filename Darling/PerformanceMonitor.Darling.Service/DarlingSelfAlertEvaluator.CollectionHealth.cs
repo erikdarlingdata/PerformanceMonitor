@@ -1325,6 +1325,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                    the server whose counters actually moved, and this edge stays an alert about a role. */
                 if (failover && !failoverHeld)
                 {
+                    var subject = AgAlertContexts.FailoverSubject(replica.AgName, replica.ReplicaServerName);
                     var failoverDelivery = await FireAsync(
                         Key(serverId), serverName, AgFailoverMetric, replica.RoleDesc, previousRole!,
                         detail: $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} changed " +
@@ -1338,7 +1339,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                             $"{previousRole} to {replica.RoleDesc}",
                         /* Role descs both sides ("SECONDARY" -> "PRIMARY"). */
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
-                        cancellationToken);
+                        cancellationToken,
+                        context: Keyed(new AlertContext(), serverName, AgFailoverMetric, subject),
+                        subject: subject);
                     if (NoteRetrySend(_agRetries, failoverRetryKey, AgFailoverMetric, failoverDelivery))
                     {
                         /* IsFailover is true only with a known prior role, so this puts back a real value. */
@@ -1552,6 +1555,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
 
             var key = AgDatabaseKey(serverId, database);
+            var subject = AgAlertContexts.DatabaseSubject(database.AgName, database.DatabaseName, database.ReplicaServerName);
 
             /* --- 3. Data movement suspended (edge). --- */
             if (database.IsSuspended is bool suspended)
@@ -1595,7 +1599,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         /* suspend_reason_desc against "SYNCHRONIZING". */
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
-                        context: AgDatabaseContext(database, ("Suspend Reason", suspendReason)));
+                        context: Keyed(
+                            AgDatabaseContext(database, ("Suspend Reason", suspendReason)), serverName, AgDatabaseSuspendedMetric, subject),
+                        subject: subject);
                     if (NoteRetrySend(_agRetries, suspendedRetryKey, AgDatabaseSuspendedMetric, suspendedDelivery))
                     {
                         RestoreMarker(_agDatabaseSuspended, key, seen ? wasSuspended : (bool?)null);
@@ -1607,7 +1613,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         Key(serverId), serverName, AgDatabaseSuspendedMetric,
                         "AG Data Movement Resumed",
                         $"{serverName}: data movement for {database.DatabaseName} in AG {database.AgName} on replica " +
-                        $"{database.ReplicaServerName} has resumed"), cancellationToken);
+                        $"{database.ReplicaServerName} has resumed",
+                        Subject: subject), cancellationToken);
                 }
             }
 
@@ -1653,7 +1660,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                            that reason; this is the write side finally agreeing with it. */
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
-                        context: AgDatabaseContext(database));
+                        context: Keyed(AgDatabaseContext(database), serverName, AgSyncFellBehindMetric, subject),
+                        subject: subject);
                     NoteStateSend(AgSyncFellBehindMetric, key, delivery);
                 }
             }
@@ -1685,7 +1693,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     Key(serverId), serverName, AgSyncFellBehindMetric,
                     "AG Sync Recovered",
                     $"{serverName}: database {database.DatabaseName} in AG {database.AgName} on replica " +
-                    $"{database.ReplicaServerName} has caught up with the primary"), cancellationToken);
+                    $"{database.ReplicaServerName} has caught up with the primary",
+                    Subject: AgAlertContexts.DatabaseSubject(database.AgName, database.DatabaseName, database.ReplicaServerName)),
+                    cancellationToken);
             }
         }
     }
@@ -1729,6 +1739,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
 
             var now = _utcNow();
+            var subject = AgAlertContexts.LinkSubject(link.DagName, link.MemberAgName);
 
             /* --- 1. Disconnected. --- */
             if (!string.IsNullOrEmpty(link.ConnectedStateDesc))
@@ -1750,7 +1761,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                             shortMessage: DagAlertPolicy.DisconnectShort(link, still),
                             numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                             cancellationToken,
-                            context: DagContext(link.DagName, link.MemberAgName));
+                            context: Keyed(DagContext(link.DagName, link.MemberAgName), serverName, DagLinkDisconnectedMetric, subject),
+                            subject: subject);
                         NoteStateSend(DagLinkDisconnectedMetric, key, delivery);
                     }
                 }
@@ -1763,7 +1775,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         await RecordResolutionAsync(new AlertResolution(
                             Key(serverId), serverName, DagLinkDisconnectedMetric,
                             DagAlertPolicy.LinkReconnectedMetric,
-                            $"{serverName}: {DagAlertPolicy.ReconnectedDetail(link.DagName, link.MemberAgName)}"), cancellationToken);
+                            $"{serverName}: {DagAlertPolicy.ReconnectedDetail(link.DagName, link.MemberAgName)}",
+                            Subject: subject), cancellationToken);
                     }
                 }
             }
@@ -1784,7 +1797,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         shortMessage: DagAlertPolicy.NotHealthyShort(link),
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
-                        context: DagContext(link.DagName, link.MemberAgName));
+                        context: Keyed(DagContext(link.DagName, link.MemberAgName), serverName, DagLinkNotHealthyMetric, subject),
+                        subject: subject);
                     NoteStateSend(DagLinkNotHealthyMetric, key, delivery);
                 }
             }
@@ -1797,7 +1811,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     await RecordResolutionAsync(new AlertResolution(
                         Key(serverId), serverName, DagLinkNotHealthyMetric,
                         DagAlertPolicy.LinkHealthyMetric,
-                        $"{serverName}: {DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName)}"), cancellationToken);
+                        $"{serverName}: {DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName)}",
+                        Subject: subject), cancellationToken);
                 }
             }
         }
@@ -1838,6 +1853,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 continue;
             }
 
+            var subject = AgAlertContexts.LinkSubject(first.DagName, first.MemberAgName);
             var judgement = DagAlertPolicy.JudgeLag(group, threshold, out var worst);
             if (judgement == AgSyncJudgement.Behind)
             {
@@ -1854,7 +1870,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         shortMessage: reason,
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
-                        context: DagContext(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)));
+                        context: Keyed(
+                            DagContext(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)), serverName, DagLagMetric, subject),
+                        subject: subject);
                     NoteStateSend(DagLagMetric, key, delivery);
                 }
             }
@@ -1867,10 +1885,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     await RecordResolutionAsync(new AlertResolution(
                         Key(serverId), serverName, DagLagMetric,
                         DagAlertPolicy.LagRecoveredMetric,
-                        $"{serverName}: {DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName)}"), cancellationToken);
+                        $"{serverName}: {DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName)}",
+                        Subject: subject), cancellationToken);
                 }
             }
         }
+    }
+
+    /// <summary>Gives an alert its own cooldown and incident per subject (#14102).</summary>
+    private static AlertContext Keyed(AlertContext context, string serverName, string metric, string subject)
+    {
+        AlertContextBuilders.KeyBySubject(context, serverName, metric, subject);
+        return context;
     }
 
     private static AlertContext DagContext(string dagName, string memberAgName, params (string, string)[] extras)
