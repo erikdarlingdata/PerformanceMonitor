@@ -934,6 +934,7 @@ public sealed partial class DarlingCollectorRunner
                    that failed) folds the slice in its catch arm, as the enumerated driver's finally does, or the item count and
                    sql_duration_ms would sit on different denominators (the #2472 shape). */
                 var sliceFolded = false;
+                var writingBatch = false;
                 try
                 {
                     /* The authoritative database_name for XE rows read on this path — see
@@ -1263,6 +1264,7 @@ public sealed partial class DarlingCollectorRunner
                     else if (batch.Count > 0 || StoresEmptyBatch(definition))
                     {
                         var storageSlice = Stopwatch.StartNew();
+                        writingBatch = true;
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
 
                         /* #8994: query_stats on Azure SQL Database always captures inline. This database's rows link to their
@@ -1283,6 +1285,7 @@ public sealed partial class DarlingCollectorRunner
                             }
                         }
 
+                        writingBatch = false;
                         dbStorageMs = storageSlice.ElapsedMilliseconds;
                         storageMs += dbStorageMs;
                     }
@@ -1381,6 +1384,14 @@ public sealed partial class DarlingCollectorRunner
                     /* AHEAD of the budget arm, because ItemBudgetExpired classifies on the tokens and never looks at the exception
                        type. Otherwise an OOM thrown after the budget's timer fired (materializing a large batch, or in the store
                        write) would be logged as a routine per-database timeout. EnumeratedCollectorDriver orders it this way too. */
+                    throw;
+                }
+                catch (Exception ex) when (writingBatch && !cancellationToken.IsCancellationRequested
+                                           && WholeServerSnapshot.IsStoredBy(definition.Name))
+                {
+                    /* #14066: a write the store refuses ends the run, as on the enumerated path, so the databases before it are removed.
+                       A database that could not be read is still skipped below and named in the note. */
+                    CollectorFaultDatabase.Stamp(ex, databaseName);
                     throw;
                 }
                 catch (Exception ex) when (EnumeratedCollectorDriver.ItemBudgetExpired(dbBudget, cancellationToken))

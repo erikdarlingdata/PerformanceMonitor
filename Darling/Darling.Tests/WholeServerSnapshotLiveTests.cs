@@ -96,20 +96,22 @@ public sealed class WholeServerSnapshotLiveTests
         Assert.Equal(whole, await NewestAsync(postgres, "database_scoped_config", "capture_time", ct));
     }
 
-    [Fact]
-    public async Task ARunTheStoreRefusesAfterOneDatabase_LeavesTheSnapshotBeforeIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunTheStoreRefusesAfterOneDatabase_LeavesTheSnapshotBeforeIt(bool azure)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
-        /* On an instance the databases come from the enumeration, and a refused write ends the whole run. */
-        var target = new FakeTarget(query => query.Text.Contains("sp_executesql", StringComparison.Ordinal)
+        /* On an instance the databases come from the enumeration. */
+        var target = new FakeTarget(query => azure || query.Text.Contains("sp_executesql", StringComparison.Ordinal)
             ? [["MAXDOP", "8", DBNull.Value]]
             : [["alpha"], ["beta"]]);
         var runner = Runner(postgres, target);
-        await runner.RunAsync(DatabaseScopedConfigCollector.Instance, Server(azure: false), ct);
+        await runner.RunAsync(DatabaseScopedConfigCollector.Instance, Server(azure), ct);
         var whole = await NewestAsync(postgres, "database_scoped_config", "capture_time", ct);
         Assert.Equal("alpha,beta", whole.Databases);
 
@@ -123,7 +125,7 @@ public sealed class WholeServerSnapshotLiveTests
         }
 
         await Assert.ThrowsAsync<PostgresException>(
-            () => runner.RunAsync(DatabaseScopedConfigCollector.Instance, Server(azure: false), ct));
+            () => runner.RunAsync(DatabaseScopedConfigCollector.Instance, Server(azure), ct));
 
         Assert.Equal(whole, await NewestAsync(postgres, "database_scoped_config", "capture_time", ct));
     }
