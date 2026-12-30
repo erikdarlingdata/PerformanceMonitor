@@ -13,6 +13,7 @@ using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
@@ -28,9 +29,22 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>Another registration of the same instance (#14086). It is the same start of the instance when <paramref name="IsSameStart"/>.</summary>
     private sealed record AgentActivitySibling(int ServerId, bool IsSameStart, string? LastFilter);
 
-    /// <summary>What the store knows of the registrations that share this one's session.</summary>
-    /// <param name="Name">The instance's last-known name, null when no run has reported it.</param>
-    /// <param name="Siblings">The other enabled registrations of that name that collect agent activity.</param>
+    /// <summary>An enabled registration that collects agent activity, with every instance stamp its collectors stored (#14115).</summary>
+    private sealed record AgentActivityRegistration(int ServerId)
+    {
+        public bool IsMarked { get; set; }
+
+        public string? LastFilter { get; set; }
+
+        public List<ServerEpoch.Stamp> Stamps { get; } = [];
+
+        /// <summary>The stamp of its last agent activity run, which is where that run read the session's files.</summary>
+        public ServerEpoch.Stamp? OwnStamp { get; set; }
+    }
+
+    /// <summary>The registrations that share the session of the instance this run reached.</summary>
+    /// <param name="Name">The instance's name, null when it reported none.</param>
+    /// <param name="Siblings">The other registrations with a stamp of that name.</param>
     /// <param name="MayShareUnknown">True when another registration has a marked login, and its name or this one's is not known.</param>
     private sealed record AgentActivityInstance(string? Name, IReadOnlyList<AgentActivitySibling> Siblings, bool MayShareUnknown);
 
@@ -40,13 +54,10 @@ public sealed partial class DarlingCollectorRunner
     /// </summary>
     private async Task<string?> EnsureAgentActivityAsync(ServerRuntime server, CollectorContext context, CancellationToken cancellationToken)
     {
-        var instance = await ReadAgentActivityInstanceAsync(server.ServerId, cancellationToken);
         var own = await ReadAgentLoginsAsync(server, server.ServerId, cancellationToken);
-        context.AgentLogins = await UnionOfAgentLoginsAsync(server, own, instance.Siblings, cancellationToken);
-        context.AgentActivitySiblings = instance.Siblings.Where(static s => s.IsSameStart).Select(static s => s.ServerId).ToList();
         context.AgentLoginPeriods = AgentLoginPeriod.Parse(context.State.GetValueOrDefault(AgentActivityCollector.PeriodsStateKey));
-        context.StoreTransactionWrite = (connection, transaction, token) => SaveAgentActivityBookmarkAsync(
-            (NpgsqlConnection)connection, (NpgsqlTransaction)transaction, server.ServerId, context, token);
+        context.StoreTransactionWrite = (store, transaction, token) => SaveAgentActivityBookmarkAsync(
+            (NpgsqlConnection)store, (NpgsqlTransaction)transaction, server.ServerId, context, token);
 
         if (own.Count == 0)
         {
@@ -54,10 +65,40 @@ public sealed partial class DarlingCollectorRunner
             await SaveAgentActivityStateAsync(
                 server.ServerId, context,
                 new() { [AgentActivityCollector.FilterStateKey] = string.Empty, [AgentActivityCollector.FindingStateKey] = string.Empty }, cancellationToken);
+        }
+
+        var registrations = await ReadAgentActivityRegistrationsAsync(server.ServerId, cancellationToken);
+        if (!registrations.Any(static r => r.IsMarked))
+        {
+            /* No instance needs the session, so the read drops it wherever it connects. */
+            return null;
+        }
+
+        /* A listener can route each connection to another replica, so the name and the change to the session take one connection (#14115). */
+        await using var connection = new SqlConnection(server.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        var stamp = await DarlingAgentActivitySession.InstanceStampAsync(connection, cancellationToken);
+        if (stamp.Name is not null)
+        {
+            await SaveAgentActivityStateAsync(
+                server.ServerId, context, new() { [AgentActivityCollector.StampStateKey] = ServerEpoch.Serialize(stamp) }, cancellationToken);
+        }
+
+        var instance = InstanceOf(server.ServerId, stamp, registrations);
+        context.AgentLogins = await UnionOfAgentLoginsAsync(server, own, instance.Siblings, cancellationToken);
+        context.AgentActivitySiblings = instance.Siblings.Where(static s => s.IsSameStart).Select(static s => s.ServerId).ToList();
+
+        if (own.Count == 0)
+        {
             if (context.AgentLogins.Count == 0)
             {
-                /* With no session name the read drops nothing. */
-                context.AlwaysOnSessionName = instance.MayShareUnknown ? null : context.AlwaysOnSessionName;
+                if (!instance.MayShareUnknown && context.AlwaysOnSessionName is { } session)
+                {
+                    await DarlingAgentActivitySession.DropAsync(connection, session, cancellationToken);
+                }
+
+                /* With no session name the read drops nothing. Its connection can reach another replica. */
+                context.AlwaysOnSessionName = null;
                 return null;
             }
 
@@ -81,7 +122,7 @@ public sealed partial class DarlingCollectorRunner
         try
         {
             ensure = await DarlingAgentActivitySession.EnsureAsync(
-                server.ConnectionString, server.Config.DisplayName, context.AlwaysOnSessionName, context.AgentLogins,
+                connection, stamp.Name, server.Config.DisplayName, context.AlwaysOnSessionName, context.AgentLogins,
                 [context.State.GetValueOrDefault(AgentActivityCollector.FilterStateKey), .. instance.Siblings.Select(static s => s.LastFilter)],
                 server.Target.IsAwsRds, _logger, cancellationToken);
             await SaveAgentActivityStateAsync(server.ServerId, context, StateAfter(ensure, context, DateTime.UtcNow), cancellationToken);
@@ -137,11 +178,10 @@ public sealed partial class DarlingCollectorRunner
         AgentIdentityStore.ReadLoginsForServerAsync(
             _postgres, serverId, (sid, token) => DarlingAgentActivitySession.LoginNameAsync(server.ConnectionString, sid, token), CommandTimeoutSeconds, cancellationToken);
 
-    private async Task<AgentActivityInstance> ReadAgentActivityInstanceAsync(int serverId, CancellationToken cancellationToken)
+    private async Task<IReadOnlyCollection<AgentActivityRegistration>> ReadAgentActivityRegistrationsAsync(int serverId, CancellationToken cancellationToken)
     {
         await using var command = _postgres.CreateCommand(@"
 SELECT r.server_id,
-       cs.collector_name,
        cs.state_key,
        cs.state_value,
        EXISTS
@@ -163,7 +203,7 @@ FROM
 ) AS r
 LEFT JOIN collect.collector_state AS cs
   ON  cs.server_id = r.server_id
-  AND ((cs.collector_name = ANY ($2) AND cs.state_key = $3) OR (cs.collector_name = $4 AND cs.state_key = $6))
+  AND ((cs.collector_name = ANY ($2) AND cs.state_key = $3) OR (cs.collector_name = $4 AND cs.state_key IN ($6, $7)))
 WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)");
         command.CommandTimeout = CommandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
@@ -172,62 +212,62 @@ WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)");
         command.Parameters.AddWithValue(AgentActivityCollector.Instance.Name);
         command.Parameters.AddWithValue(AgentIdentity.Login);
         command.Parameters.AddWithValue(AgentActivityCollector.FilterStateKey);
+        command.Parameters.AddWithValue(AgentActivityCollector.StampStateKey);
 
-        var stamps = new Dictionary<int, Dictionary<string, ServerEpoch.Stamp>>();
-        var filters = new Dictionary<int, string>();
-        var marked = new HashSet<int>();
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        var registrations = new Dictionary<int, AgentActivityRegistration>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            while (await reader.ReadAsync(cancellationToken))
+            var id = reader.GetInt32(0);
+            if (id != serverId && !_collectorEnabled(AgentActivityCollector.Instance.Name, id))
             {
-                var id = reader.GetInt32(0);
-                if (id != serverId && !_collectorEnabled(AgentActivityCollector.Instance.Name, id))
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                var known = stamps.TryGetValue(id, out var found) ? found : stamps[id] = new(StringComparer.Ordinal);
-                if (reader.GetBoolean(4))
-                {
-                    marked.Add(id);
-                }
+            var registration = registrations.TryGetValue(id, out var found) ? found : registrations[id] = new(id);
+            registration.IsMarked = reader.GetBoolean(3);
+            if (reader.IsDBNull(1) || reader.IsDBNull(2))
+            {
+                continue;
+            }
 
-                if (reader.IsDBNull(1) || reader.IsDBNull(3))
-                {
-                    continue;
-                }
-
-                if (reader.GetString(2) == AgentActivityCollector.FilterStateKey)
-                {
-                    filters[id] = reader.GetString(3);
-                }
-                else if (ServerEpoch.TryParse(reader.GetString(3), out var stamp) && !string.IsNullOrWhiteSpace(stamp.Name))
-                {
-                    known[reader.GetString(1)] = stamp;
-                }
+            if (reader.GetString(1) == AgentActivityCollector.FilterStateKey)
+            {
+                registration.LastFilter = reader.GetString(2);
+            }
+            else if (ServerEpoch.TryParse(reader.GetString(2), out var stamp) && !string.IsNullOrWhiteSpace(stamp.Name))
+            {
+                registration.Stamps.Add(stamp);
+                registration.OwnStamp = reader.GetString(1) == AgentActivityCollector.StampStateKey ? stamp : registration.OwnStamp;
             }
         }
 
-        ServerEpoch.Stamp? StampOf(int id) => ServerEpoch.IdentityCarrierCollectors
-            .Where(c => stamps.TryGetValue(id, out var known) && known.ContainsKey(c))
-            .Select(c => (ServerEpoch.Stamp?)stamps[id][c]).FirstOrDefault();
-        var stampOfThis = StampOf(serverId);
-        var mayShareUnknown = marked.Any(id => id != serverId && (stampOfThis is null || StampOf(id) is null));
-        if (stampOfThis is not { } mine)
-        {
-            return new AgentActivityInstance(null, [], mayShareUnknown);
-        }
+        return registrations.Values;
+    }
 
+    /// <summary>
+    /// The registrations of the instance a run reached. Any stamp of its name counts: the collectors of a listener registration can each have
+    /// reached another replica.
+    /// </summary>
+    private static AgentActivityInstance InstanceOf(int serverId, ServerEpoch.Stamp reached, IReadOnlyCollection<AgentActivityRegistration> registrations)
+    {
+        bool IsReached(ServerEpoch.Stamp stamp) => string.Equals(stamp.Name, reached.Name, StringComparison.OrdinalIgnoreCase);
+        bool IsSameStart(ServerEpoch.Stamp stamp) => IsReached(stamp) && stamp.StartTime == reached.StartTime;
         var siblings = new List<AgentActivitySibling>();
-        foreach (var id in stamps.Keys.Where(id => id != serverId))
+        var mayShareUnknown = false;
+        foreach (var other in registrations.Where(r => r.ServerId != serverId))
         {
-            if (StampOf(id) is { } other && string.Equals(other.Name, mine.Name, StringComparison.OrdinalIgnoreCase))
+            if (other.Stamps.Any(IsReached))
             {
-                siblings.Add(new AgentActivitySibling(id, other.StartTime == mine.StartTime, filters.GetValueOrDefault(id)));
+                /* Rows are left to a registration only where its own run reads them. */
+                var isSameStart = other.OwnStamp is { } own ? IsSameStart(own) : other.Stamps.Any(IsSameStart);
+                siblings.Add(new AgentActivitySibling(other.ServerId, isSameStart, other.LastFilter));
             }
+
+            mayShareUnknown |= other.IsMarked && (reached.Name is null || other.Stamps.Count == 0);
         }
 
-        return new AgentActivityInstance(mine.Name, siblings, mayShareUnknown);
+        return new AgentActivityInstance(reached.Name, siblings, mayShareUnknown);
     }
 
     /// <summary>Records which logins are in force from now on, when they changed. False when the session does not run.</summary>

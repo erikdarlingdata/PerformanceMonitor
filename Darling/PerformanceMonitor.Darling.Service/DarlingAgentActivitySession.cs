@@ -42,15 +42,11 @@ internal static class DarlingAgentActivitySession
     /// <paramref name="lastFilters"/> is the filter this registration's last run left, then those of the instance's other registrations.
     /// </summary>
     internal static async Task<AgentActivityEnsure> EnsureAsync(
-        string connectionString, string displayName, string? sessionName, IReadOnlyList<AgentLogin> logins, IReadOnlyList<string?> lastFilters, bool isAwsRds, ILogger? logger,
-        CancellationToken cancellationToken)
+        SqlConnection connection, string? instance, string displayName, string? sessionName, IReadOnlyList<AgentLogin> logins, IReadOnlyList<string?> lastFilters,
+        bool isAwsRds, ILogger? logger, CancellationToken cancellationToken)
     {
         var name = sessionName ?? throw new InvalidOperationException(AgentActivityXeSession.NoSessionNameMessage);
         var loginNames = logins.Select(static l => l.LoginName).ToList();
-        await using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
-
-        var instance = await InstanceNameAsync(connection, cancellationToken);
         var (session, dropped) = await ProbeAsync(connection, name, cancellationToken);
         var file = AgentActivityXeSession.TargetFile(name, isAwsRds);
         var step = AgentActivityXeSession.StepFor(session, file, loginNames);
@@ -112,6 +108,19 @@ internal static class DarlingAgentActivitySession
 
         public ValueTask DisposeAsync() => connection.DisposeAsync();
     }
+
+    /// <summary>The name and start time of the instance a connection reached (#14115).</summary>
+    internal static async Task<ServerEpoch.Stamp> InstanceStampAsync(SqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(AgentActivityXeSession.InstanceStampSql, connection) { CommandTimeout = 60 };
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0)
+            ? new ServerEpoch.Stamp(reader.IsDBNull(1) ? null : reader.GetDateTime(1), reader.GetString(0))
+            : default;
+    }
+
+    internal static Task DropAsync(SqlConnection connection, string sessionName, CancellationToken cancellationToken) =>
+        ExecuteAsync(connection, AgentActivityXeSession.BuildDropIfExistsSql(sessionName), cancellationToken);
 
     private static async Task<string?> InstanceNameAsync(SqlConnection connection, CancellationToken cancellationToken)
     {
