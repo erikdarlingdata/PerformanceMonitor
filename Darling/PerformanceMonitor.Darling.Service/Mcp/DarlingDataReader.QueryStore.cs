@@ -297,11 +297,11 @@ internal static partial class DarlingDataReader
     private const string QueryStoreTopTail = $$"""
         /* #10417: the text of every candidate key, resolved once for the whole set, not once for each row the page reaches.
            txt is the collect.query_store_text row by key (one row per query_id, where the collector lands text once the separate fetch
-           is on, and #14177: TextNotKept when that row is another statement's), and fb is the newest inline text collected inside the read's own window ($2 through $3) for the keys txt has none for,
+           is on), and fb is the newest inline text collected inside the read's own window ($2 through $3) for the keys txt has none for,
            which is where text lived before the cutover. Both are MATERIALIZED so each runs once. A key with neither stays NULL. */
         txt AS MATERIALIZED (
-            SELECT k.database_name, k.query_id, k.query_hash, {{QueryStoreTextStore.TextOfHashBefore}}k.query_hash{{QueryStoreTextStore.TextOfHashAfter}} AS t1
-            FROM (SELECT DISTINCT database_name, query_id, query_hash FROM ranked) AS k
+            SELECT k.database_name, k.query_id, x.query_hash, x.query_sql_text
+            FROM (SELECT DISTINCT database_name, query_id FROM ranked) AS k
             LEFT JOIN query_store_text AS x
                    ON x.server_id = $1
                   AND x.database_name = k.database_name
@@ -316,7 +316,7 @@ internal static partial class DarlingDataReader
             AND   s.collection_time > $2
             AND   s.collection_time <= $3
             AND   s.query_text IS NOT NULL
-            AND   (s.database_name, s.query_id) IN (SELECT database_name, query_id FROM txt WHERE t1 IS NULL)
+            AND   (s.database_name, s.query_id) IN (SELECT database_name, query_id FROM txt WHERE query_sql_text IS NULL)
             ORDER BY s.database_name, s.query_id, s.query_hash, s.collection_time DESC, s.collection_id DESC
         ),
         page AS (
@@ -353,17 +353,17 @@ internal static partial class DarlingDataReader
             /* #2150, #10417: the text is resolved in one place so the projection and the WAITFOR and self-statement tests below all read
                one t.query_text: the query_store_text row first, else the newest inline text (txt and fb above). A key with a NULL
                database or query id matches nothing in either, so its text is NULL. */
-            LEFT JOIN (
-                SELECT txt.database_name, txt.query_id, txt.query_hash, COALESCE(txt.t1, fb.query_text) AS query_text
-                FROM txt
-                LEFT JOIN fb
-                       ON fb.database_name = txt.database_name
-                      AND fb.query_id = txt.query_id
-                      AND fb.query_hash IS NOT DISTINCT FROM txt.query_hash
+            LEFT JOIN txt AS x
+                   ON x.database_name = r.database_name
+                  AND x.query_id = r.query_id
+            LEFT JOIN fb
+                   ON fb.database_name = r.database_name
+                  AND fb.query_id = r.query_id
+                  AND fb.query_hash IS NOT DISTINCT FROM r.query_hash
+            /* #14177: the hash is compared here and not in txt, so txt reads one row per id however many statements had the id. */
+            CROSS JOIN LATERAL (
+                SELECT COALESCE({{QueryStoreTextStore.TextOfHashBefore}}r.query_hash{{QueryStoreTextStore.TextOfHashAfter}}, fb.query_text) AS query_text
             ) AS t
-                   ON t.database_name = r.database_name
-                  AND t.query_hash IS NOT DISTINCT FROM r.query_hash
-                  AND t.query_id = r.query_id
             /* #6665: the monitor's own statement is left out here too, before the LIMIT, by the shared read-side predicate
                (QueryStoreSelfStatement): on Darling its row is stored, because the collector's drop tests an inline text column
                that the separate text fetch leaves empty, and the marker is only in the text resolved above. */

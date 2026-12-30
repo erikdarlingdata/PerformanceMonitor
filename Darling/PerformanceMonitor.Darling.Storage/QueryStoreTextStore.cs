@@ -65,7 +65,7 @@ public static class QueryStoreTextStore
     internal const string TextNotKeptSql = "'" + TextNotKept + "'";
 
     /// <summary>
-    /// With <see cref="TextOfHashAfter"/> around a statement's hash expression: the text of the <c>query_store_text</c> row <c>x</c>, or
+    /// With <see cref="TextOfHashAfter"/> around a statement's hash expression: the text of <c>x</c>, the <c>query_store_text</c> row of its id, or
     /// <see cref="TextNotKept"/> when the row belongs to another hash. A NULL hash on either side gives the stored text.
     /// </summary>
     internal const string TextOfHashBefore = "CASE WHEN x.query_hash <> ";
