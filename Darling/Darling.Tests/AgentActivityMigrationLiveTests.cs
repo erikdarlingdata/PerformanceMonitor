@@ -51,7 +51,7 @@ VALUES
     (1, '2030-01-01', 1, 's', {renamed}, 'old_name', 'login', 'h', '{AgentGrant.LoginName}', '', '', '', '', '', 'old_name', '', 0, 0),
     (2, '2030-01-02', 1, 's', {renamed}, 'old_name', 'login', 'h', '{AgentGrant.LoginName}', '', '', '', '', '', 'new_name', '', 0, 0)", ct);
 
-        Assert.Equal([new AgentLogin(renamed, "new_name"), new AgentLogin(fleet, "fleet_agent")], await AgentIdentityStore.ReadLoginsForServerAsync(store, 1, 30, ct));
+        Assert.Equal([new AgentLogin(renamed, "new_name"), new AgentLogin(fleet, "fleet_agent")], await AgentIdentityStore.ReadLoginsForServerAsync(store, 1, static (_, _) => Task.FromResult<string?>(null), 30, ct));
     }
 
     [Fact]
@@ -70,7 +70,7 @@ INSERT INTO collect.agent_permission_snapshots
     (collection_id, collection_time, server_id, server_name, identity_id, principal_name, identity_kind, grant_set_hash, row_type, database_name,
      permission_name, permission_state, class_desc, schema_name, object_name, column_name, major_id, minor_id)
 VALUES {string.Join(", ", rows.Select(r => $"({day}, '2030-01-{day:00}', 1, 's', {identity}, 'p', 'login', 'h', '{r.RowType}', '', '', '', '', '', '{r.Name}', '', 0, 0)"))}", ct);
-        async Task<AgentLogin?> LoginAsync(long identity) => (await AgentIdentityStore.ReadLoginsForServerAsync(store, 1, 30, ct)).SingleOrDefault(l => l.IdentityId == identity);
+        async Task<AgentLogin?> LoginAsync(long identity) => (await AgentIdentityStore.ReadLoginsForServerAsync(store, 1, (sid, _) => Task.FromResult(sid is [3] ? "agent_moved" : null), 30, ct)).SingleOrDefault(l => l.IdentityId == identity);
 
         await CaptureAsync(1, bySid, (AgentGrant.Principal, "0x01"), (AgentGrant.LoginName, "agent_renamed"));
         Assert.Equal("agent_renamed", (await LoginAsync(bySid))?.LoginName);
@@ -84,6 +84,10 @@ VALUES {string.Join(", ", rows.Select(r => $"({day}, '2030-01-{day:00}', 1, 's',
         await CaptureAsync(2, byName, (AgentGrant.Absent, ""));
         Assert.Null(await LoginAsync(bySid));
         Assert.Equal("named", (await LoginAsync(byName))?.LoginName);
+
+        /* That capture was of the earlier sid, so the name comes from the server. */
+        await AgentIdentityStore.MarkAsync(store, 1, "agent", AgentIdentity.Login, [3], "test", null, 30, ct);
+        Assert.Equal("agent_moved", (await LoginAsync(bySid))?.LoginName);
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

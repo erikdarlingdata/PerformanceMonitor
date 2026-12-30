@@ -31,7 +31,7 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>What the store knows of the registrations that share this one's session.</summary>
     /// <param name="Name">The instance's last-known name, null when no run has reported it.</param>
     /// <param name="Siblings">The other enabled registrations of that name that collect agent activity.</param>
-    /// <param name="MayShareUnknown">True when the name is not known and another registration has a marked login.</param>
+    /// <param name="MayShareUnknown">True when another registration has a marked login, and its name or this one's is not known.</param>
     private sealed record AgentActivityInstance(string? Name, IReadOnlyList<AgentActivitySibling> Siblings, bool MayShareUnknown);
 
     /// <summary>
@@ -41,8 +41,8 @@ public sealed partial class DarlingCollectorRunner
     private async Task<string?> EnsureAgentActivityAsync(ServerRuntime server, CollectorContext context, CancellationToken cancellationToken)
     {
         var instance = await ReadAgentActivityInstanceAsync(server.ServerId, cancellationToken);
-        var own = await AgentIdentityStore.ReadLoginsForServerAsync(_postgres, server.ServerId, CommandTimeoutSeconds, cancellationToken);
-        context.AgentLogins = await UnionOfAgentLoginsAsync(server.ServerId, own, instance.Siblings, cancellationToken);
+        var own = await ReadAgentLoginsAsync(server, server.ServerId, cancellationToken);
+        context.AgentLogins = await UnionOfAgentLoginsAsync(server, own, instance.Siblings, cancellationToken);
         context.AgentActivitySiblings = instance.Siblings.Where(static s => s.IsSameStart).Select(static s => s.ServerId).ToList();
         context.AgentLoginPeriods = AgentLoginPeriod.Parse(context.State.GetValueOrDefault(AgentActivityCollector.PeriodsStateKey));
         context.StoreTransactionWrite = (connection, transaction, token) => SaveAgentActivityBookmarkAsync(
@@ -110,20 +110,20 @@ public sealed partial class DarlingCollectorRunner
     /// and the one with the lowest server_id does when several have it.
     /// </summary>
     private async Task<IReadOnlyList<AgentLogin>> UnionOfAgentLoginsAsync(
-        int serverId, IReadOnlyList<AgentLogin> own, IReadOnlyList<AgentActivitySibling> siblings, CancellationToken cancellationToken)
+        ServerRuntime server, IReadOnlyList<AgentLogin> own, IReadOnlyList<AgentActivitySibling> siblings, CancellationToken cancellationToken)
     {
         var ownNames = own.Select(static l => l.LoginName).ToHashSet(StringComparer.Ordinal);
         var logins = new List<AgentLogin>();
-        foreach (var sibling in siblings.Append(new AgentActivitySibling(serverId, IsSameStart: true, LastFilter: null)).OrderBy(static s => s.ServerId))
+        foreach (var sibling in siblings.Append(new AgentActivitySibling(server.ServerId, IsSameStart: true, LastFilter: null)).OrderBy(static s => s.ServerId))
         {
-            if (sibling.ServerId == serverId)
+            if (sibling.ServerId == server.ServerId)
             {
                 logins.AddRange(own);
                 continue;
             }
 
             /* Two servers can report one name. Only the same start is surely the same instance, and rows are left to that one alone. */
-            var others = await AgentIdentityStore.ReadLoginsForServerAsync(_postgres, sibling.ServerId, CommandTimeoutSeconds, cancellationToken);
+            var others = await ReadAgentLoginsAsync(server, sibling.ServerId, cancellationToken);
             logins.AddRange(others
                 .Where(l => sibling.IsSameStart || !ownNames.Contains(l.LoginName))
                 .Select(static l => l with { StoredElsewhere = true }));
@@ -131,6 +131,11 @@ public sealed partial class DarlingCollectorRunner
 
         return logins.DistinctBy(static l => l.LoginName, StringComparer.Ordinal).ToList();
     }
+
+    /// <summary>The logins marked for one registration of the instance. A sid the newest capture did not find is looked up on the instance.</summary>
+    private Task<IReadOnlyList<AgentLogin>> ReadAgentLoginsAsync(ServerRuntime server, int serverId, CancellationToken cancellationToken) =>
+        AgentIdentityStore.ReadLoginsForServerAsync(
+            _postgres, serverId, (sid, token) => DarlingAgentActivitySession.LoginNameAsync(server.ConnectionString, sid, token), CommandTimeoutSeconds, cancellationToken);
 
     private async Task<AgentActivityInstance> ReadAgentActivityInstanceAsync(int serverId, CancellationToken cancellationToken)
     {
@@ -206,9 +211,11 @@ WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)");
         ServerEpoch.Stamp? StampOf(int id) => ServerEpoch.IdentityCarrierCollectors
             .Where(c => stamps.TryGetValue(id, out var known) && known.ContainsKey(c))
             .Select(c => (ServerEpoch.Stamp?)stamps[id][c]).FirstOrDefault();
-        if (StampOf(serverId) is not { } mine)
+        var stampOfThis = StampOf(serverId);
+        var mayShareUnknown = marked.Any(id => id != serverId && (stampOfThis is null || StampOf(id) is null));
+        if (stampOfThis is not { } mine)
         {
-            return new AgentActivityInstance(null, [], marked.Any(id => id != serverId));
+            return new AgentActivityInstance(null, [], mayShareUnknown);
         }
 
         var siblings = new List<AgentActivitySibling>();
@@ -220,10 +227,10 @@ WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)");
             }
         }
 
-        return new AgentActivityInstance(mine.Name, siblings, MayShareUnknown: false);
+        return new AgentActivityInstance(mine.Name, siblings, mayShareUnknown);
     }
 
-    /// <summary>Records which logins are in force from the session's current file on, when they changed. False when the session does not run.</summary>
+    /// <summary>Records which logins are in force from now on, when they changed. False when the session does not run.</summary>
     private async Task<bool> SaveAgentLoginPeriodsAsync(ServerRuntime server, CollectorContext context, CancellationToken cancellationToken)
     {
         var isDue = AgentLoginPeriod.NeedsPeriod(context.AgentLoginPeriods, context.AgentLogins);
@@ -233,17 +240,17 @@ WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)");
             return true;
         }
 
-        var file = context.AlwaysOnSessionName is { } session
-            ? await DarlingAgentActivitySession.CurrentFileAsync(server.ConnectionString, session, cancellationToken)
+        var position = context.AlwaysOnSessionName is { } session
+            ? await DarlingAgentActivitySession.CurrentPositionAsync(server.ConnectionString, session, cancellationToken)
             : null;
-        if (isDue && (file is not null || isOwnSession))
+        if (isDue && (position is not null || isOwnSession))
         {
-            context.AgentLoginPeriods = AgentLoginPeriod.With(context.AgentLoginPeriods, context.AgentLogins, file);
+            context.AgentLoginPeriods = AgentLoginPeriod.With(context.AgentLoginPeriods, context.AgentLogins, position);
             await SaveAgentActivityStateAsync(
                 server.ServerId, context, new() { [AgentActivityCollector.PeriodsStateKey] = AgentLoginPeriod.Serialize(context.AgentLoginPeriods) }, cancellationToken);
         }
 
-        return file is not null;
+        return position is not null;
     }
 
     /// <summary>The rows without the events that another registration of the instance has stored.</summary>

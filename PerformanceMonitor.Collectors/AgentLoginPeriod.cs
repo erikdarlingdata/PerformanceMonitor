@@ -15,11 +15,15 @@ using System.Text.Json;
 
 namespace PerformanceMonitor.Collectors;
 
+/// <summary>The number of the file a session writes to, and the server's UTC time (#14086).</summary>
+public sealed record AgentSessionPosition(long File, DateTime TimeUtc);
+
 /// <summary>
-/// The marked logins in force from one session file on (#14086). A login's name can change hands, so an event is mapped by the logins of
-/// the file that holds it. <paramref name="FromFile"/> is the number in that file's name, and 0 is every file before the next period.
+/// The marked logins in force from one session file on (#14086), because a login's name and mark can change hands. <paramref name="FromFile"/>
+/// is the number in the file's name, and 0 is every file before the next period. <paramref name="FromTimeUtc"/> is set when the file also
+/// holds events from before the period.
 /// </summary>
-public sealed record AgentLoginPeriod(long FromFile, IReadOnlyList<AgentLogin> Logins)
+public sealed record AgentLoginPeriod(long FromFile, IReadOnlyList<AgentLogin> Logins, DateTime? FromTimeUtc = null)
 {
     public static string Serialize(IReadOnlyList<AgentLoginPeriod> periods) => JsonSerializer.Serialize(periods);
 
@@ -43,20 +47,34 @@ public sealed record AgentLoginPeriod(long FromFile, IReadOnlyList<AgentLogin> L
         return long.TryParse(name.AsSpan(name.LastIndexOf('_') + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : null;
     }
 
-    /// <summary>True when <paramref name="logins"/> are not the newest period's, so a period that starts at the current file is due.</summary>
+    /// <summary>True when <paramref name="logins"/> are not the newest period's, so a new period is due.</summary>
     public static bool NeedsPeriod(IReadOnlyList<AgentLoginPeriod> periods, IReadOnlyList<AgentLogin> logins)
     {
         ArgumentNullException.ThrowIfNull(periods);
         return periods.Count == 0 || !periods[^1].Logins.SequenceEqual(logins);
     }
 
-    /// <summary>The periods with <paramref name="logins"/> in force from <paramref name="currentFile"/> on.</summary>
-    public static IReadOnlyList<AgentLoginPeriod> With(IReadOnlyList<AgentLoginPeriod> periods, IReadOnlyList<AgentLogin> logins, long? currentFile)
+    /// <summary>
+    /// The periods with <paramref name="logins"/> in force from <paramref name="current"/> on. Other names replace the session, which starts
+    /// a file. The same names under other marks leave it running, so that period starts at a time inside the file.
+    /// </summary>
+    public static IReadOnlyList<AgentLoginPeriod> With(IReadOnlyList<AgentLoginPeriod> periods, IReadOnlyList<AgentLogin> logins, AgentSessionPosition? current)
     {
         ArgumentNullException.ThrowIfNull(periods);
-        return periods.Count == 0 ? [new(0, logins)]
-            : currentFile is not { } file ? periods
-            : [.. periods.Where(p => p.FromFile < file), new(file, logins)];
+        if (periods.Count == 0)
+        {
+            return [new(0, logins)];
+        }
+
+        if (current is not { } position)
+        {
+            return periods;
+        }
+
+        var isSameSession = periods[^1].Logins.Select(static l => l.LoginName).ToHashSet(StringComparer.Ordinal).SetEquals(logins.Select(static l => l.LoginName));
+        return isSameSession
+            ? [.. periods.Where(p => p.FromFile <= position.File), new(position.File, logins, position.TimeUtc)]
+            : [.. periods.Where(p => p.FromFile < position.File), new(position.File, logins)];
     }
 
     /// <summary>The periods an unread file can still need, given the file a read reached.</summary>
@@ -65,7 +83,7 @@ public sealed record AgentLoginPeriod(long FromFile, IReadOnlyList<AgentLogin> L
         ArgumentNullException.ThrowIfNull(periods);
         var number = FileNumber(file) ?? 0;
         var first = 0;
-        for (var i = 1; i < periods.Count && periods[i].FromFile <= number; i++)
+        for (var i = 1; i < periods.Count && (periods[i].FromFile < number || (periods[i].FromFile == number && periods[i].FromTimeUtc is null)); i++)
         {
             first = i;
         }
@@ -73,16 +91,37 @@ public sealed record AgentLoginPeriod(long FromFile, IReadOnlyList<AgentLogin> L
         return periods.Skip(first).ToList();
     }
 
-    /// <summary>
-    /// The logins to map a file's events with. A name that the file's own period lacks comes from the next period that has it, because the
-    /// session can get a name, through another registration, before this one records it.
-    /// </summary>
-    public static IReadOnlyList<AgentLogin> LoginsFor(IReadOnlyList<AgentLoginPeriod> periods, string file, IReadOnlyList<AgentLogin> current)
+    /// <summary>The index of the period an event belongs to. An event can reach a later file than the one its period ended in.</summary>
+    public static int IndexFor(IReadOnlyList<AgentLoginPeriod> periods, string file, DateTime eventTimeUtc)
     {
-        var logins = new List<AgentLogin>();
-        foreach (var next in From(periods, file).Select(static p => p.Logins).Append(current))
+        ArgumentNullException.ThrowIfNull(periods);
+        var number = FileNumber(file) ?? 0;
+        var index = periods.Count - 1;
+        while (index > 0 && (periods[index].FromFile > number || periods[index].FromTimeUtc > eventTimeUtc))
         {
-            logins.AddRange(next.Where(l => !logins.Any(known => string.Equals(known.LoginName, l.LoginName, StringComparison.OrdinalIgnoreCase))).ToList());
+            index--;
+        }
+
+        return Math.Max(index, 0);
+    }
+
+    /// <summary>
+    /// The logins to map a file's events of one period with. A name that the period lacks comes from the next period that has it, because the
+    /// session can get a name, through another registration, before this one records it. For the same reason a login another registration
+    /// stores is this one's when a later period of the file says so, and a row that both read is stored once.
+    /// </summary>
+    public static IReadOnlyList<AgentLogin> LoginsFor(IReadOnlyList<AgentLoginPeriod> periods, int index, string file, IReadOnlyList<AgentLogin> current)
+    {
+        var number = FileNumber(file) ?? 0;
+        var unread = periods.Skip(index).ToList();
+        var own = unread.Where(p => p.FromFile <= number).SelectMany(static p => p.Logins).Where(static l => !l.StoredElsewhere).ToList();
+        var logins = new List<AgentLogin>();
+        foreach (var next in unread.Select(static p => p.Logins).Append(current))
+        {
+            logins.AddRange(next
+                .Where(l => !logins.Any(known => string.Equals(known.LoginName, l.LoginName, StringComparison.OrdinalIgnoreCase)))
+                .Select(l => l.StoredElsewhere ? own.Find(o => o.LoginName == l.LoginName) ?? l : l)
+                .ToList());
         }
 
         return logins;

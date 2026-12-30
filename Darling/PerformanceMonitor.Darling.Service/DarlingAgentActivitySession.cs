@@ -83,13 +83,26 @@ internal static class DarlingAgentActivitySession
         return lastFilters.Skip(1).Any(f => !string.IsNullOrEmpty(f) && Against(f) is null) ? null : Against(lastFilters.Count > 0 ? lastFilters[0] : null);
     }
 
-    /// <summary>The number of the file the running session writes to, or null when it does not run.</summary>
-    internal static async Task<long?> CurrentFileAsync(string connectionString, string sessionName, CancellationToken cancellationToken)
+    /// <summary>The name of the login that has a sid, or null when the instance has none.</summary>
+    internal static async Task<string?> LoginNameAsync(string connectionString, byte[] sid, CancellationToken cancellationToken)
     {
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = CatalogCommand(connection, AgentActivityXeSession.CurrentFileSql, sessionName);
-        return AgentLoginPeriod.FileNumber(await command.ExecuteScalarAsync(cancellationToken) as string);
+        await using var command = new SqlCommand(AgentActivityXeSession.LoginNameSql, connection) { CommandTimeout = 60 };
+        command.Parameters.Add(new SqlParameter("@sid", SqlDbType.VarBinary, 85) { Value = sid });
+        return await command.ExecuteScalarAsync(cancellationToken) as string;
+    }
+
+    /// <summary>The file the running session writes to and the server's time, or null when it does not run.</summary>
+    internal static async Task<AgentSessionPosition?> CurrentPositionAsync(string connectionString, string sessionName, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = CatalogCommand(connection, AgentActivityXeSession.CurrentPositionSql, sessionName);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) && AgentLoginPeriod.FileNumber(reader.GetString(0)) is { } file
+            ? new AgentSessionPosition(file, reader.GetDateTime(1))
+            : null;
     }
 
     private static SqlCommand CatalogCommand(SqlConnection connection, string sql, string sessionName)

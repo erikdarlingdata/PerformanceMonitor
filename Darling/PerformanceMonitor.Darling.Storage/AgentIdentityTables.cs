@@ -369,20 +369,23 @@ LIMIT 200");
     }
 
     /// <summary>
-    /// The marked logins under the name the newest capture found for each, or the marked name when no capture tells. A mark by sid is left
-    /// out when that capture did not find the sid, because a login of the marked name is then another one. A mark for the server wins over
-    /// a fleet mark of the same login. A contained user is not a login and is left out.
+    /// The marked logins, not contained users, under the name the newest capture found, or else the marked name. A sid that capture did not
+    /// find can be newer than it, so <paramref name="nameOfSid"/> gives its name, and with none the mark is left out: a login of the marked
+    /// name is another one. A mark for the server wins over a fleet mark of the same login.
     /// </summary>
-    public static async Task<IReadOnlyList<AgentLogin>> ReadLoginsForServerAsync(NpgsqlDataSource store, int serverId, int timeoutSeconds, CancellationToken cancellationToken)
+    public static async Task<IReadOnlyList<AgentLogin>> ReadLoginsForServerAsync(
+        NpgsqlDataSource store, int serverId, Func<byte[], CancellationToken, Task<string?>> nameOfSid, int timeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(nameOfSid);
         await using var command = store.CreateCommand(@"
 SELECT ai.identity_id,
        CASE
            /* The capture is of the sid the mark had before. */
            WHEN ai.sid IS NOT NULL AND c.sid <> '0x' || upper(encode(ai.sid, 'hex')) THEN ai.principal_name
            ELSE COALESCE(c.login_name, ai.principal_name)
-       END AS login_name
+       END AS login_name,
+       CASE WHEN c.is_absent THEN ai.sid END AS absent_sid
 FROM config.agent_identities AS ai
 CROSS JOIN LATERAL
 (
@@ -402,7 +405,6 @@ CROSS JOIN LATERAL
 ) AS c
 WHERE ai.kind = $3
 AND   (ai.server_id = $1 OR ai.server_id IS NULL)
-AND   NOT (ai.sid IS NOT NULL AND c.is_absent)
 ORDER BY ai.server_id NULLS LAST, ai.identity_id");
         command.CommandTimeout = timeoutSeconds;
         command.Parameters.AddWithValue(serverId);
@@ -410,11 +412,22 @@ ORDER BY ai.server_id NULLS LAST, ai.identity_id");
         command.Parameters.AddWithValue(AgentIdentity.Login);
         command.Parameters.AddWithValue(AgentGrant.Principal);
         command.Parameters.AddWithValue(AgentGrant.Absent);
-        var logins = new List<AgentLogin>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        var marks = new List<(long IdentityId, string LoginName, byte[]? AbsentSid)>();
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            logins.Add(new AgentLogin(reader.GetInt64(0), reader.GetString(1)));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                marks.Add((reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetFieldValue<byte[]>(2)));
+            }
+        }
+
+        var logins = new List<AgentLogin>();
+        foreach (var (identityId, loginName, absentSid) in marks)
+        {
+            if ((absentSid is null ? loginName : await nameOfSid(absentSid, cancellationToken)) is { } name)
+            {
+                logins.Add(new AgentLogin(identityId, name));
+            }
         }
 
         return logins.DistinctBy(static l => l.LoginName).ToList();
