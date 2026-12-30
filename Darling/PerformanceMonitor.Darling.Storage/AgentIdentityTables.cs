@@ -147,7 +147,7 @@ RETURNING identity_id");
     /// <summary>
     /// The logins seen since <paramref name="sinceUtc"/> with an agent-like program name (<see cref="AgentProgramPatterns"/>), without
     /// the marked logins and contained users. Once a capture finds a mark's sid under another name, the marked name counts only for older samples.
-    /// A contained user's mark counts only for samples of a database that holds the user, under the names captures found there, because another database can have its own user of that name.
+    /// A contained user's mark counts per database, under the names captures found there. Where no capture could look for the user, the marked name counts.
     /// With <paramref name="unrecordedOnly"/> a login that has an alert mark is left out too. It reads <c>query_snapshots</c>, because
     /// <c>session_stats</c> stores no login.
     /// </summary>
@@ -265,6 +265,17 @@ marked AS MATERIALIZED
               WHERE n.server_id = $1
               AND   n.identity_id = h.identity_id
           )
+),
+/* The databases where a capture looked for a contained user and found it or did not. An unread database is not one. */
+evidence AS MATERIALIZED
+(
+    SELECT DISTINCT
+           e.identity_id,
+           e.database_name
+    FROM collect.agent_permission_snapshots AS e
+    WHERE e.server_id = $1
+    AND   e.identity_kind = $9
+    AND   e.row_type IN ($8, $10)
 )
 SELECT DISTINCT ON (q.login_name) q.login_name, q.program_name, q.collection_time, NULLIF(q.database_name, '')
 FROM collect.query_snapshots AS q
@@ -279,6 +290,22 @@ AND   NOT EXISTS
           WHERE (m.database_name IS NULL OR q.database_name = m.database_name)
           AND   (q.login_name = m.current_name
                  OR (q.login_name = m.principal_name AND (m.named_at IS NULL OR q.collection_time <= m.named_at)))
+      )
+AND   NOT EXISTS
+      (
+          SELECT 1
+          FROM config.agent_identities AS ai
+          WHERE ai.kind = $9
+          AND   (ai.server_id = $1 OR ai.server_id IS NULL)
+          AND   ai.principal_name = q.login_name
+          AND   q.database_name <> ''
+          AND   NOT EXISTS
+                (
+                    SELECT 1
+                    FROM evidence AS e
+                    WHERE e.identity_id = ai.identity_id
+                    AND   e.database_name = q.database_name
+                )
       )
 AND   NOT ($5 AND EXISTS
       (
