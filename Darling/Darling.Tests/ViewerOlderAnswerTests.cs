@@ -1722,12 +1722,35 @@ public sealed class ViewerOlderAnswerTests
 
             picker.Value = TimeRangeSpec.FixedRange(Day.AddDays(days), Day.AddDays(++days));
             tab.ShowPickedChoice();
-            Assert.All(here, texts => Assert.Equal((texts.Grids[0].Name, true, "", false),
-                (texts.Grids[0].Name, EmptyState.IsShowingLoading(texts.Grids[0]), texts.Note!.Text, texts.Banner?.Visibility == Visibility.Visible)));
+            Assert.All(here, texts => Assert.Equal((texts.Grids[0].Name, true, false, false),
+                (texts.Grids[0].Name, EmptyState.IsShowingLoading(texts.Grids[0]), texts.Note!.Text == "note", texts.Banner?.Visibility == Visibility.Visible)));
             left.RemoveAll(here.Contains);
         }
 
         Assert.Empty(left);
+        return Task.CompletedTask;
+    });
+
+    /// <summary>#14126: an answer with no rows hides its grid and leaves its note, so the note says that the next range is being read.</summary>
+    [Theory]
+    [InlineData("PgWaitStatsGrid", "PgWaitStatsGridHost", "PgWaitsNote")]
+    [InlineData("PgBouncerPoolsGrid", "PgBouncerContent", "PgBouncerNote")]
+    public void AnotherRange_SaysLoadingInTheNote_WhenTheGridIsHidden(string gridName, string hostName, string noteName) => RunThemed(() =>
+    {
+        var server = new DarlingServer(31, "older-answer.invalid", "older-answer", true, null, engineKind: MonitoredEngineKind.AuroraPostgres);
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), server) { SlowLoadSink = _ => { } };
+        var grid = (DataGrid)tab.FindName(gridName);
+        ((TabControl)tab.FindName("InnerTabs")).SelectedItem = ((TabControl)tab.FindName("InnerTabs")).Items.OfType<TabItem>().Single(page => IsOn(page, grid));
+        var note = (TextBlock)tab.FindName(noteName);
+        tab.ShowPickedChoice();
+        grid.ItemsSource = Array.Empty<object>();
+        ((FrameworkElement)tab.FindName(hostName)).Visibility = Visibility.Collapsed;
+        note.Text = "No rows in this window.";
+
+        ((TimeRangePicker)tab.FindName("RangePicker")).Value = TimeRangeSpec.FixedRange(Day, Day.AddDays(1));
+        tab.ShowPickedChoice();
+
+        Assert.Equal(EmptyState.LoadingText, note.Text);
         return Task.CompletedTask;
     });
 
@@ -1743,6 +1766,7 @@ public sealed class ViewerOlderAnswerTests
     [InlineData("ProcedureStatsGrid", "ProcStatsLeftOutBanner", true)]
     [InlineData("SchedulerIssuesGrid", "SystemEventsTruncationBanner", true)]
     [InlineData("DeadlockGrid", "LockWaitTrendTruncationBanner", false)]
+    [InlineData("LatchStatsGrid", "LatchStatsTruncationBanner", false)]
     public void AnotherRange_TakesTheBannerOfASqlServerGrid(string gridName, string bannerName, bool goes) => RunThemed(() =>
     {
         var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };

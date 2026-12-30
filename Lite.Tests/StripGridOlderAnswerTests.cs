@@ -1587,11 +1587,32 @@ VALUES ($1, $2, $3, 'StripGridServer', 'TestDb', 1, 1, 'Regular', $2, 1, 1000, 2
         Assert.Equal(new[] { (1, 4) }, ((TimeRangeSlicerControl)tab.FindName("QueryStoreSlicer")).DrawnRuns); // the store holds no run, so the last row ends it
     });
 
+    /// <summary>#14126: a pick stops the read of the range before, whose banner must not come back over a grid that says "Loading...".</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ABannerOfAStoppedRead_StaysAway(bool stopped) => WithTabAsync(async tab =>
+    {
+        var banner = (TextBlock)tab.FindName("SchedulerIssuesWindowTruncatedBanner");
+        var floor = new TaskCompletionSource<DateTime?>();
+        using var pass = new CancellationTokenSource();
+        ReadScope.Enter(pass.Token);
+        var older = (Task)Call(tab, "RefreshWindowTruncatedBannerAsync", QueryWindowRelation.SystemHealthEvents, banner, Day, Day.AddDays(2),
+            null, true, true, null, floor.Task, CancellationToken.None)!;
+
+        if (stopped) await pass.CancelAsync();
+        floor.SetResult(Day.AddDays(1));
+        await older;
+
+        Assert.Equal(stopped ? Visibility.Collapsed : Visibility.Visible, banner.Visibility);
+    });
+
     /// <summary>#14126: another range takes the banner of a grid with its rows. A chart keeps its lines, so its banner stays.</summary>
     [Theory]
     [InlineData("QueryStatsGrid", "QueryStatsWindowTruncatedBanner", true)]
     [InlineData("SchedulerIssuesGrid", "SchedulerIssuesWindowTruncatedBanner", true)]
     [InlineData("DeadlockGrid", "LockWaitTrendTruncationBanner", false)]
+    [InlineData("LatchStatsGrid", "LatchStatsWindowTruncatedBanner", false)]
     public async Task AnotherRange_TakesTheBannerOfTheGrid(string gridName, string bannerName, bool goes) => await WithTabAsync(tab =>
     {
         var show = typeof(ServerTab).GetMethod("ShowPickedChoice", Private)!;
