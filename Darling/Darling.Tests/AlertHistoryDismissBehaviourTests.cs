@@ -78,7 +78,10 @@ public sealed class AlertHistoryDismissBehaviourTests
         string[] expected = ["Sales Reporting (sql-a.example.com)", "Sales Reporting (sql-b.example.com)", "Billing", "Sales Reporting"];
         var r = Run("sharedNames");
         Assert.Equal(4, r.GetProperty("rowsBeforeFleet").GetInt32());
+        Assert.Equal(0, r.GetProperty("typedBeforeFleet").GetInt32());
+        Assert.Equal(["Sales Reporting (sql-b.example.com)"], Texts(r.GetProperty("typedEarly")));
         Assert.Equal(expected, Texts(r.GetProperty("servers")));
+        Assert.Equal(expected, Texts(r.GetProperty("exported")));
         Assert.Equal(["Sales Reporting", "Sales Reporting", "Billing", "Sales Reporting"], Texts(r.GetProperty("triage")));
         Assert.Equal(["Sales Reporting (sql-b.example.com)"], Texts(r.GetProperty("filtered")));
         Assert.Equal(expected, Texts(r.GetProperty("requests")));

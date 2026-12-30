@@ -43,7 +43,7 @@ public partial class MainWindow : Window
 
     private Dictionary<int, (string Name, string Address)> RegisteredServers() => _serverManager.GetAllServers()
         .GroupBy(RemoteCollectorService.GetServerId)
-        .ToDictionary(g => g.Key, g => (g.First().DisplayName, RemoteCollectorService.GetServerNameForStorage(g.First())));
+        .ToDictionary(g => g.Key, g => (g.First().DisplayNameWithIntent, RemoteCollectorService.GetServerNameForStorage(g.First())));
 
     /// <summary>
     /// Seeds <see cref="_engineEditions"/> with every server's stored edition. MainWindow_Loaded awaits it after the

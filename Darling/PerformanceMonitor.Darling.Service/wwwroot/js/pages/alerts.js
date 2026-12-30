@@ -54,7 +54,7 @@ function stateOrRaw(a, key) {
 
 const ALERT_COLUMNS = [
   { key: "alert_time", label: "Time", format: "time" },
-  { key: "server_name", label: "Server", display: (a) => shownServer(a) || null },
+  { key: "server_name", label: "Server", sortValue: shownServer, display: (a) => shownServer(a) || null, copyValue: shownServer },
   { key: "metric_name", label: "Alert Type" },
   { key: "severity", label: "Severity", sortValue: (a) => (a.severity == null ? null : (SEVERITY_RANK[a.severity] ?? 9)), render: (a) => severityCell(a) },
   { key: "current_value", label: "Value", format: "num1", display: (a) => alertValueText(a, "current_value", bareNumber), copyValue: (a) => stateOrRaw(a, "current_value") },
@@ -574,10 +574,11 @@ function matchesServerText(row, q) {
   return [row.server_name, shownServer(row)].some((s) => String(s || "").toLowerCase().includes(q));
 }
 
-/* The fleet cards can land after the table is drawn. The rows whose server text they change are built again, the others keep their nodes. */
+/* The fleet cards can land after the table is drawn. The rows whose server text they change are built again, the others keep their nodes.
+   With no table, a server search that found nothing is matched again. */
 function redrawSharedNames(state) {
-  if (!state.tbody) return;
-  for (const [key, tr] of state.rowMap) {
+  if (!state.alerts.length) return;
+  for (const [key, tr] of state.rowMap || []) {
     const row = gridRowOf(tr);
     if (!row || shownServer(row) === row.server_name) continue;
     tr.remove();
@@ -818,7 +819,7 @@ const INVESTIGATION_HOURS = 168;
 
 const INVESTIGATION_COLUMNS = [
   { key: "opened_at", label: "Opened", format: "time" },
-  { key: "server_name", label: "Server", display: (r) => shownServer(r) || null },
+  { key: "server_name", label: "Server", sortValue: shownServer, display: (r) => shownServer(r) || null, copyValue: shownServer },
   { key: "family", label: "Family" },
   { key: "state", label: "State" },
   { key: "alert_count", label: "Alerts" },
