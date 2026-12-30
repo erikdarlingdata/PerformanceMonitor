@@ -806,4 +806,4 @@ A test class is a file whose name ends in `Tests.cs`.
 
 ---
 
-Generated from commit `c35457283b`. To refresh it, run `python tools/codemap/codemap.py`.
+Generated from commit `2daf666ed3`. To refresh it, run `python tools/codemap/codemap.py`.
