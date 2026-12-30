@@ -18,6 +18,7 @@ namespace Darling.Tests.FrontDoor;
 /// server, and every other tool is in exactly one class (store-required, any one store, or every store). A tool added later is in none until
 /// someone puts it in one, and this fails on it, so a new write cannot be fanned out and a new read cannot be sent to a guessed store.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class DarlingFrontDoorCensusTests
 {
     private static bool TakesServerName(ModelContextProtocol.Server.McpServerTool tool) =>

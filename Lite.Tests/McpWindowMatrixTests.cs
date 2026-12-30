@@ -38,6 +38,7 @@ namespace PerformanceMonitorLite.Tests;
 /// these windows does not error. A tool that breaks the contract is listed in <see cref="ExemptTools"/> with its
 /// reason; a listed tool that now passes fails the test, so a fix deletes its row.</para>
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpWindowMatrixTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
     private static readonly string ServerName = McpReadToolBudgetTests.ServerName;

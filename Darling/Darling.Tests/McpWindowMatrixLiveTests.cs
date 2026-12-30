@@ -393,6 +393,7 @@ VALUES ($1, 'TenantDb00', 100, 'dbo', 'Orders', 'U', $2, 'baseline', 'baseline',
 /* Shares the gap-cache collection with the other regressions tests, as QueryStoreRegressionsRetentionCauseLiveTests does: the
    gate's cadence check reads a process-wide cache. */
 [Collection("gap-cache-serial")]
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStore>
 {
     private readonly McpWindowMatrixStore _store;

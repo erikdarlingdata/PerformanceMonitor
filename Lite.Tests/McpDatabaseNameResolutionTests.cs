@@ -39,6 +39,7 @@ namespace PerformanceMonitorLite.Tests;
 /// longer than the lookup's deadline, and every class that reads through that one lock queues behind it while it does.</para>
 /// </summary>
 [Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpDatabaseNameResolutionTests : IClassFixture<SharedDuckDbFixture>, IAsyncDisposable
 {
     private const string Listed = "DbnListedSrv";

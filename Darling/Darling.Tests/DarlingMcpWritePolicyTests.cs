@@ -35,6 +35,7 @@ namespace Darling.Tests;
 /// every served tool carries the read-only or destructive annotation hint. The pure cases run over the REAL
 /// served tool set; the wired cases drive the real pipeline through a <see cref="TestServer"/>.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class DarlingMcpWritePolicyTests
 {
     internal const string Token = "write-gate-token-value";
