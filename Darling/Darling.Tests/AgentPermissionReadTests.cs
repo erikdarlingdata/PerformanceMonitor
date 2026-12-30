@@ -10,6 +10,8 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Threading;
 using Npgsql;
 using PerformanceMonitor.Collectors;
@@ -120,11 +122,43 @@ VALUES ($1, $2, $3, $4, $5, 'agent', 'login', 'h', 'login_enabled', '', '', '', 
         Assert.True((bool)(await ChangesAsync(store, ct, hours: 8760))["starts_before_retention"]!);
         Assert.Equal("unavailable", (string?)(await ChangesAsync(store, ct, hours: 8760, asOfDays: -1))["status"]);
     });
+
+    [Fact]
+    public Task AnUnmarkedIdentityWithNoCaptureLeft_IsNotAnsweredAsEmpty_ForAWindowOlderThanTheRetention() => RunAsync(async (store, connection, ct) =>
+    {
+        var id = await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        await AddCaptureAsync(connection, ct, id);
+        await DarlingMcpAgentIdentityTools.UnmarkAsync(store, id, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.agent_permission_snapshots");
+
+        foreach (var identity in new long?[] { null, id })
+        {
+            var old = await ChangesAsync(store, ct, identity, hours: 8760, asOfDays: 10);
+            Assert.Equal("unavailable", (string?)old["status"]);
+            Assert.Contains("may be deleted", (string?)old["message"], StringComparison.Ordinal);
+            Assert.Equal("empty", (string?)(await ChangesAsync(store, ct, identity))["status"]);
+        }
+    });
 }
 
 /// <summary>#14040: the Viewer's Agent Identities tab.</summary>
 public sealed class AgentIdentitiesTabTests
 {
+    [Theory]
+    [InlineData(1, "No grant is stored.")]
+    [InlineData(101, "No grant is stored for the identities shown.")]
+    public void AnEmptyGrantList_SpeaksOnlyForTheIdentitiesShown_WhenTheListIsCut(long identityCount, string expected) => StaTestThread.Run(() =>
+    {
+        var server = new AgentIdentityServer(1, "first");
+        var uncaptured = new AgentIdentityPermissions(
+            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", null, null, false, 0, [], []);
+        var tab = new AgentIdentitiesTab();
+        tab.Show(new AgentIdentitiesRead([server], new AgentPermissionsRead(identityCount, identityCount, true, [uncaptured]), [], []), server);
+
+        var texts = Assert.IsType<Grid>(tab.GrantsGrid.Parent).Children.OfType<TextBlock>().Where(static t => t.Visibility == Visibility.Visible).Select(static t => t.Text);
+        Assert.Contains(expected, texts);
+    });
+
     [Fact]
     public void PickingAServerWhoseReadFails_LeavesNoRowsOfTheLastOne() => StaTestThread.Run(() =>
     {

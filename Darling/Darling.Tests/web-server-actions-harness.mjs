@@ -127,11 +127,12 @@ try {
   /* The Agent Identities tab (#14040): what each table is given, and that a picked server narrows the next read. */
   scenarios.agentIdentities = async () => {
     const urls = [];
+    let answerSecond;
     const grant = { row_type: "database_role", description: "database role db_owner in database app", database_name: "app", administrative: true };
     const seen = { server_name: "SRV1", principal_name: "agent", identity_id: 41 };
     globalThis.fetch = async (url) => {
       urls.push(String(url));
-      const body = {
+      const answer = {
         days: 30, servers: [{ server_id: 7, server_name: "SRV1" }], mark_count: 1, captured: urls.length === 1, identity_count: 2,
         identities: [
           { ...seen, capture_time: "2026-03-02T12:00:00Z", absent: false, grant_count: 5, grants_truncated: true, grants: [grant], unread_count: 2,
@@ -141,8 +142,12 @@ try {
         changes: [{ ...seen, ...grant, change: "appeared", capture_time: "2026-03-02T12:00:00Z", previous_capture_time: null }],
         alerts: [{ server_name: "SRV1", metric_name: "Agent Administrative Grant", sent: true, muted: false }],
       };
-      return { status: 200, ok: true, text: async () => JSON.stringify(body), headers: { get: () => "application/json" } };
+      if (urls.length === 2) await new Promise((r) => { answerSecond = r; });
+      /* The third answer is a cut list whose shown identity has no capture. */
+      if (urls.length === 3) Object.assign(answer, { captured: true, identity_count: 101, identities: [answer.identities[1]] });
+      return { status: 200, ok: true, text: async () => JSON.stringify(answer), headers: { get: () => "application/json" } };
     };
+    const tables = () => body.every((n) => n.className === "stub-table").length;
     const page = await import(pathToFileURL(path.join(scratch, "pages", "admin-agent-identities.js")).href);
     const tab = { ...ctx, repaint: () => page.buildAgentIdentities(body, ++generation, tab) };
     await tab.repaint();
@@ -151,9 +156,18 @@ try {
     out.covered = { ...globalThis.emptyTexts };
     const select = body.every((n) => n.tag === "select")[0];
     select.value = "7";
-    for (const fn of select.listeners.change) await fn({});
+    out.tablesBefore = tables();
+    const picked = select.listeners.change.map((fn) => fn({}));
+    await settle();
+    out.tablesWhileWaiting = tables();
+    out.pickedWhileWaiting = body.every((n) => n.tag === "select").map((n) => n.value);
+    answerSecond();
+    await Promise.all(picked);
+    out.tablesAfter = tables();
     out.uncaptured = globalThis.emptyTexts.changes;
     out.urls = urls.map((u) => u.slice(u.indexOf("/api/")));
+    await tab.repaint();
+    out.cutGrants = globalThis.emptyTexts.grants;
   };
   await scenarios[scenario]();
   console.log(JSON.stringify(out));

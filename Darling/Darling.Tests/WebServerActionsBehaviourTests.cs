@@ -74,6 +74,10 @@ public sealed class WebServerActionsBehaviourTests
         Assert.Equal("No capture is stored yet, so changes are unknown.", page.GetProperty("uncaptured").GetString());
         Assert.Contains("only part of the grants", page.GetProperty("cut").GetString(), StringComparison.Ordinal);
         Assert.Equal(["/api/agent-identities", "/api/agent-identities?server_id=7"], page.GetProperty("urls").EnumerateArray().Select(static u => u.GetString()!));
+        Assert.Equal((4, 0, 4), (page.GetProperty("tablesBefore").GetInt32(), page.GetProperty("tablesWhileWaiting").GetInt32(), page.GetProperty("tablesAfter").GetInt32()));
+        Assert.Equal("7", Assert.Single(page.GetProperty("pickedWhileWaiting").EnumerateArray()).GetString());
+        Assert.Equal("No grant is stored.", page.GetProperty("covered").GetProperty("grants").GetString());
+        Assert.Equal("No grant is stored for the identities shown.", page.GetProperty("cutGrants").GetString());
     }
 
     /// <summary>
