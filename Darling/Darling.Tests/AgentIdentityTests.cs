@@ -393,18 +393,23 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
 
         public List<(DateTime At, AlertOutcome Outcome)> Sent { get; } = [];
 
+        private static AlertDelivery ByEmail(AlertChannelOutcome outcome) => AlertDelivery.FromFanout(
+            new EmailFanoutResult(
+                EmailOutcome: outcome, SendError: null, WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+            muted: false, trayChannelPresent: false);
+
         public Task DeliverAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) => DeliverAndReportAsync(outcome, cancellationToken);
 
         public Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default)
         {
             if (_lastSent.TryGetValue(outcome.MetricName, out var last) && harness.Now - last < TimeSpan.FromMinutes(cooldownMinutes))
             {
-                return Task.FromResult<AlertDelivery?>(AlertDelivery.FromLegacyStoredColumns(false, AlertDelivery.ChannelThrottled, null));
+                return Task.FromResult<AlertDelivery?>(ByEmail(AlertChannelOutcome.Throttled));
             }
 
             _lastSent[outcome.MetricName] = harness.Now;
             Sent.Add((harness.Now, outcome));
-            return Task.FromResult<AlertDelivery?>(AlertDelivery.FromLegacyStoredColumns(true, AlertDelivery.ChannelEmail, null));
+            return Task.FromResult<AlertDelivery?>(ByEmail(AlertChannelOutcome.Delivered));
         }
     }
 
