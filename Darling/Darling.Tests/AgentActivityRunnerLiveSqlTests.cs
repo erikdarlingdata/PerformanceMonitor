@@ -318,6 +318,7 @@ public sealed class AgentActivityRunnerLiveSqlTests
         await live.RunAsync(Lower);
         await live.RunAsync(Higher);
         await live.AgentBatchAsync(live.Login, "overlap");
+        await TestWait.UntilAsync(() => live.IsInSessionFilesAsync("overlap"), "the session to write the event to its file", TimeSpan.FromSeconds(90), ct);
 
         live.Store.Clear();
         await using var blocker = await live.Store.OpenConnectionAsync(ct);
@@ -807,6 +808,17 @@ FROM (VALUES {(name is null ? $"('{AgentGrant.Absent}', '')" : $"('{AgentGrant.P
         {
             await using var command = new SqlCommand($"SELECT COUNT_BIG(*) FROM sys.server_event_sessions AS ses WHERE ses.name = N'{Session}';", _admin);
             return (long)(await command.ExecuteScalarAsync(_ct))! == 1;
+        }
+
+        /// <summary>True when the session has written the marker's event to a file. It buffers an event for up to its dispatch latency.</summary>
+        public async Task<bool> IsInSessionFilesAsync(string marker)
+        {
+            await using var command = new SqlCommand($@"
+SELECT
+    COUNT_BIG(*)
+FROM sys.fn_xe_file_target_read_file(N'{Session}*.xel', NULL, NULL, NULL) AS fx
+WHERE fx.event_data LIKE N'%{marker}[_]{Suffix}%';", _admin);
+            return (long)(await command.ExecuteScalarAsync(_ct))! > 0;
         }
 
         public async Task<DateTime> UtcNowAsync()
