@@ -18,7 +18,8 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// #14066: the snapshots that are stored database by database and read as the server's newest stamp. A run that
-/// ends early takes back what it stored, so a part is never read as the whole server.
+/// ends early takes back what it stored, so the part is not read as the whole server. Not here: collectors that run every few minutes,
+/// and <c>file_io_stats</c>, whose delta baselines are ahead of rows that are removed.
 /// </summary>
 public static class WholeServerSnapshot
 {
@@ -31,6 +32,8 @@ public static class WholeServerSnapshot
         PgSequenceCapacityCollector.Instance.Name,
         PgWraparoundTablesCollector.Instance.Name,
         QueryStoreHealthCollector.Instance.Name,
+        DatabaseSizeStatsCollector.Instance.Name,
+        PvsStatsCollector.Instance.Name,
     };
 
     /// <summary>The whole removal's limit, connection and lock wait included. It runs inside the service's 15 second stop drain.</summary>
