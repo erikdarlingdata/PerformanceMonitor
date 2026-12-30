@@ -208,7 +208,7 @@ public sealed class AgentActivityRunnerLiveSqlTests
             await live.AgentBatchAsync(live.Login, onDirect[^1]);
             await live.RunAsync(direct);
             onOtherReplica.Add($"other{round}");
-            other.AddBatch(live.Login, $"{onOtherReplica[^1]}_{live.Suffix}");
+            other.AddBatch(live.Login, $"{onOtherReplica[^1]}_{live.Suffix}", await live.UtcNowAsync());
             await RunListenerAsync(onOther: true);
 
             /* The listener reads this one's file and leaves again before the direct registration runs. */
@@ -445,8 +445,8 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
     {
         private readonly List<string> _events = [];
 
-        public void AddBatch(string login, string text) => _events.Add($@"
-<event name=""{AgentActivityXeSession.BatchEvent}"" timestamp=""{DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)}"">
+        public void AddBatch(string login, string text, DateTime timeUtc) => _events.Add($@"
+<event name=""{AgentActivityXeSession.BatchEvent}"" timestamp=""{timeUtc.ToString("yyyy-MM-ddTHH:mm:ss.fff", CultureInfo.InvariantCulture)}Z"">
 <data name=""batch_text""><value>{text}</value></data>
 <action name=""session_server_principal_name""><value>{login}</value></action>
 <action name=""session_id""><value>50</value></action>
@@ -638,6 +638,12 @@ FROM (VALUES {(name is null ? $"('{AgentGrant.Absent}', '')" : $"('{AgentGrant.P
         {
             await using var command = new SqlCommand($"SELECT COUNT_BIG(*) FROM sys.server_event_sessions AS ses WHERE ses.name = N'{Session}';", _admin);
             return (long)(await command.ExecuteScalarAsync(_ct))! == 1;
+        }
+
+        public async Task<DateTime> UtcNowAsync()
+        {
+            await using var command = new SqlCommand("SELECT SYSUTCDATETIME();", _admin);
+            return (DateTime)(await command.ExecuteScalarAsync(_ct))!;
         }
 
         public async Task<string> InstanceAsync()
