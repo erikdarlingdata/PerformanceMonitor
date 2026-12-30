@@ -105,24 +105,30 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     public async Task SaveCollectorStateRowsAsync(
         int serverId, IReadOnlyList<(string CollectorName, string Key, string Value)> rows, CancellationToken cancellationToken)
     {
-        if (rows.Count == 0)
-        {
-            return;
-        }
-
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
-
-            using var command = new NpgsqlCommand(SaveCollectorStateRowsSql, connection);
-            command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
-            BindCollectorStateRows(command, serverId, rows);
-            await command.ExecuteNonQueryAsync(cancellationToken);
+            await SaveRequiredCollectorStateRowsAsync(serverId, rows, cancellationToken);
         }
         catch (Exception ex)
         {
             _logger?.LogDebug(ex, "Storing collector state for server {ServerId} failed; next cycle uses the older value", serverId);
         }
+    }
+
+    /// <summary>The same upsert, for a run that must not go on without it (#14144). It throws.</summary>
+    private async Task SaveRequiredCollectorStateRowsAsync(
+        int serverId, IReadOnlyList<(string CollectorName, string Key, string Value)> rows, CancellationToken cancellationToken)
+    {
+        if (rows.Count == 0)
+        {
+            return;
+        }
+
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
+        using var command = new NpgsqlCommand(SaveCollectorStateRowsSql, connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        BindCollectorStateRows(command, serverId, rows);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>The parameters of <see cref="SaveCollectorStateRowsSql"/>.</summary>

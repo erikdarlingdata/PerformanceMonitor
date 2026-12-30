@@ -594,6 +594,8 @@ public sealed partial class DarlingCollectorRunner
            declared keys (every other collector) means no query runs. Mirrors Lite. */
         var collectorState = definition.StateKeys.Count == 0
             ? null
+            /* This run saves the entries of every replica again, so it must not take a failed read for none (#14144). */
+            : definition is AgentActivityCollector ? await ReadCollectorStateAsync(server.ServerId, definition.Name, cancellationToken)
             : await GetCollectorStateAsync(server.ServerId, definition.Name, cancellationToken);
 
         /* #2188: retire the per-database state rows of databases that no longer exist BEFORE the load below, so this cycle works

@@ -474,8 +474,14 @@ public sealed class CollectorContext
     /// <summary>The other registrations of the same start of this instance (#14086). Only agent_activity reads it.</summary>
     public IReadOnlyList<int> AgentActivitySiblings { get; set; } = System.Array.Empty<int>();
 
-    /// <summary>Which marked logins were in force in which session files (#14086), oldest first. Only agent_activity reads it.</summary>
-    public IReadOnlyList<AgentLoginPeriod> AgentLoginPeriods { get; set; } = System.Array.Empty<AgentLoginPeriod>();
+    /// <summary>The login periods that each other registration reading this instance has for it (#14144). Only agent_activity reads it.</summary>
+    public IReadOnlyList<IReadOnlyList<AgentLoginPeriod>> AgentActivityOtherPeriods { get; set; } = [];
+
+    /// <summary>The instance this run reached, null while no login is marked (#14144). Only agent_activity reads it.</summary>
+    public ServerEpoch.Stamp? AgentActivityStamp { get; set; }
+
+    /// <summary>The instances this registration's runs reached, this run's first (#14144). Only agent_activity reads it.</summary>
+    public AgentActivityReplicas AgentActivityReplicas { get; set; } = AgentActivityReplicas.None;
 
     /// <summary>Per-server excluded database names (spliced via <see cref="DatabaseExclusionFilter"/>).</summary>
     public IReadOnlyList<string> ExcludedDatabases { get; init; } = System.Array.Empty<string>();
