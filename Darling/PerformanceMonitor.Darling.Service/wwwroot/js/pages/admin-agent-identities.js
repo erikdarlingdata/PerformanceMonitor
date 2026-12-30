@@ -10,6 +10,7 @@
    agent alerts. GET /api/agent-identities[?server_id=] answers all of it. The page changes nothing. */
 
 import { VIZ } from "../panels.js";
+import { distinctLabels } from "../server-order.js";
 import { el, mount, captionStrip, loadingStrip, noticeStrip, apiGet } from "../util.js";
 
 export function agentIdentityRows(data) {
@@ -109,7 +110,8 @@ function pageCaption() {
 
 /** A pick takes the last server's tables off the page, so a slow read leaves none under the new name. */
 function serverPicker(servers, body, ctx) {
-  const select = el("select", { "aria-label": "Server" }, [el("option", { value: "", text: "All servers" })].concat(servers.map((s) => el("option", { value: String(s.server_id), text: s.server_name }))));
+  const select = el("select", { "aria-label": "Server" }, [el("option", { value: "", text: "All servers" })].concat(
+    distinctLabels(servers.map((s) => ({ value: s.server_id, label: s.server_name, address: s.address }))).map((o) => el("option", { value: String(o.value), text: o.label }))));
   select.value = serverId;
   const picker = el("div", { class: "row-actions" }, [el("label", {}, [el("span", { text: "Server " }), select])]);
   select.addEventListener("change", () => {

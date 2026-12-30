@@ -133,7 +133,7 @@ try {
     globalThis.fetch = async (url) => {
       urls.push(String(url));
       const answer = {
-        days: 30, servers: [{ server_id: 7, server_name: "SRV1" }], mark_count: 1, captured: urls.length === 1, identity_count: 2,
+        days: 30, servers: [{ server_id: 7, server_name: "SRV1", address: "sql-a" }, { server_id: 8, server_name: "SRV1", address: "sql-b" }], mark_count: 1, captured: urls.length === 1, identity_count: 2,
         identities: [
           { ...seen, capture_time: "2026-03-02T12:00:00Z", absent: false, grant_count: 5, grants_truncated: true, grants: [grant], unread_count: 2,
             unread_databases: [{ database: null, carried: true }, { database: "hr", carried: false }] },
@@ -155,6 +155,7 @@ try {
     out.cut = strips().join(" ");
     out.covered = { ...globalThis.emptyTexts };
     const select = body.every((n) => n.tag === "select")[0];
+    out.serverTexts = select.children.map((o) => o.textContent);
     select.value = "7";
     out.tablesBefore = tables();
     const picked = select.listeners.change.map((fn) => fn({}));
