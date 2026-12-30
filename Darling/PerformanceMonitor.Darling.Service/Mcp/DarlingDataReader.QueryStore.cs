@@ -250,7 +250,7 @@ internal static partial class DarlingDataReader
         """ + QueryStoreTopByQueryTextIdSql;
 
     /// <summary>The grouped rows with the query id whose text the tail shows: the highest, or the lowest when the text of the highest is not
-    /// stored or belongs to another hash. The collector writes a new id's runtime rows before its text.</summary>
+    /// stored. The collector writes a new id's runtime rows before its text.</summary>
     private const string QueryStoreTopByQueryTextIdSql = """
         ranked AS (
             SELECT
@@ -262,7 +262,6 @@ internal static partial class DarlingDataReader
                               WHERE x.server_id = $1
                               AND   x.database_name = g.database_name
                               AND   x.query_id = g.query_id
-                              AND   (x.query_hash = g.query_hash) IS NOT FALSE
                               AND   x.query_sql_text IS NOT NULL
                           )
                      THEN g.query_id
@@ -300,7 +299,7 @@ internal static partial class DarlingDataReader
            is on), and fb is the newest inline text collected inside the read's own window ($2 through $3) for the keys txt has none for,
            which is where text lived before the cutover. Both are MATERIALIZED so each runs once. A key with neither stays NULL. */
         txt AS MATERIALIZED (
-            SELECT k.database_name, k.query_id, x.query_hash, x.query_sql_text
+            SELECT k.database_name, k.query_id, x.query_sql_text AS t1
             FROM (SELECT DISTINCT database_name, query_id FROM ranked) AS k
             LEFT JOIN query_store_text AS x
                    ON x.server_id = $1
@@ -308,7 +307,7 @@ internal static partial class DarlingDataReader
                   AND x.query_id = k.query_id
         ),
         fb AS MATERIALIZED (
-            SELECT DISTINCT ON (s.database_name, s.query_id, s.query_hash) s.database_name, s.query_id, s.query_hash, s.query_text
+            SELECT DISTINCT ON (s.database_name, s.query_id) s.database_name, s.query_id, s.query_text
             FROM query_store_stats AS s
             WHERE s.server_id = $1
             /* #5420: bounded to the read's own window ($2 through $3, the same bound the fact rows above were read with). A query whose
@@ -316,8 +315,8 @@ internal static partial class DarlingDataReader
             AND   s.collection_time > $2
             AND   s.collection_time <= $3
             AND   s.query_text IS NOT NULL
-            AND   (s.database_name, s.query_id) IN (SELECT database_name, query_id FROM txt WHERE query_sql_text IS NULL)
-            ORDER BY s.database_name, s.query_id, s.query_hash, s.collection_time DESC, s.collection_id DESC
+            AND   (s.database_name, s.query_id) IN (SELECT database_name, query_id FROM txt WHERE t1 IS NULL)
+            ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DESC
         ),
         page AS (
         SELECT
@@ -353,17 +352,15 @@ internal static partial class DarlingDataReader
             /* #2150, #10417: the text is resolved in one place so the projection and the WAITFOR and self-statement tests below all read
                one t.query_text: the query_store_text row first, else the newest inline text (txt and fb above). A key with a NULL
                database or query id matches nothing in either, so its text is NULL. */
-            LEFT JOIN txt AS x
-                   ON x.database_name = r.database_name
-                  AND x.query_id = r.query_id
-            LEFT JOIN fb
-                   ON fb.database_name = r.database_name
-                  AND fb.query_id = r.query_id
-                  AND fb.query_hash IS NOT DISTINCT FROM r.query_hash
-            /* #14177: the hash is compared here and not in txt, so txt reads one row per id however many statements had the id. */
-            CROSS JOIN LATERAL (
-                SELECT COALESCE({{QueryStoreTextStore.TextOfHashBefore}}r.query_hash{{QueryStoreTextStore.TextOfHashAfter}}, fb.query_text) AS query_text
+            LEFT JOIN (
+                SELECT txt.database_name, txt.query_id, COALESCE(txt.t1, fb.query_text) AS query_text
+                FROM txt
+                LEFT JOIN fb
+                       ON fb.database_name = txt.database_name
+                      AND fb.query_id = txt.query_id
             ) AS t
+                   ON t.database_name = r.database_name
+                  AND t.query_id = r.query_id
             /* #6665: the monitor's own statement is left out here too, before the LIMIT, by the shared read-side predicate
                (QueryStoreSelfStatement): on Darling its row is stored, because the collector's drop tests an inline text column
                that the separate text fetch leaves empty, and the marker is only in the text resolved above. */
@@ -383,7 +380,7 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// The text lookup of one key <c>r</c> (database, query id, query hash): the <c>query_store_text</c> row, else the newest inline text
+    /// The text lookup of one key <c>r</c> (database, query id): the <c>query_store_text</c> row, else the newest inline text
     /// collected in <c>$2</c> through <c>$3</c>. Used only by <see cref="QueryStoreWindowProbeTextTestSql"/>: the probe tests a few keys
     /// and stops at the first showable one, where <see cref="QueryStoreTopTail"/>'s batch CTEs would read text it never reaches.
     /// Each line carries the indentation it renders with.
@@ -391,7 +388,7 @@ internal static partial class DarlingDataReader
     private const string QueryStoreTopTextLookupSql = $$"""
                 SELECT COALESCE(
                            (
-                               SELECT {{QueryStoreTextStore.TextOfHashBefore}}r.query_hash{{QueryStoreTextStore.TextOfHashAfter}}
+                               SELECT x.query_sql_text
                                FROM query_store_text AS x
                                WHERE x.server_id = $1
                                AND   x.database_name = r.database_name
@@ -403,7 +400,6 @@ internal static partial class DarlingDataReader
                                WHERE s.server_id = $1
                                AND   s.query_id = r.query_id
                                AND   s.database_name = r.database_name
-                               AND   s.query_hash IS NOT DISTINCT FROM r.query_hash
                                /* #5420: bounded to the read's own window ($2 through $3, the same bound the fact rows
                                   above were read with). Without it a query with no inline text anywhere walked every
                                   retained chunk of query_store_stats on the time index looking for one. A query whose
@@ -1125,11 +1121,11 @@ internal static partial class DarlingDataReader
     internal const int QueryStoreWindowProbeSampleRows = 64;
 
     /// <summary>
-    /// Raw-tier rows for <see cref="QueryStoreWindowHasRowsAsync"/>, keyed by statement (database, query id, query hash). No interval dedupe: a
+    /// Raw-tier rows for <see cref="QueryStoreWindowHasRowsAsync"/>, keyed by statement (database, query id). No interval dedupe: a
     /// re-collected interval has a newest row exactly when it has any row. $1 server_id, $2/$3 window, $4 sample size, $5 databases.
     /// </summary>
     internal const string QueryStoreWindowProbeRawRowsSql = $$"""
-        SELECT database_name, query_id, query_hash
+        SELECT database_name, query_id
         FROM query_store_stats
         WHERE server_id = $1
         {{QueryStoreTopRawWindowSql}}
@@ -1161,10 +1157,10 @@ internal static partial class DarlingDataReader
             + (selfKeysReady ? "\nWHERE " + QueryStoreSelfStatement.NotSelfOfKey("$1", "r.database_name", "r.query_id") : "");
         string AnyShowable(string keysSql) =>
             "EXISTS (\nSELECT 1\nFROM " + keysSql + " AS r\n" + QueryStoreWindowProbeTextTestSql + "\n)";
-        return "WITH sample AS MATERIALIZED (\nSELECT r.database_name, r.query_id, r.query_hash\n" + rows + "\nLIMIT $4\n)\n"
+        return "WITH sample AS MATERIALIZED (\nSELECT r.database_name, r.query_id\n" + rows + "\nLIMIT $4\n)\n"
             + "SELECT CASE\nWHEN " + AnyShowable("sample") + " THEN TRUE\n"
             + "WHEN (SELECT count(*) FROM sample) < $4 THEN FALSE\n"
-            + "ELSE " + AnyShowable("(\nSELECT DISTINCT r.database_name, r.query_id, r.query_hash\n" + rows + "\n)") + "\nEND";
+            + "ELSE " + AnyShowable("(\nSELECT DISTINCT r.database_name, r.query_id\n" + rows + "\n)") + "\nEND";
     }
 
     /// <summary>
