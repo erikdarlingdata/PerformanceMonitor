@@ -23,9 +23,6 @@ namespace PerformanceMonitor.Darling.Service;
 /// </summary>
 internal static class AgentPermissionGate
 {
-    /// <summary>How long the change rows are kept.</summary>
-    internal const int ChangeRetentionDays = 365;
-
     internal const string GrantColumns =
         "s.row_type, s.database_name, s.permission_name, s.permission_state, s.class_desc, s.schema_name, s.object_name, s.column_name, s.major_id, s.minor_id";
 
@@ -56,11 +53,6 @@ WHERE s.server_id = $1";
         {
             await using var command = new NpgsqlCommand { Connection = (NpgsqlConnection)connection, Transaction = (NpgsqlTransaction)transaction };
             command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
-            command.CommandText = "DELETE FROM collect.agent_permission_changes WHERE server_id = $1 AND capture_time < $2";
-            command.Parameters.AddWithValue(ServerId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Unspecified(CaptureTime.AddDays(-ChangeRetentionDays)));
-            await command.ExecuteNonQueryAsync(cancellationToken);
-
             command.CommandText = @"
 INSERT INTO collect.agent_permission_changes
     (server_id, server_name, identity_id, principal_name, identity_kind, change_kind, row_type, database_name, permission_name,

@@ -87,6 +87,9 @@ public sealed record SuggestedAgentLogin(string LoginName, string ProgramName, D
 /// <summary>Reads and writes the agent identity marks (#14039).</summary>
 public static class AgentIdentityStore
 {
+    /// <summary>The <c>collect.agent_alert_marks</c> key of a login already recorded is this and the login's name.</summary>
+    public const string LoginMarkPrefix = "login:";
+
     private const string Columns = "SELECT identity_id, principal_name, kind, sid, server_id, marked_by, marked_at, note FROM config.agent_identities";
 
     /// <summary>Marks an identity. Marking it again keeps its id, so its captures still compare.</summary>
@@ -143,14 +146,31 @@ RETURNING identity_id");
 
     /// <summary>
     /// The logins seen since <paramref name="sinceUtc"/> with an agent-like program name (<see cref="AgentProgramPatterns"/>), without
-    /// the marked ones. It reads <c>query_snapshots</c>, because <c>session_stats</c> stores no login.
+    /// the marked ones, under the marked name and under the name the newest capture found. With <paramref name="unrecordedOnly"/> a
+    /// login that has an alert mark is left out too. It reads <c>query_snapshots</c>, because <c>session_stats</c> stores no login.
     /// </summary>
     public static async Task<IReadOnlyList<SuggestedAgentLogin>> SuggestAsync(
-        NpgsqlDataSource store, int serverId, DateTime sinceUtc, int timeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource store, int serverId, DateTime sinceUtc, int timeoutSeconds, CancellationToken cancellationToken, bool unrecordedOnly = false)
     {
         ArgumentNullException.ThrowIfNull(store);
         await using var command = store.CreateCommand(@"
-SELECT q.login_name, max(q.program_name), max(q.collection_time)
+WITH marked AS MATERIALIZED
+(
+    SELECT ai.principal_name,
+           (
+               SELECT s.object_name
+               FROM collect.agent_permission_snapshots AS s
+               WHERE s.server_id = $1
+               AND   s.identity_id = ai.identity_id
+               AND   s.row_type = $4
+               ORDER BY s.collection_time DESC
+               LIMIT 1
+           ) AS current_name
+    FROM config.agent_identities AS ai
+    WHERE ai.kind = 'login'
+    AND   (ai.server_id = $1 OR ai.server_id IS NULL)
+)
+SELECT DISTINCT ON (q.login_name) q.login_name, q.program_name, q.collection_time
 FROM collect.query_snapshots AS q
 WHERE q.server_id = $1
 AND   q.collection_time > $2
@@ -159,18 +179,25 @@ AND   q.program_name ILIKE ANY ($3)
 AND   NOT EXISTS
       (
           SELECT 1
-          FROM config.agent_identities AS ai
-          WHERE ai.kind = 'login'
-          AND   ai.principal_name = q.login_name
-          AND   (ai.server_id = $1 OR ai.server_id IS NULL)
+          FROM marked AS m
+          WHERE q.login_name IN (m.principal_name, m.current_name)
       )
-GROUP BY q.login_name
-ORDER BY q.login_name
+AND   NOT ($5 AND EXISTS
+      (
+          SELECT 1
+          FROM collect.agent_alert_marks AS am
+          WHERE am.server_id = $1
+          AND   am.mark_key = $6 || q.login_name
+      ))
+ORDER BY q.login_name, q.collection_time DESC, q.program_name
 LIMIT 200");
         command.CommandTimeout = timeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(AgentProgramPatterns.LikePatterns.ToArray());
+        command.Parameters.AddWithValue(AgentGrant.LoginName);
+        command.Parameters.AddWithValue(unrecordedOnly);
+        command.Parameters.AddWithValue(LoginMarkPrefix);
         var logins = new List<SuggestedAgentLogin>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

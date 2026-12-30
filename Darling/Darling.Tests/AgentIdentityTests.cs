@@ -54,6 +54,22 @@ public sealed class AgentPermissionDiffTests
         var never = AgentPermissionDiff.CarryForward(null, [unread]);
         Assert.Empty(AgentPermissionDiff.Compare(never, [Select("a")]));
     }
+
+    [Fact]
+    public void ADatabaseTheServerDidNotHaveBefore_IsABaseline_AndAReadOneWithoutTheUserIsNot()
+    {
+        AgentGrant[] before = [Select("a"), new(AgentGrant.NoDatabaseUser, "empty")];
+        var restored = Select("a") with { DatabaseName = "restored" };
+
+        Assert.Empty(AgentPermissionDiff.Compare(before, [.. before, restored]));
+        var unread = AgentPermissionDiff.CarryForward(before, [.. before, new(AgentGrant.Unread, "restored")]);
+        Assert.Empty(AgentPermissionDiff.Compare(unread, [.. before, restored]));
+
+        var first = Select("a") with { DatabaseName = "empty" };
+        Assert.Equal("empty", Assert.Single(AgentPermissionDiff.Compare(before, [Select("a"), first])).Grant.DatabaseName);
+        var carried = AgentPermissionDiff.CarryForward(before, [Select("a"), new(AgentGrant.Unread, "empty")]);
+        Assert.Equal("empty", Assert.Single(AgentPermissionDiff.Compare(carried, [Select("a"), first])).Grant.DatabaseName);
+    }
 }
 
 /// <summary>#14039: the marks, the captures, the change rows and the alerts on a migrated store. #1776 own-store: each test runs on its own scratch database.</summary>
@@ -163,6 +179,139 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Contains("bot", suggested.CurrentValue, StringComparison.Ordinal);
         Assert.Empty(await PassAsync(Start.AddDays(12).AddMinutes(50)));
     });
+
+    private static async Task<List<AlertOutcome>> PassAsync(
+        DarlingSelfAlertTests.Harness harness, DarlingSelfAlertEvaluator evaluator, NpgsqlDataSource store, DateTime at, CancellationToken ct)
+    {
+        var before = harness.Deliverer.Outcomes.Count;
+        harness.Now = at;
+        await evaluator.CheckAgentIdentitiesAsync(store, ServerId, ServerName, ct);
+        return harness.Deliverer.Outcomes.Skip(before).ToList();
+    }
+
+    private static async Task<AgentIdentity> MarkAsync(NpgsqlDataSource store, string name, string kind, byte[]? sid, CancellationToken ct)
+    {
+        var id = await AgentIdentityStore.MarkAsync(store, ServerId, name, kind, sid, "test", null, 30, ct);
+        return new AgentIdentity(id, name, kind, sid);
+    }
+
+    private static async Task<long> CountChangesAsync(NpgsqlConnection connection, AgentIdentity identity, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM collect.agent_permission_changes WHERE identity_id = $1", connection);
+        command.Parameters.AddWithValue(identity.IdentityId);
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    [Fact]
+    public Task ARecreatedLogin_HeldByTheCooldown_IsAnnouncedOnceAfterIt() => RunAsync(async (store, connection, ct) =>
+    {
+        var identity = await MarkAsync(store, "agent", AgentIdentity.Login, null, ct);
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        harness.Settings.CooldownMinutes = 30;
+        var evaluator = harness.Build();
+
+        await CaptureAsync(connection, identity, Start, ct, Login);
+        await CaptureAsync(connection, identity, Start.AddHours(1), ct, Login with { ObjectName = "0x02" });
+        Assert.Single(await PassAsync(harness, evaluator, store, Start.AddHours(1), ct));
+
+        await CaptureAsync(connection, identity, Start.AddMinutes(70), ct, Login with { ObjectName = "0x03" });
+        Assert.Empty(await PassAsync(harness, evaluator, store, Start.AddMinutes(70), ct));
+        var retried = Assert.Single(await PassAsync(harness, evaluator, store, Start.AddMinutes(95), ct));
+        Assert.Contains("Recreated", retried.DetailText, StringComparison.Ordinal);
+        Assert.Empty(await PassAsync(harness, evaluator, store, Start.AddMinutes(130), ct));
+    });
+
+    [Fact]
+    public Task PendingCaptures_AreJudgedOneByOne_AndAnUnmarkedIdentityOnlyKeepsItsHistory() => RunAsync(async (store, connection, ct) =>
+    {
+        var identity = await MarkAsync(store, "agent", AgentIdentity.Login, null, ct);
+        var unmarked = await MarkAsync(store, "former", AgentIdentity.Login, null, ct);
+        var grant = new AgentGrant(AgentGrant.DatabasePermission, "app", "SELECT", "GRANT", "OBJECT_OR_COLUMN", "dbo", "orders");
+        var withOption = grant with { PermissionState = "GRANT_WITH_GRANT_OPTION" };
+        var other = Reader with { DatabaseName = "other" };
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        var evaluator = harness.Build();
+
+        /* The login leaves with its grant option and comes back with the same sid and a plain grant. */
+        await CaptureAsync(connection, identity, Start, ct, Login, withOption, other);
+        await CaptureAsync(connection, identity, Start.AddHours(1), ct, new AgentGrant(AgentGrant.Absent), new AgentGrant(AgentGrant.NoDatabaseUser, "app"), other);
+        await CaptureAsync(connection, identity, Start.AddHours(2), ct, Login, grant, other);
+        await CaptureAsync(connection, unmarked, Start, ct, Login, Reader);
+        await CaptureAsync(connection, unmarked, Start.AddHours(1), ct, Login, Reader, Reader with { ObjectName = "db_owner" });
+        Assert.True(await AgentIdentityStore.UnmarkAsync(store, unmarked.IdentityId, 30, ct));
+
+        var fired = await PassAsync(harness, evaluator, store, Start.AddHours(2), ct);
+        Assert.DoesNotContain(fired, o => o.DetailText!.Contains("former", StringComparison.Ordinal));
+        Assert.Contains("SELECT", Assert.Single(fired, o => o.MetricName == DarlingSelfAlertEvaluator.AgentEscalationMetric).DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain("Recreated", Assert.Single(fired, o => o.MetricName == DarlingSelfAlertEvaluator.AgentIdentityChangedMetric).DetailText, StringComparison.Ordinal);
+
+        /* One full page of older changes ends inside the next capture, which only takes the grant option away. */
+        await CaptureAsync(connection, identity, Start.AddHours(3), ct, Login, withOption, other);
+        Assert.Single(await PassAsync(harness, evaluator, store, Start.AddHours(3), ct));
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collect.agent_permission_changes
+    (server_id, server_name, identity_id, principal_name, identity_kind, change_kind, row_type, database_name, permission_name,
+     permission_state, class_desc, schema_name, object_name, column_name, capture_time)
+SELECT $1, $2, $3, 'agent', 'login', 'vanished', 'database_role', 'app', '', '', '', '', 'role ' || n, '', $4
+FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, DateTime.SpecifyKind(Start.AddHours(3.5), DateTimeKind.Unspecified));
+        await CaptureAsync(connection, identity, Start.AddHours(4), ct, Login, grant, other);
+        Assert.Empty(await PassAsync(harness, evaluator, store, Start.AddHours(4), ct));
+
+        /* The history of an identity with no more captures still ends after a year. */
+        Assert.Equal(1, await CountChangesAsync(connection, unmarked, ct));
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collect.agent_permission_changes SET capture_time = (now() AT TIME ZONE 'UTC') - INTERVAL '400 days' WHERE identity_id = $1", unmarked.IdentityId);
+        await DarlingRetention.PurgeAsync(store, timescaleAvailable: false, logger: null, ct);
+        Assert.Equal(0, await CountChangesAsync(connection, unmarked, ct));
+    });
+
+    [Fact]
+    public Task ARenamedIdentity_IsNeitherLostNorNew() => RunAsync(async (store, connection, ct) =>
+    {
+        var user = await MarkAsync(store, "agent_user", AgentIdentity.UserWithoutLogin, [1, 2], ct);
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        var evaluator = harness.Build();
+        var name = new AgentGrant(AgentGrant.DatabaseUser, "app", ClassDesc: "SQL_USER", ObjectName: "agent_user");
+        await CaptureAsync(connection, user, Start, ct, name, Reader);
+        await CaptureAsync(connection, user, Start.AddHours(1), ct, name with { ObjectName = "renamed_user" }, Reader);
+        Assert.Equal(2, await CountChangesAsync(connection, user, ct));
+        Assert.Empty(await PassAsync(harness, evaluator, store, Start.AddHours(1), ct));
+
+        await CaptureAsync(connection, user, Start.AddHours(2), ct, new AgentGrant(AgentGrant.Absent), new AgentGrant(AgentGrant.NoDatabaseUser, "app"));
+        Assert.Contains("renamed_user", Assert.Single(await PassAsync(harness, evaluator, store, Start.AddHours(2), ct)).DetailText, StringComparison.Ordinal);
+
+        var login = await MarkAsync(store, "agent_login", AgentIdentity.Login, [1], ct);
+        await CaptureAsync(connection, login, Start.AddHours(2), ct, Login, new AgentGrant(AgentGrant.LoginName, ObjectName: "renamed_login"));
+        await InsertSampleAsync(connection, "renamed_login", "mssql-mcp-server", Start.AddHours(2), ct);
+        await InsertSampleAsync(connection, "unknown_login", "mssql-mcp-server", Start.AddHours(2), ct);
+        Assert.Equal("unknown_login", Assert.Single(await AgentIdentityStore.SuggestAsync(store, ServerId, Start, 30, ct)).LoginName);
+    });
+
+    [Fact]
+    public Task ANewLogin_IsAnnouncedPastAFullPageOfRecordedOnes_WithItsNewestProgram() => RunAsync(async (store, connection, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.agent_alert_marks (server_id, mark_key, alerted_at) VALUES ($1, 'baseline', $2)", ServerId, DateTime.SpecifyKind(Start.AddDays(-2), DateTimeKind.Unspecified));
+        for (var i = 0; i < 200; i++)
+        {
+            var known = $"a{i:000}";
+            await InsertSampleAsync(connection, known, "mssql-mcp-server", Start, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.agent_alert_marks (server_id, mark_key, alerted_at) VALUES ($1, $2, $3)", ServerId, "login:" + known, DateTime.SpecifyKind(Start, DateTimeKind.Unspecified));
+        }
+
+        await InsertSampleAsync(connection, "zoe", "openai-worker", Start.AddMinutes(-10), ct);
+        await InsertSampleAsync(connection, "zoe", "claude-worker", Start, ct);
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        var fired = Assert.Single(await PassAsync(harness, harness.Build(), store, Start.AddMinutes(1), ct));
+        Assert.Contains("zoe", fired.DetailText, StringComparison.Ordinal);
+        Assert.Contains("claude-worker", fired.DetailText, StringComparison.Ordinal);
+    });
+
+    private static Task InsertSampleAsync(NpgsqlConnection connection, string login, string program, DateTime at, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.query_snapshots (collection_id, collection_time, server_id, server_name, login_name, program_name) VALUES ($1, $2, $3, $4, $5, $6)",
+            CollectionIdGenerator.Next(), DateTime.SpecifyKind(at, DateTimeKind.Unspecified), ServerId, ServerName, login, program);
 
     [Fact]
     public Task TheTools_MarkListAndUnmark_AndAUserNeedsItsSid() => RunAsync(async (store, _, ct) =>

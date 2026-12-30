@@ -147,6 +147,9 @@ public static partial class DarlingRetention
     /// activity stay in the store. A year covers a projection's lookahead and the checks against it, and v2 reads a saved baseline that old.</summary>
     internal const int PerfCastSavedRetentionDays = 365;
 
+    /// <summary>How long a grant change of an agent identity stays in <c>collect.agent_permission_changes</c> (#14039).</summary>
+    internal const int AgentPermissionChangeRetentionDays = 365;
+
     /// <summary>A token is dead from the earlier of its revocation and its expiry; every row dead before <c>$1</c> goes.</summary>
     internal const string PersonalTokenPurgeSql =
         "DELETE FROM config.mcp_personal_token WHERE least(coalesce(revoked_at, expires_at), expires_at) < $1";
@@ -777,6 +780,22 @@ public static partial class DarlingRetention
             {
                 tablesPurged++;
                 totalRowsDeleted += commandsDeleted.Value;
+            }
+            else
+            {
+                tablesFailed++;
+            }
+
+            /* Here and not with the captures (#14039): a server with no marked identity writes none. */
+            var agentChangesDeleted = await PurgeOneAsync(
+                postgres, "collect.agent_permission_changes",
+                TimeSlicedDeleteSql("collect.agent_permission_changes", "capture_time"),
+                utcNow.AddDays(-AgentPermissionChangeRetentionDays), logger, cancellationToken,
+                pacer: walPacer);
+            if (agentChangesDeleted is not null)
+            {
+                tablesPurged++;
+                totalRowsDeleted += agentChangesDeleted.Value;
             }
             else
             {

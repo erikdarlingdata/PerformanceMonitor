@@ -46,7 +46,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, DateTime> _lastAgentAdministrative = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastAgentIdentityChanged = new();
 
-    private sealed record StoredAgentChange(long ChangeId, long IdentityId, string PrincipalName, string Kind, AgentGrantChange Difference);
+    private sealed record StoredAgentChange(long ChangeId, long IdentityId, string PrincipalName, string Kind, DateTime CaptureTime, AgentGrantChange Difference);
 
     private sealed record AgentAlertLine(string PrincipalName, string Text);
 
@@ -64,14 +64,20 @@ internal sealed partial class DarlingSelfAlertEvaluator
         _lastAgentPass[key] = now;
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         var marks = await ReadAgentMarksAsync(connection, serverId, cancellationToken);
-        await AnnounceAgentChangesAsync(connection, serverId, serverName, now, cancellationToken);
-        await AnnounceAdministrativeGrantsAsync(postgres, connection, serverId, serverName, marks, now, cancellationToken);
+        var identities = await AgentIdentityStore.ReadForServerAsync(postgres, serverId, ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken);
+        if (identities.Count > 0)
+        {
+            await AnnounceAgentChangesAsync(connection, serverId, serverName, identities, now, cancellationToken);
+            await AnnounceAdministrativeGrantsAsync(connection, serverId, serverName, identities, marks, now, cancellationToken);
+        }
+
         await AnnounceNewAgentLoginsAsync(postgres, connection, serverId, serverName, marks, now, cancellationToken);
     }
 
-    private async Task AnnounceAgentChangesAsync(NpgsqlConnection connection, int serverId, string serverName, DateTime now, CancellationToken cancellationToken)
+    private async Task AnnounceAgentChangesAsync(
+        NpgsqlConnection connection, int serverId, string serverName, IReadOnlyList<AgentIdentity> identities, DateTime now, CancellationToken cancellationToken)
     {
-        var changes = await ReadUnannouncedAgentChangesAsync(connection, serverId, cancellationToken);
+        var changes = await ReadUnannouncedAgentChangesAsync(connection, serverId, identities, cancellationToken);
         if (changes.Count == 0)
         {
             return;
@@ -79,11 +85,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         var key = Key(serverId);
         var escalations = new List<AgentAlertLine>();
-        var identities = new List<AgentAlertLine>();
+        var identityLines = new List<AgentAlertLine>();
         var escalationIds = new HashSet<long>();
         var identityIds = new HashSet<long>();
         var administrative = false;
-        foreach (var identity in changes.GroupBy(static c => c.IdentityId))
+
+        /* One comparison at a time: a grant that vanished in one capture says nothing about a grant that appeared in another. */
+        foreach (var identity in changes.GroupBy(static c => (c.CaptureTime, c.IdentityId)))
         {
             var name = identity.First().PrincipalName;
             foreach (var grant in AgentPermissionDiff.Escalations(identity.Select(static c => c.Difference).ToList()))
@@ -93,21 +101,32 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 escalationIds.UnionWith(identity.Where(c => c.Difference.Appeared && c.Difference.Grant.Key == grant.Key).Select(static c => c.ChangeId));
             }
 
+            var lostSids = identity.Where(static c => c.Difference is { Appeared: false, Grant.RowType: AgentGrant.Principal }).Select(static c => c.ChangeId).ToList();
+
+            /* A user is found by its sid, so one that appeared in the same database is the same user under a new name. */
+            var foundUsers = identity.Where(static c => c.Difference is { Appeared: true, Grant.RowType: AgentGrant.DatabaseUser })
+                .Select(static c => c.Difference.Grant.DatabaseName).ToHashSet(StringComparer.Ordinal);
             foreach (var change in identity)
             {
+                var recreated = lostSids.Count > 0 && change.Difference is { Appeared: true, Grant.RowType: AgentGrant.Principal };
                 var text = (change.Difference.Grant.RowType, change.Difference.Appeared) switch
                 {
                     (AgentGrant.Absent, true) => "Vanished: the catalog does not have the identity",
                     (AgentGrant.Absent, false) => "Appeared: the catalog has the identity again",
-                    (AgentGrant.Principal, true) when identity.Any(static c => c.Difference is { Appeared: false, Grant.RowType: AgentGrant.Principal }) =>
-                        "Recreated: the login has a new sid",
-                    (AgentGrant.DatabaseUser, false) when change.Kind != AgentIdentity.Login => "Vanished: " + change.Difference.Grant.Describe(),
+                    (AgentGrant.Principal, true) when recreated => "Recreated: the login has a new sid",
+                    (AgentGrant.DatabaseUser, false) when change.Kind != AgentIdentity.Login && !foundUsers.Contains(change.Difference.Grant.DatabaseName) =>
+                        "Vanished: " + change.Difference.Grant.Describe(),
                     _ => null,
                 };
                 if (text is not null)
                 {
-                    identities.Add(new(name, text));
+                    identityLines.Add(new(name, text));
                     identityIds.Add(change.ChangeId);
+                    if (recreated)
+                    {
+                        /* A retry needs both halves to tell a recreated login from a new one. */
+                        identityIds.UnionWith(lostSids);
+                    }
                 }
             }
         }
@@ -116,7 +135,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             AgentEscalationMetric, _lastAgentEscalation, key, serverName, escalations, "No new grant",
             administrative ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning, "new grant(s)", now, cancellationToken);
         var sentIdentities = await FireAgentAlertAsync(
-            AgentIdentityChangedMetric, _lastAgentIdentityChanged, key, serverName, identities, "Every marked identity in the catalog",
+            AgentIdentityChangedMetric, _lastAgentIdentityChanged, key, serverName, identityLines, "Every marked identity in the catalog",
             AlertSeverityLevel.Warning, "identity change(s)", now, cancellationToken);
 
         var announced = changes
@@ -130,14 +149,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     private async Task AnnounceAdministrativeGrantsAsync(
-        NpgsqlDataSource postgres, NpgsqlConnection connection, int serverId, string serverName, Dictionary<string, DateTime> marks, DateTime now, CancellationToken cancellationToken)
+        NpgsqlConnection connection, int serverId, string serverName, IReadOnlyList<AgentIdentity> identities, Dictionary<string, DateTime> marks, DateTime now,
+        CancellationToken cancellationToken)
     {
-        var identities = await AgentIdentityStore.ReadForServerAsync(postgres, serverId, ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken);
-        if (identities.Count == 0)
-        {
-            return;
-        }
-
         var captures = await AgentPermissionGate.ReadNewestAsync(
             connection, serverId, identities.Select(static i => i.IdentityId).ToArray(), ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken);
         var lines = new List<AgentAlertLine>();
@@ -174,9 +188,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private async Task AnnounceNewAgentLoginsAsync(
         NpgsqlDataSource postgres, NpgsqlConnection connection, int serverId, string serverName, Dictionary<string, DateTime> marks, DateTime now, CancellationToken cancellationToken)
     {
-        var logins = (await AgentIdentityStore.SuggestAsync(postgres, serverId, now - TimeSpan.FromHours(1), ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken))
-            .Where(l => !marks.ContainsKey("login:" + l.LoginName)).ToList();
-        var keys = logins.Select(static l => "login:" + l.LoginName).ToList();
+        var logins = await AgentIdentityStore.SuggestAsync(
+            postgres, serverId, now - TimeSpan.FromHours(1), ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken, unrecordedOnly: true);
+        var keys = logins.Select(static l => AgentIdentityStore.LoginMarkPrefix + l.LoginName).ToList();
         if (!marks.TryGetValue(LoginBaselineMark, out var started))
         {
             keys.Add(LoginBaselineMark);
@@ -235,28 +249,32 @@ internal sealed partial class DarlingSelfAlertEvaluator
         return !AfterSelfFire(metric, stamps, key, now, SharedCooldown, delivery);
     }
 
-    private static async Task<List<StoredAgentChange>> ReadUnannouncedAgentChangesAsync(NpgsqlConnection connection, int serverId, CancellationToken cancellationToken)
+    /// <summary>The oldest unannounced changes of the marked identities, in whole captures: the ties keep the row cap from splitting one.</summary>
+    private static async Task<List<StoredAgentChange>> ReadUnannouncedAgentChangesAsync(
+        NpgsqlConnection connection, int serverId, IReadOnlyList<AgentIdentity> identities, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(@"
 SELECT s.change_id, s.identity_id, s.principal_name, s.identity_kind, s.change_kind = 'appeared', s.row_type, s.database_name, s.permission_name,
-       s.permission_state, s.class_desc, s.schema_name, s.object_name, s.column_name, 0, 0
+       s.permission_state, s.class_desc, s.schema_name, s.object_name, s.column_name, 0, 0, s.capture_time
 FROM collect.agent_permission_changes AS s
 WHERE s.server_id = $1
+AND   s.identity_id = ANY ($2)
 AND   s.announced_at IS NULL
-ORDER BY s.change_id
-LIMIT 5000", connection);
+ORDER BY s.capture_time
+FETCH FIRST 5000 ROWS WITH TIES", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(identities.Select(static i => i.IdentityId).ToArray());
         var changes = new List<StoredAgentChange>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             changes.Add(new StoredAgentChange(
-                reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3),
+                reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.GetDateTime(15),
                 new AgentGrantChange(reader.GetBoolean(4), AgentPermissionGate.ReadGrant(reader, 5))));
         }
 
-        return changes;
+        return changes.OrderBy(static c => c.CaptureTime).ThenBy(static c => c.ChangeId).ToList();
     }
 
     private static async Task<Dictionary<string, DateTime>> ReadAgentMarksAsync(NpgsqlConnection connection, int serverId, CancellationToken cancellationToken)
