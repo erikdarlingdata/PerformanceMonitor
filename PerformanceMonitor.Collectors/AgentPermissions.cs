@@ -15,7 +15,8 @@ using System.Text;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>A principal an operator marked as an agent (#14039). A login with no <see cref="Sid"/> is found by name.</summary>
-public sealed record AgentIdentity(long IdentityId, string PrincipalName, string Kind, byte[]? Sid)
+/// <remarks><see cref="EveryServer"/> is true for a mark that names no server, so a server without the identity is expected.</remarks>
+public sealed record AgentIdentity(long IdentityId, string PrincipalName, string Kind, byte[]? Sid, bool EveryServer = false)
 {
     public const string Login = "login";
     public const string UserWithoutLogin = "user_without_login";
@@ -53,7 +54,7 @@ public sealed record AgentGrant(
     public const string DatabaseRole = "database_role";
     public const string DatabasePermission = "database_permission";
 
-    /// <summary>The catalog does not have the identity.</summary>
+    /// <summary>The catalog does not have the identity. In a change, <see cref="NeverFound"/> says that no earlier capture had it.</summary>
     public const string Absent = "absent";
 
     /// <summary>The scope could not be read. <see cref="PermissionState"/> says whether an earlier capture did read it.</summary>
@@ -64,6 +65,7 @@ public sealed record AgentGrant(
 
     public const string NeverRead = "NEVER_READ";
     public const string Carried = "CARRIED";
+    public const string NeverFound = "NEVER_FOUND";
 
     public (string, string, string, string, string, string, string, string) Key =>
         (RowType, DatabaseName, PermissionName, PermissionState, ClassDesc, SchemaName, ObjectName, ColumnName);
@@ -169,7 +171,8 @@ public static class AgentPermissionDiff
     }
 
     /// <summary>
-    /// The grants that differ. No previous capture gives no change, except that a marked identity the catalog does not have is reported.
+    /// The grants that differ. No previous capture gives no change, except that an identity the catalog does not have is
+    /// reported, as <see cref="AgentGrant.NeverFound"/> when the previous capture did not have it either.
     /// A scope read for the first time is a baseline, so its grants are not changes.
     /// </summary>
     public static List<AgentGrantChange> Compare(IReadOnlyList<AgentGrant>? previous, IReadOnlyList<AgentGrant> current)
@@ -178,17 +181,21 @@ public static class AgentPermissionDiff
 
         if (previous is null)
         {
-            return current.Where(static g => g.RowType == AgentGrant.Absent).Select(static g => new AgentGrantChange(true, g)).ToList();
+            return current.Where(static g => g.RowType == AgentGrant.Absent).Select(static g => NotFound(g)).ToList();
         }
 
+        var hadIdentity = previous.Any(static g => g.RowType is AgentGrant.Principal or AgentGrant.DatabaseUser);
         var readBefore = ReadScopes(previous);
         var before = previous.Where(static g => !g.IsScopeMarker).DistinctBy(static g => g.Key).ToDictionary(static g => g.Key);
         var after = current.Where(static g => !g.IsScopeMarker).DistinctBy(static g => g.Key).ToDictionary(static g => g.Key);
         return after.Where(p => !before.ContainsKey(p.Key)
-                && (p.Value.RowType == AgentGrant.Absent || readBefore.Contains(p.Value.DatabaseName))).Select(static p => new AgentGrantChange(true, p.Value))
+                && (p.Value.RowType == AgentGrant.Absent || readBefore.Contains(p.Value.DatabaseName)))
+                .Select(p => p.Value.RowType == AgentGrant.Absent && !hadIdentity ? NotFound(p.Value) : new AgentGrantChange(true, p.Value))
             .Concat(before.Where(p => !after.ContainsKey(p.Key) && readBefore.Contains(p.Value.DatabaseName)).Select(static p => new AgentGrantChange(false, p.Value)))
             .ToList();
     }
+
+    private static AgentGrantChange NotFound(AgentGrant absent) => new(true, absent with { PermissionState = AgentGrant.NeverFound });
 
     /// <summary>The new grants that widen access. Losing only the grant option is not one of them.</summary>
     public static List<AgentGrant> Escalations(IReadOnlyList<AgentGrantChange> changes)

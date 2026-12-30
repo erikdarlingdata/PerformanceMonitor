@@ -266,7 +266,7 @@ LIMIT 200");
         while (await reader.ReadAsync(cancellationToken))
         {
             marks.Add(new MarkedAgentIdentity(
-                new AgentIdentity(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetFieldValue<byte[]>(3)),
+                new AgentIdentity(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetFieldValue<byte[]>(3), EveryServer: reader.IsDBNull(4)),
                 reader.IsDBNull(4) ? null : reader.GetInt32(4),
                 reader.GetString(5),
                 reader.GetDateTime(6),

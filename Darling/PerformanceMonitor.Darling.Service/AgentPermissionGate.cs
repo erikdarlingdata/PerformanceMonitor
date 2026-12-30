@@ -102,7 +102,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)";
             }
 
             batch.Rows.AddRange(grants.Select(g => new AgentPermissionSnapshotsCollector.Row(identity, g, hash)));
-            batch.Changes.AddRange(AgentPermissionDiff.Compare(previous?.Grants, grants).Select(d => new Change(identity, previous?.Time, d)));
+
+            /* A mark for every server covers servers that never had the identity, so only a mark that names a server reports that. */
+            batch.Changes.AddRange(AgentPermissionDiff.Compare(previous?.Grants, grants)
+                .Where(d => !identity.EveryServer || d.Grant.PermissionState != AgentGrant.NeverFound)
+                .Select(d => new Change(identity, previous?.Time, d)));
         }
 
         return batch;
