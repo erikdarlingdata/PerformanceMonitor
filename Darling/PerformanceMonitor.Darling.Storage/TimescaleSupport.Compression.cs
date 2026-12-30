@@ -608,7 +608,7 @@ public static partial class TimescaleSupport
     /// <summary>
     /// The sparse entries <c>query_stats</c> compresses with (#11955). An explicit list replaces the derived ones, so the
     /// blooms the hash index and the text search's sample index give are named again (#14120: a text search opens nearly every
-    /// batch without the digest's). An entry added here goes into <see cref="RestartRowSparseIndexStateSql"/> too.
+    /// batch without the digest's). An entry added here goes into <see cref="RestartRowSparseIndexStateSql"/> too, or a store with the older list never gets it.
     /// </summary>
     public const string QueryStatsSparseIndex = "minmax(sample_interval_seconds), bloom(query_hash, collection_time), bloom(query_text_digest)";
 
@@ -645,7 +645,7 @@ public static partial class TimescaleSupport
 
     /// <summary>
     /// #11955: the <c>collect</c> hypertables of <see cref="RestartRowSparseIndexFor"/>, and whether their settings carry the
-    /// single-column entries of the shipped list. TimescaleDB keeps explicit entries in <c>_timescaledb_catalog.compression_settings.index</c>, which only releases
+    /// entries named below: each table's <c>minmax</c>, and the digest bloom a 3.16.0 list lacks (#14120). TimescaleDB keeps explicit entries in <c>_timescaledb_catalog.compression_settings.index</c>, which only releases
     /// from <see cref="RestartRowSparseIndexMinVersion"/> have, so the caller reads the version first.
     /// </summary>
     public const string RestartRowSparseIndexStateSql = @"
