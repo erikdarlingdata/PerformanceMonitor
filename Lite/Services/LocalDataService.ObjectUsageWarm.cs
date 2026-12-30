@@ -57,7 +57,7 @@ ORDER BY
     /// <summary>
     /// Parses one server's Query Store statement texts into the object usage parse cache before the first <c>get_object_usage</c>
     /// needs them (#9885). It reads slices of <c>collection_time</c>, newest first, and parses each slice's texts after its read lock
-    /// is released, so a waiting writer gets in between two slices (#14146). A query found in a newer slice is not read again from an
+    /// is released, so a waiting writer gets in between two slices (#14146). A query found in a newer slice is skipped in an
     /// older one. <paramref name="budget"/> and <see cref="ObjectUsageWarmMaxChars"/> end the reading too, and what is parsed is kept.
     /// <see cref="QueryTextScanCache"/> is thread-safe, so a concurrent reader at worst parses a text twice. Tests pass
     /// <paramref name="scanCache"/> to count parses.
