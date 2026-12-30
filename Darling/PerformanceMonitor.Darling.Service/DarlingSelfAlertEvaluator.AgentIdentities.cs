@@ -9,6 +9,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -37,7 +38,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>For this long after a server's first pass, matching logins are recorded and not announced: they are not new.</summary>
     internal static readonly TimeSpan AgentLoginBaseline = TimeSpan.FromDays(1);
 
-    /// <summary>Longer than the 2 hours a delivery cooldown can last, so a login seen once is still found when a held alert is retried.</summary>
+    /// <summary>
+    /// Longer than the 2 hours that the alert and delivery cooldowns can last, so a login seen once is still found when they end.
+    /// </summary>
     private static readonly TimeSpan s_agentLoginLookback = TimeSpan.FromHours(3);
 
     private const string LoginBaselineMark = "baseline";
@@ -52,6 +55,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private sealed record StoredAgentChange(long ChangeId, long IdentityId, string PrincipalName, string Kind, DateTime CaptureTime, AgentGrantChange Difference);
 
     private sealed record AgentAlertLine(string PrincipalName, string Text);
+
+    private sealed record NewAgentLogins(List<AgentAlertLine> Lines, List<string> MarkKeys);
 
     internal async Task CheckAgentIdentitiesAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken, int? sweepGeneration = null)
@@ -68,24 +73,35 @@ internal sealed partial class DarlingSelfAlertEvaluator
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         var marks = await ReadAgentMarksAsync(connection, serverId, cancellationToken);
         var identities = await AgentIdentityStore.ReadForServerAsync(postgres, serverId, ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken);
+        var newLogins = new NewAgentLogins([], []);
+        ExceptionDispatchInfo? failedLoginRead = null;
+        try
+        {
+            newLogins = await ReadNewAgentLoginsAsync(postgres, connection, serverId, marks, now, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* The stored changes do not depend on this read, so they go out before the failure is reported. */
+            failedLoginRead = ExceptionDispatchInfo.Capture(ex);
+        }
+
+        await AnnounceAgentNewsAsync(connection, serverId, serverName, identities, newLogins, now, cancellationToken);
         if (identities.Count > 0)
         {
-            await AnnounceAgentChangesAsync(connection, serverId, serverName, identities, now, cancellationToken);
             await AnnounceAdministrativeGrantsAsync(connection, serverId, serverName, identities, marks, now, cancellationToken);
         }
 
-        await AnnounceNewAgentLoginsAsync(postgres, connection, serverId, serverName, marks, now, cancellationToken);
+        failedLoginRead?.Throw();
     }
 
-    private async Task AnnounceAgentChangesAsync(
-        NpgsqlConnection connection, int serverId, string serverName, IReadOnlyList<AgentIdentity> identities, DateTime now, CancellationToken cancellationToken)
+    /// <summary>
+    /// Announces the stored changes and the new logins. Identity changes and new logins share a metric and its cooldown, so they go in one message.
+    /// </summary>
+    private async Task AnnounceAgentNewsAsync(
+        NpgsqlConnection connection, int serverId, string serverName, IReadOnlyList<AgentIdentity> identities, NewAgentLogins newLogins, DateTime now,
+        CancellationToken cancellationToken)
     {
-        var changes = await ReadUnannouncedAgentChangesAsync(connection, serverId, identities, cancellationToken);
-        if (changes.Count == 0)
-        {
-            return;
-        }
-
+        var changes = identities.Count > 0 ? await ReadUnannouncedAgentChangesAsync(connection, serverId, identities, cancellationToken) : [];
         var key = Key(serverId);
         var escalations = new List<AgentAlertLine>();
         var identityLines = new List<AgentAlertLine>();
@@ -142,9 +158,28 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var sentEscalations = await FireAgentAlertAsync(
             AgentEscalationMetric, _lastAgentEscalation, key, serverName, escalations, "No new grant",
             administrative ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning, "new grant(s)", now, cancellationToken);
+        var (threshold, noun) = (identityLines.Count, newLogins.Lines.Count) switch
+        {
+            (_, 0) => ("Every marked identity in the catalog", "identity change(s)"),
+            (0, _) => ("No new agent-like login", "new agent-like login(s)"),
+            _ => ("Every marked identity in the catalog and no new agent-like login", "identity change(s) and new agent-like login(s)"),
+        };
+
+        /* The message lists a limited number of lines, so each kind keeps up to half of them. */
+        var listedChanges = AgentAlertMaxItems - Math.Min(newLogins.Lines.Count, AgentAlertMaxItems / 2);
         var sentIdentities = await FireAgentAlertAsync(
-            AgentIdentityChangedMetric, _lastAgentIdentityChanged, key, serverName, identityLines, "Every marked identity in the catalog",
-            AlertSeverityLevel.Warning, "identity change(s)", now, cancellationToken);
+            AgentIdentityChangedMetric, _lastAgentIdentityChanged, key, serverName,
+            [.. identityLines.Take(listedChanges), .. newLogins.Lines, .. identityLines.Skip(listedChanges)], threshold,
+            AlertSeverityLevel.Warning, noun, now, cancellationToken);
+        if (sentIdentities && newLogins.MarkKeys.Count > 0)
+        {
+            await StampAgentMarksAsync(connection, serverId, newLogins.MarkKeys, now, cancellationToken);
+        }
+
+        if (changes.Count == 0)
+        {
+            return;
+        }
 
         var announced = changes
             .Where(c => (sentEscalations || !escalationIds.Contains(c.ChangeId)) && (sentIdentities || !identityIds.Contains(c.ChangeId)))
@@ -193,28 +228,28 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
     }
 
-    private async Task AnnounceNewAgentLoginsAsync(
-        NpgsqlDataSource postgres, NpgsqlConnection connection, int serverId, string serverName, Dictionary<string, DateTime> marks, DateTime now, CancellationToken cancellationToken)
+    /// <summary>The logins to announce. In a server's first day the matching logins are recorded here and none is returned.</summary>
+    private static async Task<NewAgentLogins> ReadNewAgentLoginsAsync(
+        NpgsqlDataSource postgres, NpgsqlConnection connection, int serverId, Dictionary<string, DateTime> marks, DateTime now, CancellationToken cancellationToken)
     {
         var logins = await AgentIdentityStore.SuggestAsync(
             postgres, serverId, now - s_agentLoginLookback, ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken, unrecordedOnly: true);
         var keys = logins.Select(static l => AgentIdentityStore.LoginMarkPrefix + l.LoginName).ToList();
-        if (!marks.TryGetValue(LoginBaselineMark, out var started))
+        var hasBaseline = marks.TryGetValue(LoginBaselineMark, out var started);
+        if (!hasBaseline)
         {
             keys.Add(LoginBaselineMark);
+        }
+
+        if (!hasBaseline || now - started < AgentLoginBaseline)
+        {
             await StampAgentMarksAsync(connection, serverId, keys, now, cancellationToken);
-            return;
+            return new([], []);
         }
 
         var lines = logins.Select(static l => new AgentAlertLine(l.LoginName, $"New login with an agent-like program name: {ReportFailureAlert.Display(l.ProgramName)}. It is not marked."))
             .ToList();
-        if (now - started < AgentLoginBaseline
-            || await FireAgentAlertAsync(
-                AgentIdentityChangedMetric, _lastAgentIdentityChanged, Key(serverId), serverName, lines, "No new agent-like login",
-                AlertSeverityLevel.Warning, "new agent-like login(s)", now, cancellationToken))
-        {
-            await StampAgentMarksAsync(connection, serverId, keys, now, cancellationToken);
-        }
+        return new(lines, keys);
     }
 
     /// <summary>
