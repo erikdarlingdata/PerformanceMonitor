@@ -58,6 +58,9 @@ public static class DarlingAgentPermissionReader
     /// <summary>The change rows' own retention, so the longest window.</summary>
     public const int MaxHoursBack = 365 * 24;
 
+    /// <summary>Change rows captured before this instant may be deleted, whatever window a read asks for.</summary>
+    public static DateTime ChangesRetainedFromUtc() => DateTime.UtcNow.AddHours(-MaxHoursBack);
+
     private static readonly string[] s_metrics = [EscalationMetric, AdministrativeGrantMetric, IdentityChangedMetric];
 
     /* The collector does not run on PostgreSQL or Azure SQL Database, so a mark for every server does not cover them. */

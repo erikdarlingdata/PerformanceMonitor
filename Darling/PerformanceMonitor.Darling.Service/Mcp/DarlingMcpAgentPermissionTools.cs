@@ -117,7 +117,7 @@ public sealed class DarlingMcpAgentPermissionTools
         }
 
         /* Read before the window is, so the longest window ending now does not start before it. */
-        var retainedFrom = DateTime.UtcNow.AddHours(-DarlingAgentPermissionReader.MaxHoursBack);
+        var retainedFrom = DarlingAgentPermissionReader.ChangesRetainedFromUtc();
         if (DarlingReadWindow.Validate(hours_back, as_of, DarlingAgentPermissionReader.MaxHoursBack, out var windowEnd) is { } badWindow)
         {
             return badWindow;
