@@ -480,7 +480,45 @@ public sealed partial class DarlingCollectorRunner
         /* #3936: nudged forward when it would collide with this (server, collector) pair's last stamp, so two snapshots never
            share one collection_time (see CollectionTimeClock). */
         var collectionTime = CollectionTimeClock.NextStrictlyAfter(server.ServerId, definition.Name, DateTime.UtcNow);
+        try
+        {
+            return await RunCoreAtAsync(definition, server, collectionTime, pgLogReadShiftBytes, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && WholeServerSnapshot.IsStoredBy(definition.Name))
+        {
+            await RemoveUnfinishedSnapshotAsync(definition, server, collectionTime);
+            throw;
+        }
+    }
 
+    /// <summary>
+    /// #14066: a run that a stop or a fault ended has stored only some databases, and its stamp would be read as the whole server. A failed
+    /// removal is logged and leaves the rows, and the next run replaces them.
+    /// </summary>
+    private async Task RemoveUnfinishedSnapshotAsync(ICollectorSchemaInfo definition, ServerRuntime server, DateTime collectionTime)
+    {
+        try
+        {
+            await WholeServerSnapshot.RemoveAsync(_postgres, definition, server.ServerId, collectionTime);
+        }
+        catch (Exception ex)
+        {
+            /* A store that goes down with the service is no fault of its own (#9794). */
+            _logger?.Log(
+                StoreStopNotice.IsStoreUnavailable(ex) ? LogLevel.Information : LogLevel.Warning,
+                "{Collector} on '{Server}' ended early and the databases it had stored could not be removed, so its newest snapshot may miss databases until the next run: {Message}",
+                definition.Name, server.Config.DisplayName, ex.Message);
+        }
+    }
+
+    /// <summary>One run under its stamp.</summary>
+    private async Task<CollectorRunResult> RunCoreAtAsync<TRow>(
+        ICollectorDefinition<TRow> definition,
+        ServerRuntime server,
+        DateTime collectionTime,
+        int pgLogReadShiftBytes,
+        CancellationToken cancellationToken)
+    {
         /* Some collectors don't exist on some targets (e.g. ring buffers on Azure SQL DB) —
            skip the cycle entirely, matching Lite. CollectorCatalog.AppliesTo composes the
            engine-dialect check over the definition's own gate, so a T-SQL definition can never be
