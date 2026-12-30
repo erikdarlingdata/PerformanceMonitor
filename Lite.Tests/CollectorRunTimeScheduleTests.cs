@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
@@ -857,6 +858,8 @@ public sealed class CollectorRunTimeScheduleTests : IDisposable
 /// or without a run time, so a restart or a tab open no longer re-runs one; and it reads the server's clock from the
 /// newest server_properties row.
 /// </summary>
+/* The reset tests touch CollectionResetGate and ArchiveService's archive lock, both process-wide. */
+[Collection("CollectionResetGate")]
 public sealed class CollectorRunTimeStartupSeedTests : IDisposable
 {
     private static readonly DateTime Now = DateTime.UtcNow;
@@ -1000,6 +1003,96 @@ public sealed class CollectorRunTimeStartupSeedTests : IDisposable
         }
     }
 
+    /* The size reset: every row of the log goes to Parquet and the hot table starts empty. */
+    private static async Task ResetAsync(DuckDbInitializer duckDb)
+    {
+        CollectionResetGate.ResetForTests();
+        Assert.True(await new ArchiveService(duckDb, duckDb.ArchivePath, NullLogger<ArchiveService>.Instance).ArchiveAllAndResetAsync());
+    }
+
+    [Fact]
+    public async Task AfterASizeReset_TheStartupReadFindsTheDailyRunsOfEveryServerInTheArchive_WithOneRead()
+    {
+        var (duckDb, servers, server) = await OpenAsync();
+        try
+        {
+            var other = new ServerConnection { ServerName = "seed-test-other", DisplayName = "seed-test-other" };
+            servers.AddServer(other);
+            await LogAsync(duckDb, server, "index_object_stats", Now.AddHours(-3), "SUCCESS");
+            await LogAsync(duckDb, server, "trace_flags", Now.AddHours(-30), "SUCCESS");
+            await LogAsync(duckDb, other, "server_properties", Now.AddHours(-3), "SUCCESS");
+            await ResetAsync(duckDb);
+
+            var manager = new ScheduleManager(_dir);
+            var service = new RemoteCollectorService(duckDb, servers, manager);
+            await service.EnsureRunTimeReadyAsync(server);
+            await service.EnsureRunTimeReadyAsync(other);
+
+            var due = Due(manager, server);
+            Assert.DoesNotContain("index_object_stats", due);
+            Assert.Contains("trace_flags", due);
+            Assert.Contains("server_properties", due);
+            Assert.DoesNotContain("server_properties", Due(manager, other));
+            Assert.Contains("index_object_stats", Due(manager, other));
+            Assert.Equal(1, service.ArchiveViewReadsForTests);
+        }
+        finally
+        {
+            duckDb.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task AfterASizeReset_TheLaterOfTheHotAndTheArchivedRunCounts_AndACancelledOneInNeither()
+    {
+        var (duckDb, servers, server) = await OpenAsync();
+        try
+        {
+            await LogAsync(duckDb, server, "index_object_stats", Now.AddHours(-30), "SUCCESS");
+            await LogAsync(duckDb, server, "server_properties", Now.AddHours(-30), "SUCCESS");
+            await LogAsync(duckDb, server, "server_properties", Now.AddHours(-4), "CANCELLED");
+            await LogAsync(duckDb, server, "trace_flags", Now.AddHours(-20), "SUCCESS");
+            await LogAsync(duckDb, server, "database_config", Now.AddHours(-20), "ERROR");
+            await ResetAsync(duckDb);
+            await LogAsync(duckDb, server, "index_object_stats", Now.AddHours(-2), "SUCCESS");
+            await LogAsync(duckDb, server, "trace_flags", Now.AddHours(-1), "CANCELLED");
+
+            var manager = new ScheduleManager(_dir);
+            await new RemoteCollectorService(duckDb, servers, manager).EnsureRunTimeReadyAsync(server);
+
+            var due = Due(manager, server);
+            Assert.DoesNotContain("index_object_stats", due);
+            Assert.Contains("server_properties", due);
+            Assert.DoesNotContain("trace_flags", due);
+            Assert.DoesNotContain("database_config", due);
+        }
+        finally
+        {
+            duckDb.Dispose();
+        }
+    }
+
+    /* A refused daily collector does not run again until the next day, so its refusal has to be found after a reset. */
+    [Fact]
+    public async Task AfterASizeReset_TheLatestOutcomeOfADailyCollector_IsStillItsRefusedRun()
+    {
+        var (duckDb, _, server) = await OpenAsync();
+        try
+        {
+            await LogAsync(duckDb, server, "index_object_stats", Now.AddHours(-20), "SUCCESS");
+            await LogAsync(duckDb, server, "index_object_stats", Now.AddHours(-3), "PERMISSIONS");
+            await ResetAsync(duckDb);
+
+            var outcome = await new LocalDataService(duckDb).GetLatestCollectorOutcomeAsync(RemoteCollectorService.GetServerId(server), "index_object_stats");
+
+            Assert.Equal("PERMISSIONS", outcome.Status);
+        }
+        finally
+        {
+            duckDb.Dispose();
+        }
+    }
+
     [Fact]
     public async Task TheStartupRead_IsDoneOncePerServer_NotOnEveryCycle()
     {
@@ -1079,6 +1172,7 @@ public sealed class CollectorRunTimeStartupSeedTests : IDisposable
     }
 
     private const string ThreeDay = "index_object_stats";
+    private const string Weekly = "index_object_stats";
 
     private static List<string> DueAt(ScheduleManager manager, ServerConnection server, DateTime atUtc) =>
         manager.GetDueCollectorsForServer(server.Id, atUtc).Select(s => s.Name).ToList();
@@ -1167,6 +1261,43 @@ public sealed class CollectorRunTimeStartupSeedTests : IDisposable
             var sweepNext = FirstSlotTheSweepRuns(manager, server, ThreeDay, runAtMinute, now);
 
             Assert.Equal(sweepNext, toolNext);
+        }
+        finally
+        {
+            duckDb.Dispose();
+        }
+    }
+
+    /* #14072: after a size reset the run is in the archive only, which the health tool reads, so the sweep has to name the same day. */
+    [Fact]
+    public async Task AfterASizeReset_ADaysLongCollectorsNextRun_IsTheSameInTheSweepAndInTheHealthTool()
+    {
+        var (duckDb, servers, server) = await OpenAsync();
+        try
+        {
+            var now = DateTime.UtcNow;
+            var runAtMinute = RunAtTwelveHoursOff(now);
+            var storageId = RemoteCollectorService.GetServerId(server);
+            /* Three slot dates back on a weekly interval: older than a daily collector's reach of two days, and the grid's next slot is
+               three days after the next daily one, which a run nobody found would get. */
+            var lastRun = CollectorRunTime.SlotUtc(
+                LatestSlotDate(now, runAtMinute, storageId).AddDays(-3), runAtMinute, storageId, CollectorRunTime.LocalIsUtc)
+                + TimeSpan.FromMinutes(5);
+            var manager = new ScheduleManager(_dir);
+            manager.SetScheduleForServer(server.Id, new List<CollectorSchedule>
+            {
+                new() { Name = Weekly, Enabled = true, FrequencyMinutes = 7 * 1440, RunAt = CollectorRunTime.Format(runAtMinute) },
+            });
+            await LogAsync(duckDb, server, Weekly, lastRun, "SUCCESS");
+            await ResetAsync(duckDb);
+
+            /* The tool's answer before the sweep holds a run comes from the log. */
+            var data = new LocalDataService(duckDb);
+            var toolNext = (await new McpCollectorRunTimes(manager, servers).ReadAsync(
+                data, storageId, await data.GetCollectionHealthAsync(storageId), now))[Weekly].NextRunUtc;
+            await new RemoteCollectorService(duckDb, servers, manager).EnsureRunTimeReadyAsync(server);
+
+            Assert.Equal(toolNext, FirstSlotTheSweepRuns(manager, server, Weekly, runAtMinute, now));
         }
         finally
         {

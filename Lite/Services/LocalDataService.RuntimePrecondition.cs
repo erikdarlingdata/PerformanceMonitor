@@ -22,13 +22,24 @@ public partial class LocalDataService
     /// not <c>collection_time</c>, because two runs inside one cycle can share a timestamp. Lite stamps <c>collection_time</c> with the run's START
     /// but takes the id when the run is logged, so the id order is the completion order (Darling's <c>DarlingRuntimePrecondition</c> orders by time, #4974).
     /// <para>Over a <paramref name="range"/> that ends in the past, the newest run inside it (#13447). The archived runs count there, since the
-    /// hot table can start after the range.</para>
+    /// hot table can start after the range. A daily collector the hot table does not name is looked up there too, as far back as its
+    /// last run counts (#14072): a size reset empties the hot table, and its next run can be a day away.</para>
     /// </summary>
     public async Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> GetLatestCollectorOutcomeAsync(
         int serverId, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range = null)
     {
         var past = WatchedRange.IsPast(range) ? range : null;
         var outcome = await ReadCollectorOutcomeAsync(serverId, collectorName, past);
+        if (past is null && outcome.ObservedUtc is null && CollectorScheduleDefaults.All.ContainsKey(collectorName))
+        {
+            var intervalMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(CollectorScheduleDefaults.ResolveFrequencyMinutes(
+                collectorName, CollectorFrequencyMinutes?.Invoke(serverId, collectorName), fleetOverride: null));
+            if (ScheduleManager.IsDailyOrLonger(intervalMinutes))
+            {
+                var nowUtc = DateTime.UtcNow;
+                outcome = await ReadCollectorOutcomeAsync(serverId, collectorName, (nowUtc - ScheduleManager.LastRunFloor(intervalMinutes), nowUtc));
+            }
+        }
 
         /* One refused run does not explain a past range that was watched in part or read back later. The caller's own watch verdict does. */
         return past is { } judged && CollectorRuntimePrecondition.IsNamedSkip(outcome.Status)
