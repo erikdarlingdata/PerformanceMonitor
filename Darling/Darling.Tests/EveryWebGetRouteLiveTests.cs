@@ -240,6 +240,11 @@ public sealed class EveryWebGetRouteLiveTests
             && !answer.Address.Contains(name + "=", StringComparison.Ordinal)
             && s_parameterValues.TryGetValue(name, out var value))
         {
+            if (name == "server_id" && answer.Address.Contains(PostgresServerName, StringComparison.Ordinal))
+            {
+                value = PostgresServerId.ToString(CultureInfo.InvariantCulture);
+            }
+
             var separator = answer.Address.Contains('?', StringComparison.Ordinal) ? "&" : "?";
             answer = await CallAsync(server, log, answer.Address + separator + name + "=" + Uri.EscapeDataString(value), ct);
         }
@@ -272,7 +277,9 @@ public sealed class EveryWebGetRouteLiveTests
             using var reader = new StreamReader(context.Response.Body);
             var text = await reader.ReadToEndAsync(limit.Token);
             var status = context.Response.StatusCode;
-            var failed = status >= StatusCodes.Status500InternalServerError || s_errorStatus.IsMatch(text);
+            /* A route can log a failed statement and answer 200 without that part. */
+            var failed = status >= StatusCodes.Status500InternalServerError || s_errorStatus.IsMatch(text)
+                || LoggedExceptions().Any(e => e is PostgresException || e.InnerException is PostgresException);
             return new Answer(address, status, text, failed ? $"{Logged()} {Shorten(text)}" : null);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -282,9 +289,10 @@ public sealed class EveryWebGetRouteLiveTests
 
         string Logged() => string.Join(" | ", log.Lines.Skip(linesBefore)
             .Where(line => line.StartsWith("Error", StringComparison.Ordinal) || line.StartsWith("Warning", StringComparison.Ordinal))
-            .Concat(log.ExceptionsAtLevel(LogLevel.Error).Skip(errorsBefore)
-                .Concat(log.ExceptionsAtLevel(LogLevel.Warning).Skip(warningsBefore))
-                .Select(e => $"{e.GetType().Name}: {e.Message}")));
+            .Concat(LoggedExceptions().Select(e => $"{e.GetType().Name}: {e.Message}")));
+
+        IEnumerable<Exception> LoggedExceptions() => log.ExceptionsAtLevel(LogLevel.Error).Skip(errorsBefore)
+            .Concat(log.ExceptionsAtLevel(LogLevel.Warning).Skip(warningsBefore));
     }
 
     private static string HoursAgo(int hours) => DateTime.UtcNow.AddHours(-hours).ToString("s", CultureInfo.InvariantCulture);
