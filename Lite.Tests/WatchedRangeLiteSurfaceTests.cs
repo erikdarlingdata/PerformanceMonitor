@@ -491,12 +491,15 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
         });
     }
 
-    /// <summary>#14176: the empty Overview Blocking lane says that events were lost, whichever of its two capture sessions lost them.</summary>
+    /// <summary>#14176: the empty Overview Blocking lane says that events were lost, whichever of its two capture sessions lost them, also when
+    /// the other session's lost-events read fails.</summary>
     [Theory]
-    [InlineData("", false)]
-    [InlineData("deadlocks", true)]
-    [InlineData("blocked_process_report,deadlocks", true)]
-    public async Task TheEmptyBlockingLane_SaysTheLoss_OnlyWhenEventsWereLost(string lossy, bool saysLoss)
+    [InlineData("", "", false)]
+    [InlineData("deadlocks", "", true)]
+    [InlineData("blocked_process_report,deadlocks", "", true)]
+    [InlineData("blocked_process_report", "deadlocks", true)]
+    [InlineData("deadlocks", "blocked_process_report", true)]
+    public async Task TheEmptyBlockingLane_SaysTheLoss_OnlyWhenEventsWereLost(string lossy, string failing, bool saysLoss)
     {
         await _duckDb.InitializeFromTemplateAsync();
         await SeedRunsAsync(Held, 24, "blocked_process_report", "dmv_blocking_snapshot", "deadlocks");
@@ -506,8 +509,19 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
                 collector, Naive(_end.AddHours(-20)));
         }
 
+        if (failing.Length > 0)
+        {
+            /* Reading a note of this collector through the view is a bad cast. The watched-range reads take no note from the view. */
+            await _seed.ExecuteAsync($"CREATE OR REPLACE VIEW v_collection_log AS SELECT * REPLACE (CASE WHEN collector_name = '{failing}' THEN CAST(CAST(collector_name AS INTEGER) AS VARCHAR) ELSE error_message END AS error_message) FROM collection_log");
+        }
+
         WithTab(async tab =>
         {
+            if (failing.Length > 0)
+            {
+                await Assert.ThrowsAnyAsync<Exception>(() => Service().GetLossRunsInWindowAsync(_serverId, failing, Naive(_end.AddHours(-24)), Naive(_end)));
+            }
+
             var lanes = (CorrelatedTimelineLanesControl)tab.FindName("CorrelatedLanes");
             var clock = (ServerClock)typeof(ServerTab).GetField("_serverClock", Private)!.GetValue(tab)!;
             await lanes.RefreshAsync(24, Naive(_end.AddHours(-24)), Naive(_end), clock, null);
