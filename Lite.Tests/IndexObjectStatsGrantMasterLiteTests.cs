@@ -215,6 +215,8 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
 
         var writes = new List<string>();
         var schedules = new ScheduleManager(Path.Combine(_tempDir, "config"));
+        /* A failed attempt ends the period of a daily collector (#4938), so an hourly interval shows whether the run counted. */
+        schedules.UpdateSchedule(collector, frequencyMinutes: 60);
         var failing = new RemoteCollectorService(_initializers[0], _serverManager!, schedules)
         {
             AzureDatabaseListOverrideForTests = service.AzureDatabaseListOverrideForTests,
