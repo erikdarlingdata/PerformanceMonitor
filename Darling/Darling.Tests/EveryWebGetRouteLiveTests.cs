@@ -57,6 +57,7 @@ public sealed class EveryWebGetRouteLiveTests
     /* A read that answers "parameter X is missing" is called again with X from here, so its statement runs too. */
     private static readonly Dictionary<string, string> s_parameterValues = new(StringComparer.Ordinal)
     {
+        ["area"] = "tempdb",
         ["alert_time"] = "2026-01-02T03:04:05",
         ["blocked_spid"] = "61",
         ["blocking_spid"] = "62",
@@ -66,17 +67,31 @@ public sealed class EveryWebGetRouteLiveTests
         ["database_name"] = "Sales",
         ["deadlock_time"] = "2026-01-02T03:04:05",
         ["event_time"] = "2026-01-02T03:04:05",
-        ["kind"] = "query_stats",
-        ["metric"] = "cpu",
         ["metric_name"] = "Blocking",
+        ["plan_hash_a"] = "a1b2c3d4",
+        ["plan_hash_b"] = "d4c3b2a1",
         ["plan_id"] = "3",
         ["query_hash"] = "0x0102030405060708",
         ["query_id"] = "9",
+        ["queryid"] = "9",
         ["server_id"] = SqlServerId.ToString(CultureInfo.InvariantCulture),
         ["session_id"] = "61",
         ["sql_handle"] = "0x0200",
+        ["table"] = "collect.store_metrics",
         ["wait_type"] = "CXPACKET",
-        ["window_start"] = "2026-01-02T03:04:05",
+        ["window_end"] = HoursAgo(1),
+        ["window_start"] = HoursAgo(2),
+    };
+
+    /* The reads whose one parameter picks the statement: each value is a call of its own. */
+    private static readonly Dictionary<string, (string Parameter, string[] Values)> s_statementChoices = new(StringComparer.Ordinal)
+    {
+        ["get_finops"] = ("view", ["utilization", "index_analysis", "high_impact", "database_resources", "application_connections",
+            "optimization", "storage_growth", "database_sizes"]),
+        ["get_finops_inventory"] = ("view", ["server_inventory"]),
+        ["get_query_repro_script"] = ("kind", ["query_hash", "query_store", "active_snapshot"]),
+        ["get_server_trend"] = ("metric", ["total_waits", "cpu_scheduler", "memory_clerks", "plan_cache", "latch", "spinlock", "session_stats",
+            "collector_duration", "tempdb_file_io", "tempdb_size", "file_io_throughput"]),
     };
 
     private sealed record Seed(Guid RequestId, Guid ProposalId, string ViewId, string RuleId, string TagRuleId, string TagId,
@@ -190,6 +205,8 @@ public sealed class EveryWebGetRouteLiveTests
 
         string[] queries = route switch
         {
+            _ when route.StartsWith(ReadPrefix, StringComparison.Ordinal) && s_statementChoices.TryGetValue(route[ReadPrefix.Length..], out var choice) =>
+                [.. choice.Values.SelectMany(value => new[] { $"{sql}&{choice.Parameter}={value}", $"{postgres}&{choice.Parameter}={value}" })],
             _ when route.StartsWith(ReadPrefix, StringComparison.Ordinal) => [sql, postgres],
             "/api/agent-changes" => ["", $"request={seed.RequestId}"],
             "/api/alert-notebook" => [sql + blocking, postgres + blocking],
@@ -264,6 +281,8 @@ public sealed class EveryWebGetRouteLiveTests
                 .Concat(log.ExceptionsAtLevel(LogLevel.Warning).Skip(warningsBefore))
                 .Select(e => $"{e.GetType().Name}: {e.Message}")));
     }
+
+    private static string HoursAgo(int hours) => DateTime.UtcNow.AddHours(-hours).ToString("s", CultureInfo.InvariantCulture);
 
     private static string OneLine(string text) => text.ReplaceLineEndings(" ");
 
