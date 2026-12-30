@@ -27,7 +27,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class MuteRulesWindow : Window
 {
     private readonly ViewerDataService _dataService;
-    private readonly ObservableCollection<MuteRule> _rules = new();
+    private readonly ObservableCollection<MuteRuleViewRow> _rules = new();
 
     public MuteRulesWindow(ViewerDataService dataService)
     {
@@ -52,6 +52,8 @@ public partial class MuteRulesWindow : Window
         Loaded += async (_, _) => await LoadRulesAsync();
     }
 
+    private MuteRule? SelectedRule => (RulesGrid.SelectedItem as MuteRuleViewRow)?.Rule;
+
     private int _rulesLoad;
     private bool _closed;
 
@@ -73,15 +75,15 @@ public partial class MuteRulesWindow : Window
                 return;
             }
 
-            var picked = (RulesGrid.SelectedItem as MuteRule)?.Id;
+            var picked = SelectedRule?.Id;
             _rules.Clear();
             foreach (var rule in rules)
             {
-                _rules.Add(rule);
+                _rules.Add(new MuteRuleViewRow(rule, _dataService.SharedNames));
             }
 
             /* The rule picked now stays picked, so Pause offers the way back and Delete keeps its rule. */
-            RulesGrid.SelectedItem = picked is null ? null : _rules.FirstOrDefault(r => r.Id == picked);
+            RulesGrid.SelectedItem = picked is null ? null : _rules.FirstOrDefault(r => r.Rule.Id == picked);
 
             NoRulesMessage.Visibility = _rules.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -113,7 +115,7 @@ public partial class MuteRulesWindow : Window
 
     private async void EditRule_Click(object sender, RoutedEventArgs e)
     {
-        if (RulesGrid.SelectedItem is not MuteRule selected)
+        if (SelectedRule is not { } selected)
         {
             return;
         }
@@ -138,7 +140,7 @@ public partial class MuteRulesWindow : Window
 
     private async void ToggleRule_Click(object sender, RoutedEventArgs e)
     {
-        if (RulesGrid.SelectedItem is not MuteRule selected)
+        if (SelectedRule is not { } selected)
         {
             return;
         }
@@ -157,7 +159,7 @@ public partial class MuteRulesWindow : Window
 
     private async void DeleteRule_Click(object sender, RoutedEventArgs e)
     {
-        if (RulesGrid.SelectedItem is not MuteRule selected)
+        if (SelectedRule is not { } selected)
         {
             return;
         }
@@ -204,7 +206,7 @@ public partial class MuteRulesWindow : Window
     /* The button says what it will do to the selected rule (#12805). The access key avoids Edit's and Purge's. */
     private void RulesGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        var verb = (RulesGrid.SelectedItem as MuteRule)?.ToggleVerb ?? "Pause";
+        var verb = SelectedRule?.ToggleVerb ?? "Pause";
         ToggleButton.Content = verb.Insert(verb == "Pause" ? 2 : 1, "_");
     }
 
@@ -221,6 +223,46 @@ public partial class MuteRulesWindow : Window
 
     private void ShowError(string what, Exception ex) =>
         MessageBox.Show($"{what}: {ex.Message}", "Mute Rules", MessageBoxButton.OK, MessageBoxImage.Warning);
+}
+
+/// <summary>One row of the Manage Mute Rules list: what the grid shows of <see cref="Rule"/>, which is the rule that is edited and saved.</summary>
+public sealed class MuteRuleViewRow
+{
+    public MuteRuleViewRow(MuteRule rule, SharedServerNames names)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        ArgumentNullException.ThrowIfNull(names);
+        Rule = rule;
+        ServerName = rule.ServerName is { } name ? names.LabelOf(rule.ServerId, name) : null;
+    }
+
+    public MuteRule Rule { get; }
+
+    /// <summary>The rule's server, with its address when another server has that name too (#14157). A rule without a server id covers
+    /// every server of that name, so it shows the name alone.</summary>
+    public string? ServerName { get; }
+
+    public string StatusDisplay => Rule.StatusDisplay;
+
+    public string? MetricName => Rule.MetricName;
+
+    public string Summary => Rule.Summary;
+
+    public string? Reason => Rule.Reason;
+
+    public string ActionDisplay => Rule.ActionDisplay;
+
+    public string StartsDisplay => Rule.StartsDisplay;
+
+    public DateTime? StartsAtUtc => Rule.StartsAtUtc;
+
+    public string ExpiresDisplay => Rule.ExpiresDisplay;
+
+    public DateTime? ExpiresAtUtc => Rule.ExpiresAtUtc;
+
+    public string CreatedDisplay => Rule.CreatedDisplay;
+
+    public DateTime CreatedAtUtc => Rule.CreatedAtUtc;
 }
 
 /// <summary>The Schedule column of the Manage Mute Rules list (#7040): the rule's repeating window, with a note when it is open now.

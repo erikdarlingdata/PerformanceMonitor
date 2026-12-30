@@ -52,7 +52,7 @@ public partial class ServerActionsTab : UserControl
         var timer = new ViewerLoadTimer();
         try
         {
-            var rows = ServerActionViewRow.From(await ViewerServerTab.Timed(timer, "server actions read", _dataService.ReadServerActionsAsync()));
+            var rows = ServerActionViewRow.From(await ViewerServerTab.Timed(timer, "server actions read", _dataService.ReadServerActionsAsync()), _dataService.SharedNames);
             /* #13606: a reload that began later owns the list. */
             if (load != _actionsLoad)
             {

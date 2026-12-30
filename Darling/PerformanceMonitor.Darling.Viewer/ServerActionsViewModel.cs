@@ -89,12 +89,13 @@ public sealed record ServerActionAnswer(bool Succeeded, string Status, string Me
 /// <summary>One row of the Server actions grid (#6269): one server and one action its engine can run.</summary>
 public sealed class ServerActionViewRow
 {
-    public ServerActionViewRow(ServerActionSwitchRow server, ServerActionSwitchState state)
+    public ServerActionViewRow(ServerActionSwitchRow server, ServerActionSwitchState state, SharedServerNames? names = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(state);
         Server = server;
         State = state;
+        ServerName = (names ?? SharedServerNames.None).LabelOf(server.ServerId, server.ServerName);
     }
 
     public ServerActionSwitchRow Server { get; }
@@ -103,7 +104,8 @@ public sealed class ServerActionViewRow
 
     public int ServerId => Server.ServerId;
 
-    public string ServerName => Server.ServerName;
+    /// <summary>The name the grid and the question before a change show: with the server's address when another server has it too (#14157).</summary>
+    public string ServerName { get; }
 
     /// <summary>The platform's name, as the web page words it.</summary>
     public string EngineDisplay => Server.EngineName;
@@ -139,8 +141,8 @@ public sealed class ServerActionViewRow
     public string ChangedDisplay => State.UpdatedAtUtc is DateTime at ? ViewerTimeHelper.FormatFleetWide(at, "yyyy-MM-dd HH:mm") : "";
 
     /// <summary>One row per server and per action its engine can run, plus any switch that is on but that the engine cannot run (listed with a note so it can be turned off).</summary>
-    public static IReadOnlyList<ServerActionViewRow> From(IEnumerable<ServerActionSwitchRow> servers) =>
-        servers.SelectMany(s => s.Actions.Where(a => a.Valid || a.Enabled).Select(a => new ServerActionViewRow(s, a))).ToList();
+    public static IReadOnlyList<ServerActionViewRow> From(IEnumerable<ServerActionSwitchRow> servers, SharedServerNames? names = null) =>
+        servers.SelectMany(s => s.Actions.Where(a => a.Valid || a.Enabled).Select(a => new ServerActionViewRow(s, a, names))).ToList();
 
     /// <summary>An action in plain words.</summary>
     public static string ActionLabel(string action) => ServerActionNames.Label(action);
