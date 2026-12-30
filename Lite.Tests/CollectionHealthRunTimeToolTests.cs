@@ -342,12 +342,18 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
     }
 
     /* #14060: a run cut off at the slot leaves the day skipped, so the hours count from the run that finished. */
-    [Fact]
-    public void ACancelledRunDoesNotHideTheSkippedDayNote()
+    [Theory]
+    [InlineData(true)]    // the sweep holds the finished run, so nothing was looked up in the log
+    [InlineData(false)]   // the sweep holds none, and the log names it
+    public void ACancelledRunDoesNotHideTheSkippedDayNote(bool held)
     {
+        var row = HealthRow(Daily, Ago(9));
+        row.CurrentStatus = "CANCELLED";
+        var finished = Now.AddHours(-40);
+
         var reading = Assert.Single(McpCollectorRunTimes.Compute(
-            _serverId, new[] { new ScheduleManager.RunTimeSetting(Daily, TwoAm, 1440, true) }, new[] { HealthRow(Daily, Ago(9)) },
-            clock: null, Now, new Dictionary<string, DateTime?> { [Daily] = Ago(40) })).Value;
+            _serverId, new[] { new ScheduleManager.RunTimeSetting(Daily, TwoAm, 1440, true, held ? finished : null) }, new[] { row },
+            clock: null, Now, held ? null : new Dictionary<string, DateTime?> { [Daily] = finished })).Value;
 
         Assert.True(reading.NextRunUtc > Now, "the next slot is ahead");
         Assert.NotNull(reading.SkippedDayNote);
