@@ -234,6 +234,7 @@ public sealed class MuteRuleViewRow
         ArgumentNullException.ThrowIfNull(names);
         Rule = rule;
         ServerName = rule.ServerName is { } name ? names.LabelOf(rule.ServerId, name) : null;
+        ScheduleDisplay = ScheduleAt(rule, DateTime.UtcNow);
     }
 
     public MuteRule Rule { get; }
@@ -252,6 +253,9 @@ public sealed class MuteRuleViewRow
 
     public string ActionDisplay => Rule.ActionDisplay;
 
+    /// <summary>The rule's repeating window, with a note when it is open now (#7040). A one-off rule shows nothing.</summary>
+    public string ScheduleDisplay { get; }
+
     public string StartsDisplay => Rule.StartsDisplay;
 
     public DateTime? StartsAtUtc => Rule.StartsAtUtc;
@@ -263,13 +267,8 @@ public sealed class MuteRuleViewRow
     public string CreatedDisplay => Rule.CreatedDisplay;
 
     public DateTime CreatedAtUtc => Rule.CreatedAtUtc;
-}
 
-/// <summary>The Schedule column of the Manage Mute Rules list (#7040): the rule's repeating window, with a note when it is open now.
-/// A one-off rule shows nothing.</summary>
-public sealed class MuteScheduleConverter : System.Windows.Data.IValueConverter
-{
-    internal static string Display(MuteRule rule, DateTime nowUtc)
+    internal static string ScheduleAt(MuteRule rule, DateTime nowUtc)
     {
         var text = rule.ScheduleText;
         if (text is null)
@@ -279,10 +278,4 @@ public sealed class MuteScheduleConverter : System.Windows.Data.IValueConverter
 
         return rule.IsInWindowAt(nowUtc) ? text + " (in window now)" : text;
     }
-
-    public object Convert(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture) =>
-        value is MuteRule rule ? Display(rule, DateTime.UtcNow) : "";
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture) =>
-        throw new NotSupportedException();
 }

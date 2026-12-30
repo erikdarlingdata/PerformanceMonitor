@@ -162,7 +162,7 @@ export function paintStoreServerLists(container, groups, activeParam, current) {
     }
     anyRead = true;
     if (name === current) {
-      rememberFleet(g.res.data.cards, name);
+      rememberFleet(g.res.data.cards);
       noteEngines(g.res.data.cards);
     }
     const rows = serverNodes(g.res.data, name === current ? activeParam : null, name, name === current, true);

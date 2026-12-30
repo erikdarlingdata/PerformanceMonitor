@@ -353,10 +353,7 @@ export function scheduleCell(r) {
 function scopeText(r, nameOf) {
   const summary = r.match_summary || "Every alert";
   if (r.server_id == null || !r.server_name) return summary;
-  const label = nameOf(r.server_id, r.server_name);
-  if (label === r.server_name) return summary;
-  const prefix = r.server_name + " ";
-  return summary + " " + (label.startsWith(prefix + "(") ? label.slice(prefix.length) : "(" + label + ")");
+  return summary.replace("on " + r.server_name, () => "on " + nameOf(r.server_id, r.server_name));
 }
 
 function ruleRow(r, { canEdit, nameOf }) {

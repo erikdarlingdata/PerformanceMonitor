@@ -28,17 +28,8 @@ export function byDisplayName(a, b) {
   return labelOf(a).localeCompare(labelOf(b));
 }
 
-/** What sharedNames made of the last fleet read, and the store it was for (null without a front door). */
-let fleetNames = null;
-
-/** The sharedNames answer the sidebar's last fleet read of `store` gave, or null before the first one. */
-export function rememberedNames(store) {
-  return fleetNames && fleetNames.store === (store ?? null) ? fleetNames.labelOf : null;
-}
-
-/** Remember which server_id each server_name has, from the cards of a /api/fleet read of `store`. */
-export function rememberFleet(cards, store) {
-  fleetNames = { store: store ?? null, labelOf: sharedNames(cards) };
+/** Remember which server_id each server_name has, from the cards of a /api/fleet read. */
+export function rememberFleet(cards) {
   const next = new Map();
   for (const c of Array.isArray(cards) ? cards : []) {
     if (!c || !Number.isInteger(c.server_id)) continue;

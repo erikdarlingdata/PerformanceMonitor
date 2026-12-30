@@ -272,10 +272,10 @@ public class MuteRule
         var parts = new List<string>();
         if (MetricName != null) parts.Add(MetricName);
         if (ExternalSource != null) parts.Add($"from {ExternalSource}");
-        if (ServerId.HasValue)
-            parts.Add(serverName != null ? $"on {serverName} (#{ServerId.Value})" : $"on server #{ServerId.Value}");
-        else if (serverName != null)
+        if (serverName != null)
             parts.Add($"on {serverName}");
+        else if (ServerId.HasValue)
+            parts.Add($"on server #{ServerId.Value}");
         if (DatabasePattern != null) parts.Add($"db≈{DatabasePattern}");
         if (QueryTextPattern != null) parts.Add($"query≈{QueryTextPattern}");
         if (WaitTypePattern != null) parts.Add($"wait≈{WaitTypePattern}");

@@ -111,12 +111,11 @@ public sealed class DarlingMcpFinOpsInventoryTools
         }
     }
 
-    /// <summary>The rows with the connection key as the name of every server whose name another row has too (#14157).</summary>
+    /// <summary>The rows with the connection key as the name of every server whose own name does not reach it alone (#14157).</summary>
     private static System.Collections.Generic.IEnumerable<ServerInventoryDto> NamedApart(System.Collections.Generic.IReadOnlyList<ServerInventoryDto> inventory)
     {
-        var shared = inventory.GroupBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase)
-            .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return inventory.Select(s => shared.Contains(s.ServerName) ? s with { ServerName = s.ConnectionKey ?? s.ServerName } : s);
+        var servers = inventory.Select(s => new RegisteredServer(s.ServerId, s.ConnectionKey ?? s.ServerName, s.ServerName)).ToList();
+        return inventory.Select((s, i) => s with { ServerName = DarlingServerResolver.AnswerNameOf(servers, servers[i]) });
     }
 
     /// <summary>The response envelope for one page of servers; the legend is present only when a row uses the code.</summary>

@@ -136,7 +136,12 @@ export function timelineSweeps(sweeps, w) {
 
 /* ─────────────────────────── the sweep document ─────────────────────────── */
 
+/* The newest read of each detail box: an answer for an earlier pick is dropped. */
+const detailReads = new WeakMap();
+
 async function renderDetail(box) {
+  const read = {};
+  detailReads.set(box, read);
   mount(box, loadingStrip("Loading sweep…"));
   /* sweep_id arrives as a JSON STRING (#3487): the ids are tick-scale, ~70x past
      Number.MAX_SAFE_INTEGER, so a JSON number here had already been rounded by JSON.parse and this
@@ -150,6 +155,7 @@ async function renderDetail(box) {
     apiGet(selectedSweepId != null ? "/api/sweeps/" + selectedSweepId : "/api/sweeps/latest"),
     serverNamesForRows(),
   ]);
+  if (detailReads.get(box) !== read) return;
   if (res.kind === "error") {
     if (res.status === 404) {
       /* Absence is not a fault: no sweep yet (fresh install / engine off), or a selected sweep that
