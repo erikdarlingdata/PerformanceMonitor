@@ -127,7 +127,29 @@ public sealed class AgentActivityTests
             At("s_0_300.xel", 1, "agent_a", 3), At("s_0_300.xel", 1, "agent_a", 5));
 
         Assert.Equal([7L, 9L, 8L, 7L, 9L], rows.Select(static r => r.IdentityId));
-        Assert.Single(AgentLoginPeriod.Parse(context.StagedItemState[AgentActivityCollector.PeriodsStateKey]));
+
+        /* The cap leaves the second buffer of the next file, with an event from before the change, to the next run. */
+        var state = new Dictionary<string, string> { [AgentActivityCollector.PeriodsStateKey] = AgentLoginPeriod.Serialize(periods) };
+        async Task<IEnumerable<long>> NextRunAsync(params (string, long, string)[] events)
+        {
+            var next = Context(after, state);
+            next.AgentLoginPeriods = AgentLoginPeriod.Parse(state[AgentActivityCollector.PeriodsStateKey]);
+            var stored = await ReadAsync(next, ct, events);
+            foreach (var (key, value) in next.StagedItemState)
+            {
+                state[key] = value;
+            }
+
+            return stored.Select(static r => r.IdentityId).Distinct();
+        }
+
+        var late = At("s_0_300.xel", 2, "agent_a", 3);
+        Assert.Equal([9L], await NextRunAsync([.. Enumerable.Repeat(At("s_0_300.xel", 1, "agent_a", 5), AgentActivityCollector.MaxEventsPerRun - 1), late]));
+        Assert.Equal([7L], await NextRunAsync(late));
+
+        /* A file after that one means that it is read to its end, and the earlier marks go. */
+        Assert.Equal([9L], await NextRunAsync(At("s_0_400.xel", 1, "agent_a", 5)));
+        Assert.Equal(200L, Assert.Single(AgentLoginPeriod.Parse(state[AgentActivityCollector.PeriodsStateKey])).FromFile);
     }
 
     [Fact]
