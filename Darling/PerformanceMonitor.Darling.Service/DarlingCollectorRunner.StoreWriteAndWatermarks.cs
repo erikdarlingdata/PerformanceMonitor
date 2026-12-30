@@ -136,9 +136,10 @@ public sealed partial class DarlingCollectorRunner
         }
 
         /* #14086: a mark that moves between two registrations of one instance leaves both with unread events of it. */
-        if ((object)rows is List<AgentActivityCollector.Row> activityRows && context.AgentActivitySiblings.Count > 0)
+        using var activityWrite = (object)rows is List<AgentActivityCollector.Row> ? await EnterAgentActivityWriteAsync(context, cancellationToken) : null;
+        if ((object)rows is List<AgentActivityCollector.Row> activityRows)
         {
-            activityRows = await DropAgentActivityOfSiblingsAsync(pgConnection, activityRows, context.AgentActivitySiblings, cancellationToken);
+            activityRows = await DropAgentActivityOfSiblingsAsync(pgConnection, activityRows, server.ServerId, context, cancellationToken);
             if (activityRows.Count == 0)
             {
                 return 0;

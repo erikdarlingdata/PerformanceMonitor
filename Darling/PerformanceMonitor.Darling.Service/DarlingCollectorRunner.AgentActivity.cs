@@ -23,7 +23,8 @@ namespace PerformanceMonitor.Darling.Service;
 
 public sealed partial class DarlingCollectorRunner
 {
-    /* One gate per instance that several registrations share: two that swap the session at once drop each other's. */
+    /* One gate per instance. Two registrations that swap the session at once drop each other's, and two that look for each other's
+       rows before either commits both store them (#14144). */
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _agentActivityGates = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Another registration of the same instance (#14086). It is the same start of the instance when <paramref name="IsSameStart"/>.</summary>
@@ -113,24 +114,24 @@ public sealed partial class DarlingCollectorRunner
 
         var self = registrations.First(r => r.ServerId == server.ServerId);
         var stamp = await DarlingAgentActivitySession.InstanceStampAsync(connection, cancellationToken);
-        if (self is { IsReadOnlyIntent: true, OwnStamp: not null } && stamp.Name is not null && !self.IsLastRunOn(stamp.Name))
-        {
-            /* The periods number the files of the replica the last run read, and say nothing about this one's (#14134). */
-            context.AgentLoginPeriods = [];
-        }
-
+        context.AgentActivityStamp = stamp;
         if (stamp.Name is not null)
         {
-            await SaveAgentActivityStateAsync(
-                server.ServerId, context, new() { [AgentActivityCollector.StampStateKey] = ServerEpoch.Serialize(stamp) }, cancellationToken);
+            var state = new Dictionary<string, string>(StringComparer.Ordinal) { [AgentActivityCollector.StampStateKey] = ServerEpoch.Serialize(stamp) };
+            if (self is { IsReadOnlyIntent: true, OwnStamp: not null } && !self.IsLastRunOn(stamp.Name))
+            {
+                /* The periods number the files of the replica the last run read, and say nothing about this one's (#14134). They go with
+                   the old stamp, because the next run takes stored periods as those of the stored stamp (#14144). */
+                context.AgentLoginPeriods = [];
+                state[AgentActivityCollector.PeriodsStateKey] = string.Empty;
+            }
+
+            await SaveAgentActivityStateAsync(server.ServerId, context, state, cancellationToken);
         }
 
         var instance = InstanceOf(server.ServerId, stamp, registrations);
         context.AgentLogins = await UnionOfAgentLoginsAsync(connection, self, own, instance.Siblings, cancellationToken);
-        /* A listener can have stored rows of this instance and be on another replica now, so its stamp does not limit this. Nor does
-           the stamp of a direct registration that has not run since the instance restarted (#14134). */
-        context.AgentActivitySiblings = instance.Siblings.Where(s => s.IsSameStart || (self.IsReadOnlyIntent && !s.IsReadOnlyIntent)).Select(static s => s.ServerId)
-            .Union(registrations.Where(r => r.IsReadOnlyIntent && !self.IsReadOnlyIntent).Select(static r => r.ServerId)).ToList();
+        context.AgentActivitySiblings = AgentActivitySiblingsOf(server.ServerId, instance, registrations);
 
         if (own.Count == 0)
         {
@@ -219,9 +220,11 @@ public sealed partial class DarlingCollectorRunner
         AgentIdentityStore.ReadLoginsForServerAsync(
             _postgres, serverId, (sid, token) => DarlingAgentActivitySession.LoginNameAsync(connection, sid, token), CommandTimeoutSeconds, cancellationToken);
 
-    private async Task<IReadOnlyCollection<AgentActivityRegistration>> ReadAgentActivityRegistrationsAsync(int serverId, CancellationToken cancellationToken)
+    private async Task<IReadOnlyCollection<AgentActivityRegistration>> ReadAgentActivityRegistrationsAsync(
+        int serverId, CancellationToken cancellationToken, NpgsqlConnection? connection = null)
     {
-        await using var command = _postgres.CreateCommand(@"
+        await using var command = connection?.CreateCommand() ?? _postgres.CreateCommand();
+        command.CommandText = @"
 SELECT r.server_id,
        cs.state_key,
        cs.state_value,
@@ -248,7 +251,7 @@ LEFT JOIN config.config_monitored_servers AS own
 LEFT JOIN collect.collector_state AS cs
   ON  cs.server_id = r.server_id
   AND ((cs.collector_name = ANY ($2) AND cs.state_key = $3) OR (cs.collector_name = $4 AND cs.state_key IN ($6, $7, $8)))
-WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)");
+WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)";
         command.CommandTimeout = CommandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(ServerEpoch.IdentityCarrierCollectors.ToArray());
@@ -336,6 +339,31 @@ AND   cs.state_value IS NOT NULL");
         return new AgentActivityInstance(reached.Name, siblings, mayShareUnknown);
     }
 
+    /// <summary>
+    /// The registrations that can have stored this run's events. A listener can have stored rows of this instance and be on another replica now,
+    /// so its stamp does not limit this. Nor does the stamp of a direct registration that has not run since the instance restarted (#14134).
+    /// </summary>
+    private static List<int> AgentActivitySiblingsOf(int serverId, AgentActivityInstance instance, IReadOnlyCollection<AgentActivityRegistration> registrations)
+    {
+        var isReadOnlyIntent = registrations.Any(r => r.ServerId == serverId && r.IsReadOnlyIntent);
+        return instance.Siblings.Where(s => s.IsSameStart || (isReadOnlyIntent && !s.IsReadOnlyIntent)).Select(static s => s.ServerId)
+            .Union(registrations.Where(r => r.IsReadOnlyIntent && !isReadOnlyIntent && r.ServerId != serverId).Select(static r => r.ServerId)).ToList();
+    }
+
+    /// <summary>Waits for the write of another registration of the instance. The caller holds the result until its own write commits (#14144).</summary>
+    private async Task<IDisposable> EnterAgentActivityWriteAsync(CollectorContext context, CancellationToken cancellationToken)
+    {
+        /* Registrations of an instance that reports no name share one gate. */
+        var gate = _agentActivityGates.GetOrAdd(context.AgentActivityStamp?.Name ?? string.Empty, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        return new AgentActivityWrite(gate);
+    }
+
+    private sealed class AgentActivityWrite(SemaphoreSlim gate) : IDisposable
+    {
+        public void Dispose() => gate.Release();
+    }
+
     /// <summary>Records which logins are in force from now on, when they changed. False when the session does not run.</summary>
     private async Task<bool> SaveAgentLoginPeriodsAsync(
         DbConnection connection, int serverId, CollectorContext context, CancellationToken cancellationToken)
@@ -353,8 +381,10 @@ AND   cs.state_value IS NOT NULL");
         if (isDue && (position is not null || isOwnSession))
         {
             context.AgentLoginPeriods = AgentLoginPeriod.With(context.AgentLoginPeriods, context.AgentLogins, position);
-            await SaveAgentActivityStateAsync(
-                serverId, context, new() { [AgentActivityCollector.PeriodsStateKey] = AgentLoginPeriod.Serialize(context.AgentLoginPeriods) }, cancellationToken);
+            /* Not compared with the value the run started with, because this run can have cleared that one (#14144). */
+            await SaveCollectorStateAsync(
+                serverId, AgentActivityCollector.Instance.Name,
+                new Dictionary<string, string> { [AgentActivityCollector.PeriodsStateKey] = AgentLoginPeriod.Serialize(context.AgentLoginPeriods) }, cancellationToken);
         }
 
         return position is not null;
@@ -362,8 +392,21 @@ AND   cs.state_value IS NOT NULL");
 
     /// <summary>The rows without the events that another registration of the instance has stored.</summary>
     private async Task<List<AgentActivityCollector.Row>> DropAgentActivityOfSiblingsAsync(
-        NpgsqlConnection connection, List<AgentActivityCollector.Row> rows, IReadOnlyList<int> siblings, CancellationToken cancellationToken)
+        NpgsqlConnection connection, List<AgentActivityCollector.Row> rows, int serverId, CollectorContext context, CancellationToken cancellationToken)
     {
+        /* A registration can have reached the instance and stored rows since this run read the registrations (#14144). */
+        var siblings = context.AgentActivitySiblings;
+        if (context.AgentActivityStamp is { } stamp)
+        {
+            var registrations = await ReadAgentActivityRegistrationsAsync(serverId, cancellationToken, connection);
+            siblings = siblings.Union(AgentActivitySiblingsOf(serverId, InstanceOf(serverId, stamp, registrations), registrations)).ToList();
+        }
+
+        if (siblings.Count == 0)
+        {
+            return rows;
+        }
+
         await using var command = new NpgsqlCommand(@"
 SELECT aa.event_time, aa.event_type, aa.session_id, aa.statement_text
 FROM collect.agent_activity AS aa
