@@ -124,7 +124,7 @@ FROM generate_series(1, $8) AS g",
         var id = (await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
         await StoreAsync(connection, ct, AgentActivityCollector.Parse(
             AgentActivityTests.Event("sql_batch_completed", "agent", "SELECT 1", time: Now.AddHours(-1).ToString("o"), effectiveLogin: "zz_owner"),
-            [new AgentLogin(id, "agent")], static t => t)!);
+            _ => [new AgentLogin(id, "agent")], static t => t)!);
 
         async Task FoundAsync()
         {

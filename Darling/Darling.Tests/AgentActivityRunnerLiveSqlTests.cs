@@ -65,6 +65,63 @@ public sealed class AgentActivityRunnerLiveSqlTests
         Assert.False(await live.SessionExistsAsync());
     }
 
+    [Theory]
+    [InlineData("SAME", null)]
+    [InlineData(null, "SAME")]
+    public async Task ARunWithNoMark_KeepsTheSession_WhileAnInstanceNameIsNotKnown(string? unmarked, string? marked)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, unmarked);
+        await live.RegisterAsync(Higher, marked);
+        await live.MarkAsync(Higher, live.Login);
+        await live.RunAsync(Higher);
+
+        await live.RunAsync(Lower);
+
+        Assert.True(await live.SessionExistsAsync(), "The registration with no mark dropped the session of the marked one.");
+    }
+
+    [Fact]
+    public async Task ANewSidOnAnAbsentMark_IsCaptured_BeforeTheNextPermissionCapture()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        byte[] oldSid = [.. Guid.NewGuid().ToByteArray()];
+        var identity = await live.MarkAsync(Lower, live.Login, oldSid);
+        await live.CaptureAsync(Lower, identity, oldSid, name: null, day: 1);
+        await live.RunAsync(Lower);
+        Assert.False(await live.SessionExistsAsync(), "The login of the marked name is not the marked sid's.");
+
+        Assert.Equal(identity, await live.MarkAsync(Lower, live.Login, await live.SidAsync()));
+        await live.RunAsync(Lower);
+        await live.AgentBatchAsync(live.Login, "new_sid");
+        await live.MarkAsync(Lower, "no_such_agent_" + live.Suffix);
+        await live.RunAsync(Lower);
+
+        Assert.Equal(1L, await live.StoredAsync("new_sid", $"identity_id = {identity}"));
+    }
+
+    [Fact]
+    public async Task AMarkThatTakesOverALogin_LeavesTheEarlierStatementsToTheEarlierMark()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        var fleet = await live.MarkAsync(null, live.Login);
+        await live.RunAsync(Lower);
+        await live.AgentBatchAsync(live.Login, "fleet_only");
+
+        var own = await live.MarkAsync(Lower, live.Login);
+        await live.RunAsync(Lower);
+        await live.AgentBatchAsync(live.Login, "own_mark");
+        await live.MarkAsync(Lower, "no_such_agent_" + live.Suffix);
+        await live.RunAsync(Lower);
+
+        Assert.Equal((1L, 1L), (await live.StoredAsync("fleet_only"), await live.StoredAsync("own_mark")));
+        Assert.Equal(1L, await live.StoredAsync("fleet_only", $"identity_id = {fleet}"));
+        Assert.Equal(1L, await live.StoredAsync("own_mark", $"identity_id = {own}"));
+    }
+
     [Fact]
     public async Task ABookmarkThatCannotBeSaved_StoresNoRowTwice()
     {
@@ -212,10 +269,11 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
         public async Task<long> MarkAsync(int? serverId, string name, byte[]? sid = null) =>
             (await AgentIdentityStore.MarkAsync(Store, serverId, name, AgentIdentity.Login, sid, "test", null, 30, _ct)).IdentityId;
 
-        public Task RegisterAsync(int serverId, string instance) => StoreAsync($@"
-INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ({serverId}, 'agent-activity-{serverId}', 'agent-activity-{serverId}');
+        /// <summary>A registration, with the instance name its runs reported or null when none has.</summary>
+        public Task RegisterAsync(int serverId, string? instance) => StoreAsync($@"
+INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ({serverId}, 'agent-activity-{serverId}', 'agent-activity-{serverId}');" + (instance is null ? string.Empty : $@"
 INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
-VALUES ({serverId}, '{ServerEpoch.IdentityCarrierCollectors[0]}', '{ServerEpoch.IdentityStateKey}', '{ServerEpoch.Serialize(new(new DateTime(2030, 1, 1), instance))}', now() AT TIME ZONE 'UTC');");
+VALUES ({serverId}, '{ServerEpoch.IdentityCarrierCollectors[0]}', '{ServerEpoch.IdentityStateKey}', '{ServerEpoch.Serialize(new(new DateTime(2030, 1, 1), instance))}', now() AT TIME ZONE 'UTC');"));
 
         public async Task<string> RunAsync(int serverId)
         {
@@ -243,13 +301,13 @@ VALUES ({serverId}, '{ServerEpoch.IdentityCarrierCollectors[0]}', '{ServerEpoch.
             return (byte[])(await command.ExecuteScalarAsync(_ct))!;
         }
 
-        /// <summary>A capture of the permission snapshots that found the marked sid under a name.</summary>
-        public Task CaptureAsync(int serverId, long identityId, byte[] sid, string name, int day) => StoreAsync($@"
+        /// <summary>A capture of the permission snapshots that found the marked sid under a name, or did not find it when the name is null.</summary>
+        public Task CaptureAsync(int serverId, long identityId, byte[] sid, string? name, int day) => StoreAsync($@"
 INSERT INTO collect.agent_permission_snapshots
     (collection_id, collection_time, server_id, server_name, identity_id, principal_name, identity_kind, grant_set_hash, row_type, database_name,
      permission_name, permission_state, class_desc, schema_name, object_name, column_name, major_id, minor_id)
 SELECT {day}, make_date(2030, 1, {day}), {serverId}, 's', {identityId}, '{Login}', 'login', 'h', r.row_type, '', '', '', '', '', r.object_name, '', 0, 0
-FROM (VALUES ('{AgentGrant.Principal}', '0x{Convert.ToHexString(sid)}'), ('{AgentGrant.LoginName}', '{name}')) AS r(row_type, object_name)");
+FROM (VALUES {(name is null ? $"('{AgentGrant.Absent}', '')" : $"('{AgentGrant.Principal}', '0x{Convert.ToHexString(sid)}'), ('{AgentGrant.LoginName}', '{name}')")}) AS r(row_type, object_name)");
 
         public async Task<bool> SessionExistsAsync()
         {

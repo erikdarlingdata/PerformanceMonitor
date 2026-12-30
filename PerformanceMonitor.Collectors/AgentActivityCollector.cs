@@ -222,6 +222,19 @@ WHERE 1 = 0;";
         var rowsBeforeCurrent = 0;
         var events = 0;
         IReadOnlyList<AgentLogin> logins = context.AgentLogins;
+        (string File, int Period)? mapped = null;
+
+        IReadOnlyList<AgentLogin> LoginsAt(string file, DateTime eventTime)
+        {
+            var at = (file, AgentLoginPeriod.IndexFor(context.AgentLoginPeriods, file, eventTime));
+            if (at != mapped)
+            {
+                mapped = at;
+                logins = AgentLoginPeriod.LoginsFor(context.AgentLoginPeriods, at.Item2, file, context.AgentLogins);
+            }
+
+            return logins;
+        }
 
         /* A refused bookmark leaves an empty result set in front of the one that holds the events. */
         do
@@ -232,18 +245,13 @@ WHERE 1 = 0;";
                 var position = new Bookmark(reader.GetString(0), reader.GetInt64(1));
                 if (position != current)
                 {
-                    if (position.File != current?.File)
-                    {
-                        logins = AgentLoginPeriod.LoginsFor(context.AgentLoginPeriods, position.File, context.AgentLogins);
-                    }
-
                     finished = current;
                     current = position;
                     rowsBeforeCurrent = rows.Count;
                 }
 
                 /* A read that did not resume can return events an earlier one stored. */
-                var row = Parse(reader.GetString(2), logins, scrub.Text);
+                var row = Parse(reader.GetString(2), time => LoginsAt(position.File, time), scrub.Text);
                 if (row is not null && (reader.GetBoolean(3) || context.Watermark is not { } stored || row.EventTime > stored))
                 {
                     rows.Add(row);
@@ -273,9 +281,9 @@ WHERE 1 = 0;";
     }
 
     /// <summary>One event as a row, or null for a connection pool reset, a login with no mark and one that another registration stores.</summary>
-    public static Row? Parse(string eventXml, IReadOnlyList<AgentLogin> logins, Func<string, string?> scrub)
+    public static Row? Parse(string eventXml, Func<DateTime, IReadOnlyList<AgentLogin>> loginsAt, Func<string, string?> scrub)
     {
-        ArgumentNullException.ThrowIfNull(logins);
+        ArgumentNullException.ThrowIfNull(loginsAt);
         ArgumentNullException.ThrowIfNull(scrub);
 
         /* Statement text can hold control characters, which SQL Server writes as references that a checking reader refuses. */
@@ -290,6 +298,10 @@ WHERE 1 = 0;";
 
         var objectName = Read("data", "object_name");
         var loginName = Read("action", "session_server_principal_name");
+        var eventTime = DateTime.SpecifyKind(
+            DateTimeOffset.Parse(root.Attribute("timestamp")!.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).UtcDateTime,
+            DateTimeKind.Unspecified);
+        var logins = loginsAt(eventTime);
         var login = logins.FirstOrDefault(l => string.Equals(l.LoginName, loginName, StringComparison.Ordinal))
             ?? logins.FirstOrDefault(l => string.Equals(l.LoginName, loginName, StringComparison.OrdinalIgnoreCase));
         if (login is null or { StoredElsewhere: true } || string.Equals(objectName, PoolReset, StringComparison.OrdinalIgnoreCase))
@@ -306,9 +318,7 @@ WHERE 1 = 0;";
         var stored = text is null ? null : scrub(text);
         return new Row(
             login.IdentityId,
-            DateTime.SpecifyKind(
-                DateTimeOffset.Parse(root.Attribute("timestamp")!.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).UtcDateTime,
-                DateTimeKind.Unspecified),
+            eventTime,
             EventTypeOf(root.Attribute("name")!.Value),
             Read("action", "database_name"),
             appName,

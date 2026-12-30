@@ -106,16 +106,28 @@ WHERE ses.name = @session_name
 OPTION(RECOMPILE);";
 
     /// <summary>The file the running session writes to now. No row when it does not run.</summary>
-    public const string CurrentFileSql = @"
+    public const string CurrentPositionSql = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
 SELECT
-    file_name = CONVERT(xml, dxst.target_data).value('(EventFileTarget/File/@name)[1]', 'nvarchar(260)')
+    file_name = CONVERT(xml, dxst.target_data).value('(EventFileTarget/File/@name)[1]', 'nvarchar(260)'),
+    server_time_utc = SYSUTCDATETIME()
 FROM sys.dm_xe_sessions AS dxs
 JOIN sys.dm_xe_session_targets AS dxst
   ON dxst.event_session_address = dxs.address
 WHERE dxs.name = @session_name
 AND   dxst.target_name = N'event_file'
+OPTION(RECOMPILE);";
+
+    /// <summary>The name of the login with a sid. A sid can also belong to a server role, which is no login.</summary>
+    public const string LoginNameSql = @"
+SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+SELECT
+    login_name = sp.name
+FROM sys.server_principals AS sp
+WHERE sp.sid = @sid
+AND   sp.type <> 'R'
 OPTION(RECOMPILE);";
 
     /// <summary>The session's file target, without the suffix SQL Server adds. A name with no folder lands in the instance's log folder.</summary>

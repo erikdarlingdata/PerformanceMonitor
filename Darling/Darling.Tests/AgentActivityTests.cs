@@ -90,7 +90,7 @@ public sealed class AgentActivityTests
         var ct = TestContext.Current.CancellationToken;
         AgentLogin[] before = [new(7, "agent_a"), new(8, "gone")];
         AgentLogin[] after = [new(7, "agent_new"), new(9, "agent_a"), new(10, "theirs", StoredElsewhere: true)];
-        var periods = AgentLoginPeriod.With(AgentLoginPeriod.With([], before, null), after, 200);
+        var periods = AgentLoginPeriod.With(AgentLoginPeriod.With([], before, null), after, new(200, default));
         Assert.False(AgentLoginPeriod.NeedsPeriod(AgentLoginPeriod.Parse(AgentLoginPeriod.Serialize(periods)), after));
 
         var context = Context(after);
@@ -108,6 +108,29 @@ public sealed class AgentActivityTests
     }
 
     [Fact]
+    public async Task AChangeOfMark_CountsFromItsTime_WhenTheSessionStays()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        AgentLogin[] before = [new(7, "agent_a"), new(20, "agent_b", StoredElsewhere: true)];
+        AgentLogin[] after = [new(9, "agent_a"), new(8, "agent_b")];
+        var periods = AgentLoginPeriod.With(AgentLoginPeriod.With([], before, null), after, new(200, new DateTime(2030, 1, 2, 4, 0, 0)));
+
+        var context = Context(after);
+        context.AgentLoginPeriods = AgentLoginPeriod.Parse(AgentLoginPeriod.Serialize(periods));
+        (string, long, string) At(string file, long offset, string login, int hour) =>
+            (file, offset, Event("sql_batch_completed", login, login, time: $"2030-01-02T{hour:00}:30:00.000Z"));
+        var rows = await ReadAsync(context, ct,
+            At("s_0_200.xel", 1, "agent_a", 3), At("s_0_200.xel", 1, "agent_a", 4),
+            /* The other registration can have stopped storing this login before this one recorded its own mark. */
+            At("s_0_200.xel", 2, "agent_b", 3),
+            /* A buffered event reaches the next file. */
+            At("s_0_300.xel", 1, "agent_a", 3), At("s_0_300.xel", 1, "agent_a", 5));
+
+        Assert.Equal([7L, 9L, 8L, 7L, 9L], rows.Select(static r => r.IdentityId));
+        Assert.Single(AgentLoginPeriod.Parse(context.StagedItemState[AgentActivityCollector.PeriodsStateKey]));
+    }
+
+    [Fact]
     public void WithNoMarkedLogin_TheRunDropsTheSession_AndReadsNoFile()
     {
         var sql = AgentActivityCollector.Instance.BuildQuery(Context([])).Text;
@@ -120,24 +143,24 @@ public sealed class AgentActivityTests
     public void AnEvent_IsMappedToItsIdentity_WithItsRequestTag()
     {
         var text = new string('x', AttentionCollector.MaxStatementTextLength + 10);
-        var row = AgentActivityCollector.Parse(Event("sql_batch_completed", "O'Agent", text, app: "agent request:42"), Logins, static t => t)!;
+        var row = AgentActivityCollector.Parse(Event("sql_batch_completed", "O'Agent", text, app: "agent request:42"), static _ => Logins, static t => t)!;
 
         Assert.Equal((8L, "batch", "42", "app", "host", 5L, 1200L), (row.IdentityId, row.EventType, row.RequestTag, row.DatabaseName, row.ClientHostName, row.RowCount, row.DurationMicroseconds));
         Assert.Equal(new DateTime(2030, 1, 2, 3, 4, 5, 678), row.EventTime);
         Assert.Equal(AttentionCollector.MaxStatementTextLength, row.StatementText!.Length);
 
-        var rpc = AgentActivityCollector.Parse(Event("rpc_completed", "agent_a", "exec dbo.p", objectName: "p"), Logins, static t => t)!;
+        var rpc = AgentActivityCollector.Parse(Event("rpc_completed", "agent_a", "exec dbo.p", objectName: "p"), static _ => Logins, static t => t)!;
         Assert.Equal((7L, "rpc", "p", "exec dbo.p", null), (rpc.IdentityId, rpc.EventType, rpc.ObjectName, rpc.StatementText, rpc.RequestTag));
 
-        Assert.Null(AgentActivityCollector.Parse(Event("rpc_completed", "agent_a", "exec sp_reset_connection", objectName: "sp_reset_connection"), Logins, static t => t));
-        Assert.Null(AgentActivityCollector.Parse(Event("sql_batch_completed", "someone_else", "SELECT 1"), Logins, static t => t));
+        Assert.Null(AgentActivityCollector.Parse(Event("rpc_completed", "agent_a", "exec sp_reset_connection", objectName: "sp_reset_connection"), static _ => Logins, static t => t));
+        Assert.Null(AgentActivityCollector.Parse(Event("sql_batch_completed", "someone_else", "SELECT 1"), static _ => Logins, static t => t));
     }
 
     [Fact]
     public void AnError_IsARowOfItsOwnKind_WithItsNumberAndMessage()
     {
         const string xml = @"<event name=""error_reported"" package=""sqlserver"" timestamp=""2030-01-02T03:04:05.678Z""><data name=""error_number""><value>229</value></data><data name=""severity""><value>14</value></data><data name=""state""><value>5</value></data><data name=""message""><value>The SELECT permission was denied on the object 't'.</value></data><action name=""session_server_principal_name""><value>agent_a</value></action></event>";
-        var row = AgentActivityCollector.Parse(xml, Logins, static t => t)!;
+        var row = AgentActivityCollector.Parse(xml, static _ => Logins, static t => t)!;
 
         Assert.Equal((7L, "error", "Error 229, severity 14, state 5: The SELECT permission was denied on the object 't'."), (row.IdentityId, row.EventType, row.StatementText));
         Assert.Equal((null, null), (row.RowCount, row.DurationMicroseconds));
