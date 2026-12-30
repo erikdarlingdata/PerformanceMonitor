@@ -108,6 +108,7 @@ public sealed class SqlServerCollectorsLiveSqlTests(ITestOutputHelper output)
         var builder = new SqlConnectionStringBuilder(runtime.ConnectionString) { Pooling = false, ApplicationName = s_scaffolding };
         if (Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER") is { Length: > 0 } admin)
         {
+            builder.IntegratedSecurity = false;
             builder.UserID = admin;
             builder.Password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_PASSWORD") ?? string.Empty;
         }
@@ -270,7 +271,14 @@ VALUES (gen_random_uuid(), 1, $1, 'test', 'query_performance', 'test', now(), no
             installId: () => installId, collectorEnabled: (_, _) => true);
 
         const string SessionNames = "SELECT ISNULL(STUFF((SELECT N'|' + name FROM sys.server_event_sessions FOR XML PATH(N'')), 1, 1, N''), N'');";
+        const string StoppedSessionNames =
+            "SELECT ISNULL(STUFF((SELECT N'|' + s.name FROM sys.server_event_sessions AS s WHERE NOT EXISTS (SELECT 1 FROM sys.dm_xe_sessions AS r WHERE r.name = s.name) FOR XML PATH(N'')), 1, 1, N''), N'');";
+        const string Settings =
+            "SELECT CONCAT(MAX(CASE WHEN name = N'show advanced options' THEN CONVERT(integer, value_in_use) END), N'|', MAX(CASE WHEN name = N'blocked process threshold (s)' THEN CONVERT(integer, value_in_use) END)) FROM sys.configurations;";
         var sessionsBefore = ((string)(await AdminAsync(admin, SessionNames, ct))!).Split('|');
+        /* The session setup starts a stopped session and raises a blocked process threshold of 0, so both are put back at the end. */
+        var stoppedBefore = ((string)(await AdminAsync(admin, StoppedSessionNames, ct))!).Split('|');
+        var settingsBefore = ((string)(await AdminAsync(admin, Settings, ct))!).Split('|').Select(v => int.Parse(v, CultureInfo.InvariantCulture)).ToArray();
         var quoted = DarlingXeSessionCleanup.BracketQuote(database!);
         var errorSession = "pm14079_errors_" + installId;
         var runs = new List<string>();
@@ -405,8 +413,28 @@ VALUES (gen_random_uuid(), 1, $1, 'test', 'query_performance', 'test', now(), no
             {
                 await AdminAsync(admin, $"DROP EVENT SESSION {DarlingXeSessionCleanup.BracketQuote(name)} ON SERVER;", CancellationToken.None);
             }
+
+            var stoppedAfter = ((string)(await AdminAsync(admin, StoppedSessionNames, CancellationToken.None))!).Split('|');
+            foreach (var name in stoppedBefore.Except(stoppedAfter).Where(own.Contains))
+            {
+                await AdminAsync(admin, $"ALTER EVENT SESSION {DarlingXeSessionCleanup.BracketQuote(name)} ON SERVER STATE = STOP;", CancellationToken.None);
+            }
+
+            await AdminAsync(admin, RestoreThreshold, CancellationToken.None, ("@advanced", settingsBefore[0]), ("@threshold", settingsBefore[1]));
         }
     }
+
+    private const string RestoreThreshold = """
+IF EXISTS (SELECT 1 FROM sys.configurations WHERE name = N'blocked process threshold (s)' AND CONVERT(integer, value_in_use) <> @threshold)
+BEGIN
+    EXECUTE sys.sp_configure N'show advanced options', 1;
+    RECONFIGURE;
+    EXECUTE sys.sp_configure N'blocked process threshold (s)', @threshold;
+    RECONFIGURE;
+    EXECUTE sys.sp_configure N'show advanced options', @advanced;
+    RECONFIGURE;
+END;
+""";
 
     /// <summary>
     /// Two open jobs in msdb's own tables, so no SQL Server Agent has to run: one with two successful runs of 90 and 150 seconds (a failed
