@@ -12,6 +12,7 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
@@ -169,6 +170,139 @@ public sealed class AgentActivityRunnerLiveSqlTests
         await live.RunAsync(Lower);
         await live.RunAsync(Higher);
         Assert.Equal(1L, await live.StoredAsync("split"));
+    }
+
+    /// <summary>#14134: a listener that alternates between two replicas leaves a shared login to the registration of the replica it reached.</summary>
+    [Theory]
+    [InlineData(Lower, Higher)]
+    [InlineData(Higher, Lower)]
+    public async Task ASharedLogin_IsStoredOnce_WhenAListenerAlternatesBetweenReplicas(int listener, int direct)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(listener, null, isReadOnlyIntent: true);
+        await live.RegisterAsync(direct, null);
+        await live.MarkAsync(listener, live.Login);
+        var other = new OtherReplica();
+        async Task RunListenerAsync(bool onOther)
+        {
+            live.Runner.TargetProviderOverrideForTests = onOther ? _ => other : null;
+            await live.RunAsync(listener);
+            live.Runner.TargetProviderOverrideForTests = null;
+        }
+
+        /* The listener stores this one while it has the only mark, and is gone when the direct registration first reads the file. */
+        await RunListenerAsync(onOther: false);
+        await live.AgentBatchAsync(live.Login, "before_mark");
+        await TestWait.UntilAsync(
+            async () =>
+            {
+                await RunListenerAsync(onOther: false);
+                return await live.StoredAsync("before_mark") == 1;
+            },
+            "the listener stores the statement from before the direct registration's mark", TimeSpan.FromSeconds(60), ct);
+        await RunListenerAsync(onOther: true);
+        await live.MarkAsync(direct, live.Login);
+        await live.RunAsync(direct);
+        await RunListenerAsync(onOther: false);
+        await live.RunAsync(direct);
+        var onDirect = new List<string>();
+        var onOtherReplica = new List<string>();
+        for (var round = 0; round < 3; round++)
+        {
+            onDirect.Add($"after_a{round}");
+            await live.AgentBatchAsync(live.Login, onDirect[^1]);
+            await live.RunAsync(direct);
+            onOtherReplica.Add($"other{round}");
+            other.AddBatch(live.Login, $"{onOtherReplica[^1]}_{live.Suffix}", await live.UtcNowAsync());
+            await RunListenerAsync(onOther: true);
+
+            /* The listener reads this one's file and leaves again before the direct registration runs. */
+            onDirect.Add($"after_b{round}");
+            await live.AgentBatchAsync(live.Login, onDirect[^1]);
+            await RunListenerAsync(onOther: false);
+            await RunListenerAsync(onOther: true);
+            await live.RunAsync(direct);
+            await RunListenerAsync(onOther: false);
+        }
+
+        foreach (var marker in onDirect.Concat(onOtherReplica).Append("before_mark"))
+        {
+            Assert.True(await live.StoredAsync(marker) == 1, $"{marker} is stored {await live.StoredAsync(marker)} times.");
+        }
+
+        foreach (var marker in onOtherReplica)
+        {
+            Assert.Equal(1L, await live.StoredAsync(marker, $"server_id = {listener}"));
+        }
+    }
+
+    /// <summary>#14134: what a listener recorded about the logins of one replica does not hold for the files of another.</summary>
+    [Fact]
+    public async Task AListener_StoresALoginOnAnotherReplica_ThatADirectRegistrationStoresOnTheFirst()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: true);
+        await live.RegisterAsync(Higher, null);
+        await live.MarkAsync(Lower, live.Login);
+        await live.MarkAsync(Higher, live.Login);
+        await live.RunAsync(Higher);
+        await live.RunAsync(Lower);
+
+        var other = new OtherReplica();
+        other.AddBatch(live.Login, "elsewhere_" + live.Suffix, await live.UtcNowAsync());
+        live.Runner.TargetProviderOverrideForTests = _ => other;
+        await live.RunAsync(Lower);
+
+        Assert.Equal(1L, await live.StoredAsync("elsewhere", $"server_id = {Lower}"));
+    }
+
+    /// <summary>#14134: two registrations of one instance. The read-only intent one stores only the login that the other does not mark.</summary>
+    [Fact]
+    public async Task ASharedLogin_IsStoredByTheDirectRegistration_AndAListenersOwnLoginByTheListener()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, await live.InstanceAsync(), isReadOnlyIntent: true);
+        await live.RegisterAsync(Higher, await live.InstanceAsync());
+        await live.MarkAsync(Lower, live.Login);
+        var direct = await live.MarkAsync(Higher, live.Login);
+        await live.RunAsync(Lower);
+        await live.RunAsync(Higher);
+        await live.RunAsync(Lower);
+
+        await live.AgentBatchAsync(live.Login, "both");
+        await live.RunAsync(Lower);
+        await live.RunAsync(Higher);
+        Assert.Equal(1L, await live.StoredAsync("both"));
+        Assert.Equal(1L, await live.StoredAsync("both", $"server_id = {Higher}"));
+
+        await live.StoreAsync($"DELETE FROM config.agent_identities WHERE identity_id = {direct}");
+        await live.RunAsync(Higher);
+        await live.RunAsync(Lower);
+        await live.AgentBatchAsync(live.Login, "listener_only");
+        await live.RunAsync(Higher);
+        await live.RunAsync(Lower);
+        Assert.Equal(1L, await live.StoredAsync("listener_only"));
+        Assert.Equal(1L, await live.StoredAsync("listener_only", $"server_id = {Lower}"));
+    }
+
+    /// <summary>#14134: after a rename the other collectors still name the old instance, and the session's own record names the new one.</summary>
+    [Fact]
+    public async Task ARunWithNoMark_KeepsTheSession_OfAMarkedRegistrationWhoseSessionRecordNamesTheInstance()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, await live.InstanceAsync());
+        await live.RegisterAsync(Higher, "OLD_NAME");
+        await live.MarkAsync(Higher, live.Login);
+        await live.RunAsync(Higher);
+        await live.StoreAsync($"DELETE FROM collect.collector_state WHERE server_id = {Higher} AND state_key = '{AgentActivityCollector.StampStateKey}'");
+
+        await live.RunAsync(Lower);
+
+        Assert.True(await live.SessionExistsAsync(), "The registration with no mark dropped the session of the marked one.");
     }
 
     [Fact]
@@ -333,14 +467,23 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
     }
 
     /// <summary>A scratch store, a runner with its own install id, and a login on the SQL Server. Disposing removes all of them.</summary>
-    /// <summary>The other replica of a listener: it reports its own name, and has no session and no files.</summary>
+    /// <summary>The other replica of a listener: it reports its own name, and has no session and no files but the batches a test adds.</summary>
     private sealed class OtherReplica : ITargetProvider
     {
+        private readonly List<string> _events = [];
+
+        public void AddBatch(string login, string text, DateTime timeUtc) => _events.Add($@"
+<event name=""{AgentActivityXeSession.BatchEvent}"" timestamp=""{timeUtc.ToString("yyyy-MM-ddTHH:mm:ss.fff", CultureInfo.InvariantCulture)}Z"">
+<data name=""batch_text""><value>{text}</value></data>
+<action name=""session_server_principal_name""><value>{login}</value></action>
+<action name=""session_id""><value>50</value></action>
+</event>");
+
         public CollectorTargetEngine Engine => CollectorTargetEngine.SqlServer;
 
-        public DbConnection CreateConnection(string connectionString) => new Connection();
+        public DbConnection CreateConnection(string connectionString) => new Connection(this);
 
-        public DbCommand CreateCommand(CollectorQuery query, DbConnection connection, int commandTimeoutSeconds) => new Command { CommandText = query.Text };
+        public DbCommand CreateCommand(CollectorQuery query, DbConnection connection, int commandTimeoutSeconds) => new Command(this) { CommandText = query.Text };
 
         public CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout) => CollectorTargetFault.Unclassified;
 
@@ -351,7 +494,7 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
             string connectionString, IReadOnlyList<string>? excludedDatabases, IReadOnlyList<string>? databaseScope) =>
             throw new NotSupportedException();
 
-        private sealed class Connection : DbConnection
+        private sealed class Connection(OtherReplica replica) : DbConnection
         {
             [AllowNull]
             public override string ConnectionString { get; set; } = string.Empty;
@@ -363,10 +506,10 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
             public override void Close() { }
             public override void Open() { }
             protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => throw new NotSupportedException();
-            protected override DbCommand CreateDbCommand() => new Command();
+            protected override DbCommand CreateDbCommand() => new Command(replica);
         }
 
-        private sealed class Command : DbCommand
+        private sealed class Command(OtherReplica replica) : DbCommand
         {
             private readonly SqlCommand _parameters = new();
 
@@ -393,6 +536,17 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
                     rows.Columns.Add("instance_name", typeof(string));
                     rows.Columns.Add("server_start_time", typeof(DateTime));
                     rows.Rows.Add("OTHER_REPLICA", new DateTime(2030, 1, 1));
+                }
+                else if (CommandText.Contains("fn_xe_file_target_read_file", StringComparison.Ordinal))
+                {
+                    rows.Columns.Add("file_name", typeof(string));
+                    rows.Columns.Add("file_offset", typeof(long));
+                    rows.Columns.Add("event_data", typeof(string));
+                    rows.Columns.Add("is_resumed", typeof(bool));
+                    foreach (var (data, index) in replica._events.Select(static (e, i) => (e, i)))
+                    {
+                        rows.Rows.Add("other_0_1.xel", (long)index, data, false);
+                    }
                 }
 
                 return rows.CreateDataReader();
@@ -465,8 +619,9 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
             (await AgentIdentityStore.MarkAsync(Store, serverId, name, AgentIdentity.Login, sid, "test", null, 30, _ct)).IdentityId;
 
         /// <summary>A registration, with the instance name its runs reported or null when none has.</summary>
-        public Task RegisterAsync(int serverId, string? instance) => StoreAsync($@"
-INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ({serverId}, 'agent-activity-{serverId}', 'agent-activity-{serverId}');" + (instance is null ? string.Empty : $@"
+        public Task RegisterAsync(int serverId, string? instance, bool isReadOnlyIntent = false) => StoreAsync($@"
+INSERT INTO config.config_monitored_servers (server_id, name, host, read_only_intent)
+VALUES ({serverId}, 'agent-activity-{serverId}', 'agent-activity-{serverId}', {(isReadOnlyIntent ? "true" : "false")});" + (instance is null ? string.Empty : $@"
 INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
 VALUES ({serverId}, '{ServerEpoch.IdentityCarrierCollectors[0]}', '{ServerEpoch.IdentityStateKey}', '{ServerEpoch.Serialize(new(new DateTime(2030, 1, 1), instance))}', now() AT TIME ZONE 'UTC');"));
 
@@ -510,6 +665,12 @@ FROM (VALUES {(name is null ? $"('{AgentGrant.Absent}', '')" : $"('{AgentGrant.P
         {
             await using var command = new SqlCommand($"SELECT COUNT_BIG(*) FROM sys.server_event_sessions AS ses WHERE ses.name = N'{Session}';", _admin);
             return (long)(await command.ExecuteScalarAsync(_ct))! == 1;
+        }
+
+        public async Task<DateTime> UtcNowAsync()
+        {
+            await using var command = new SqlCommand("SELECT SYSUTCDATETIME();", _admin);
+            return (DateTime)(await command.ExecuteScalarAsync(_ct))!;
         }
 
         public async Task<string> InstanceAsync()

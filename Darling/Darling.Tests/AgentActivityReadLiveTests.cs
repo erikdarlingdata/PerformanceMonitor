@@ -368,6 +368,95 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
         Assert.Single(connections.Drops);
     });
 
+    /// <summary>
+    /// #14134: a listener whose drop reached SQL-B, and a marked registration of SQL-B whose other collectors still have the name from before a
+    /// rename. The body gets the drop of a switched-off collector or of a removed server.
+    /// </summary>
+    private static Task DropBesideARenamedInstanceAsync(
+        bool isRemoved, Func<DarlingCollectorRunner, NpgsqlConnection, MonitoredServer, MonitoredServer, DropConnections, Func<Task>, CancellationToken, Task> body) =>
+        RunAsync(async (store, connection, ct) =>
+        {
+            var listener = new MonitoredServer { Name = "listener", Host = "agent-listener", ReadOnlyIntent = true };
+            var direct = new MonitoredServer { Name = "direct", Host = "agent-direct" };
+            var runtime = new ServerRuntime
+            {
+                Config = listener, ConnectionString = MonitoredServerConnection.BuildConnectionString(listener), Target = new CollectorTargetInfo(),
+                StorageName = listener.StorageName, ServerId = listener.ServerId,
+            };
+            var runner = new DarlingCollectorRunner(
+                store, new CollectorDeltaCalculator(), databaseScope: (_, _) => new List<string>(), separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
+            var connections = new DropConnections { Reached = "SQL-B" };
+            runner.AttentionSessionDropForTests = (_, _, _) => Task.CompletedTask;
+            runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
+            var registry = new MonitoredServerRegistryState();
+            registry.Publish(isRemoved ? [direct] : [listener, direct]);
+            var worker = WorkerFor(registry, store);
+            worker.ScheduleOverridesForTest = [new(listener.ServerId, AgentActivityCollector.Instance.Name, null, null, Enabled: false)];
+            await AgentIdentityStore.MarkAsync(store, direct.ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+            foreach (var carrier in ServerEpoch.IdentityCarrierCollectors)
+            {
+                await runner.SaveCollectorStateAsync(
+                    direct.ServerId, carrier,
+                    new Dictionary<string, string> { [ServerEpoch.IdentityStateKey] = ServerEpoch.Serialize(new(new DateTime(2030, 1, 1), "OLD-NAME")) }, ct);
+            }
+
+            await body(runner, connection, listener, direct, connections, () => isRemoved
+                ? worker.DropRemovedServerSessionsAsync([new(listener, runtime, LongQueryTraceApplied: false)], runner, ct)
+                : worker.DropAgentActivitySessionWhenOffAsync(new DarlingWorker.ServerLoopState { Config = listener, Runtime = runtime }, runner, Now, ct), ct);
+        });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ADrop_LeavesTheSession_WhenOnlyThePeersSessionRecordNamesTheInstance(bool isRemoved) =>
+        DropBesideARenamedInstanceAsync(isRemoved, async (runner, _, _, direct, connections, dropAsync, ct) =>
+        {
+            Task RecordAsync(string instance) => runner.SaveCollectorStateAsync(
+                direct.ServerId, AgentActivityCollector.Instance.Name, new Dictionary<string, string> { [AgentActivityCollector.InstanceStateKey] = instance }, ct);
+
+            await RecordAsync("sql-b");
+            await dropAsync();
+            Assert.Empty(connections.Drops);
+
+            await RecordAsync("SQL-C");
+            await dropAsync();
+            Assert.Single(connections.Drops);
+        });
+
+    /// <summary>#14134: a store error is no proof that the instance is another one. The state of one registration cannot be read here.</summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public Task ADropWhoseStoreReadFails_LeavesTheSessionAndItsState(bool isRemoved, bool isPeerRead) =>
+        DropBesideARenamedInstanceAsync(isRemoved, async (runner, connection, listener, direct, connections, dropAsync, ct) =>
+        {
+            Task SaveAsync(MonitoredServer server, string key, string value) =>
+                runner.SaveCollectorStateAsync(server.ServerId, AgentActivityCollector.Instance.Name, new Dictionary<string, string> { [key] = value }, ct);
+            await SaveAsync(listener, AgentActivityCollector.FilterStateKey, "a filter");
+            await SaveAsync(listener, AgentActivityCollector.InstanceStateKey, isPeerRead ? "SQL-B" : "SQL-A");
+            await SaveAsync(direct, AgentActivityCollector.StampStateKey, ServerEpoch.Serialize(new(new DateTime(2030, 1, 1), isPeerRead ? "SQL-B" : "SQL-C")));
+            var before = await runner.GetCollectorStateAsync(listener.ServerId, AgentActivityCollector.Instance.Name, ct);
+            var unreadable = (isPeerRead ? direct : listener).ServerId;
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.collector_state RENAME TO collector_state_kept");
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+CREATE FUNCTION collect.refuse_state() RETURNS text LANGUAGE plpgsql VOLATILE AS $f$ BEGIN RAISE EXCEPTION 'refused'; END $f$");
+            await DarlingMcpTestData.ExecAsync(connection, ct, $@"
+CREATE VIEW collect.collector_state AS
+SELECT k.server_id, k.collector_name, k.state_key,
+       CASE WHEN k.server_id = {unreadable} AND k.collector_name = '{AgentActivityCollector.Instance.Name}' THEN collect.refuse_state() ELSE k.state_value END AS state_value,
+       k.updated_at
+FROM collect.collector_state_kept AS k");
+
+            await dropAsync();
+
+            Assert.Empty(connections.Drops);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DROP VIEW collect.collector_state");
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.collector_state_kept RENAME TO collector_state");
+            Assert.Equal(before, await runner.GetCollectorStateAsync(listener.ServerId, AgentActivityCollector.Instance.Name, ct));
+        });
+
     internal static DarlingWorker WorkerFor(MonitoredServerRegistryState registry, NpgsqlDataSource store, ILogger? logger = null) =>
         new(logger is null ? NullLogger<DarlingWorker>.Instance : new ForwardingLogger(logger), NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(), registry, new CollectorRuntimeState(),
             new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator())

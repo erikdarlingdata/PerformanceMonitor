@@ -1425,29 +1425,37 @@ public sealed partial class DarlingCollectorRunner
     public async Task<Dictionary<string, string>> GetCollectorStateAsync(
         int serverId, string collectorName, CancellationToken cancellationToken)
     {
-        var state = new Dictionary<string, string>(StringComparer.Ordinal);
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(collectorName), cancellationToken);
-            using var command = new NpgsqlCommand(
-                "SELECT state_key, state_value FROM collector_state WHERE server_id = $1 AND collector_name = $2", connection);
-            command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(collectorName);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                if (!reader.IsDBNull(1))
-                {
-                    state[reader.GetString(0)] = reader.GetString(1);
-                }
-            }
+            return await ReadCollectorStateAsync(serverId, collectorName, cancellationToken);
         }
         catch (Exception ex)
         {
             /* Fail toward "no state" — the definition's conservative path, never a wrong-but-plausible one. */
             _logger?.LogDebug(ex, "Reading collector state for {Collector} failed; using the no-state path", collectorName);
+            return new Dictionary<string, string>(StringComparer.Ordinal);
         }
+    }
+
+    /// <summary>The same state, for a caller that must not take a store error for "no state" (#14134). It throws instead.</summary>
+    internal async Task<Dictionary<string, string>> ReadCollectorStateAsync(int serverId, string collectorName, CancellationToken cancellationToken)
+    {
+        var state = new Dictionary<string, string>(StringComparer.Ordinal);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(collectorName), cancellationToken);
+        using var command = new NpgsqlCommand(
+            "SELECT state_key, state_value FROM collector_state WHERE server_id = $1 AND collector_name = $2", connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(collectorName);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (!reader.IsDBNull(1))
+            {
+                state[reader.GetString(0)] = reader.GetString(1);
+            }
+        }
+
         return state;
     }
 }
