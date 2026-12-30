@@ -318,8 +318,6 @@ public sealed class AgentActivityRunnerLiveSqlTests
         await live.RunAsync(Lower);
         await live.RunAsync(Higher);
         await live.AgentBatchAsync(live.Login, "overlap");
-        /* Another login replaces the session, which writes the event to the file. */
-        await live.MarkAsync(Lower, "no_such_agent_" + live.Suffix);
 
         live.Store.Clear();
         await using var blocker = await live.Store.OpenConnectionAsync(ct);
