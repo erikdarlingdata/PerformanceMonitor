@@ -17,8 +17,15 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>Everything the Agent Identities tab shows (#14040).</summary>
 public sealed record AgentIdentitiesRead(
-    IReadOnlyList<AgentIdentityServer> Servers, AgentPermissionsRead Permissions, IReadOnlyList<AgentPermissionChangeRow> Changes, IReadOnlyList<AgentAlertRow> Alerts)
+    IReadOnlyList<AgentIdentityServer> Servers, AgentPermissionsRead Permissions, IReadOnlyList<AgentPermissionChangeRow> Changes, IReadOnlyList<AgentAlertRow> Alerts,
+    IReadOnlyList<AgentActivityRow> Activity, AgentActivityFilter ActivityFilter)
 {
+    public IReadOnlyList<AgentActivityViewRow> ActivityRows => Activity.Select(static a => new AgentActivityViewRow(a)).ToList();
+
+    /// <summary>Why the activity list has no rows (#14086). Without a mark nothing is captured.</summary>
+    public string ActivityEmptyText =>
+        (Permissions.MarkCount == 0 ? DarlingAgentActivityReader.NoMarkText + " " : "") + DarlingAgentActivityReader.NothingStoredText(ActivityFilter) + ".";
+
     /// <summary>Why the change list has no rows. Without a capture nothing was compared, so it is not an all-clear.</summary>
     public string ChangesEmptyText =>
         Permissions.MarkCount == 0 ? "No agent identity is marked."
@@ -41,6 +48,8 @@ public sealed record AgentIdentitiesRead(
                 cut.Add($"at most the newest {ViewerDataService.AgentIdentityRows} changes");
             if (Alerts.Count >= ViewerDataService.AgentIdentityRows)
                 cut.Add($"at most the newest {ViewerDataService.AgentIdentityRows} alerts");
+            if (Activity.Count >= ViewerDataService.AgentIdentityRows)
+                cut.Add($"at most the newest {ViewerDataService.AgentIdentityRows} activity rows");
             return cut.Count == 0 ? "" : "Shows " + string.Join(", ", cut) + ". Pick one server to see more.";
         }
     }
@@ -50,17 +59,19 @@ public sealed partial class ViewerDataService
 {
     internal const int AgentIdentityRows = 200;
 
-    /// <summary>The marks with their newest captures, and 30 days of changes and alerts, for one server or all of them.</summary>
+    /// <summary>The marks with their newest captures, 30 days of changes and alerts, and 7 days of activity, for one server or all of them.</summary>
     public async Task<AgentIdentitiesRead> ReadAgentIdentitiesAsync(int? serverId, CancellationToken cancellationToken = default)
     {
         var timeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         var end = DateTime.UtcNow;
         var start = end.AddDays(-30);
+        var activity = new AgentActivityFilter(serverId, end.AddHours(-DarlingAgentActivityReader.PageHoursBack), end);
         return new AgentIdentitiesRead(
             await DarlingAgentPermissionReader.ReadServersAsync(_dataSource, timeout, cancellationToken),
             await DarlingAgentPermissionReader.ReadPermissionsAsync(_dataSource, serverId, 100, 1000, timeout, cancellationToken),
             await DarlingAgentPermissionReader.ReadChangesAsync(_dataSource, serverId, null, start, end, null, AgentIdentityRows, timeout, cancellationToken),
-            await DarlingAgentPermissionReader.ReadAlertsAsync(_dataSource, serverId, start, end, AgentIdentityRows, timeout, cancellationToken));
+            await DarlingAgentPermissionReader.ReadAlertsAsync(_dataSource, serverId, start, end, AgentIdentityRows, timeout, cancellationToken),
+            await DarlingAgentActivityReader.ReadPageAsync(_dataSource, activity, null, AgentIdentityRows, timeout, cancellationToken), activity);
     }
 }
 
@@ -108,6 +119,23 @@ public sealed class AgentGrantChangeViewRow(AgentPermissionChangeRow row)
     public string Change => row.Change.Appeared ? "Appeared" : "Vanished";
     public string Grant => row.Change.Grant.Describe();
     public string Administrative => row.Change.Grant.IsAdministrative ? "Yes" : "";
+}
+
+public sealed class AgentActivityViewRow(AgentActivityRow row)
+{
+    public DateTime EventAtUtc => row.EventTimeUtc;
+    public string WhenDisplay => AgentGrantViewRow.Time(row.EventTimeUtc);
+    public string Server => row.ServerName;
+    public string Identity => row.PrincipalName ?? "";
+    public long IdentityId => row.IdentityId;
+    public string Database => row.DatabaseName ?? "";
+    public string Type => row.EventType;
+    public string Application => row.ClientAppName ?? "";
+    public string RequestTag => row.RequestTag ?? "";
+    public double? DurationMs => row.DurationMicroseconds / 1000.0;
+    public long? Rows => row.RowCount;
+    public string Text => row.StatementText ?? row.ObjectName ?? "";
+    public string TextLine => string.Join(' ', Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 }
 
 public sealed class AgentIdentityAlertViewRow(AgentAlertRow row)

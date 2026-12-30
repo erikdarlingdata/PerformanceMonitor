@@ -176,6 +176,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_active_queries 11111 FanOut server_name",
         "get_active_query_plan_xml 11111 FanOut server_name",
         "get_ag_health 11111 FanOut server_name",
+        "get_agent_activity 11111 FanOut server_name",
         "get_agent_alerts 11111 FanOut server_name",
         "get_agent_changes 11111 FanOut",
         "get_agent_permission_changes 11111 FanOut server_name",

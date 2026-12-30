@@ -58,6 +58,12 @@ The capture can miss statements, and the collection log says when:
 
 The **Agent Activity Capture Stopped** alert fires when someone drops, stops or changes the session, or when Darling cannot create it. Darling finds this at the next run, so the alert can come up to 10 minutes later.
 
+Three places show these rows:
+
+- The **Agent Identities** tab of the web Admin page has an **Activity in the Last 7 Days** section. It lists the newest rows for the picked server, and for one identity if you pick one. **Load more** reads older rows.
+- The same tab in the Viewer has an activity grid with the newest 200 rows. The full text is in the tooltip of the Text column.
+- The MCP tool `get_agent_activity` answers for one server. It filters by identity, principal name and request tag, and gives a summary line per identity. When it cuts its answer, pass its `next_before` value as `before` to read the next page.
+
 ## Planned change windows (#9485)
 
 A planned change that touches many servers can open one investigation request on each server it touches. A change window tells Darling that the work is planned, so those requests are held for one review instead of being worked as separate incidents.

@@ -209,8 +209,8 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
             await command.ExecuteNonQueryAsync(_ct);
         }
 
-        public Task<long> MarkAsync(int? serverId, string name, byte[]? sid = null) =>
-            AgentIdentityStore.MarkAsync(Store, serverId, name, AgentIdentity.Login, sid, "test", null, 30, _ct);
+        public async Task<long> MarkAsync(int? serverId, string name, byte[]? sid = null) =>
+            (await AgentIdentityStore.MarkAsync(Store, serverId, name, AgentIdentity.Login, sid, "test", null, 30, _ct)).IdentityId;
 
         public Task RegisterAsync(int serverId, string instance) => StoreAsync($@"
 INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ({serverId}, 'agent-activity-{serverId}', 'agent-activity-{serverId}');

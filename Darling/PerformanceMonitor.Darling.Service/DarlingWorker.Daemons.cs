@@ -1302,7 +1302,7 @@ public sealed partial class DarlingWorker
     /// Drops this install's sessions on the servers a reload removed (#4961), one at a time, each in one attempt within
     /// <see cref="DarlingRemovedServerSessions.Timeout"/>. Logs its own failures and never stops the reload.
     /// </summary>
-    private async Task DropRemovedServerSessionsAsync(
+    internal async Task DropRemovedServerSessionsAsync(
         List<RemovedLongQueryServer> removedServers, DarlingCollectorRunner runner, CancellationToken stoppingToken)
     {
         if (removedServers.Count == 0)

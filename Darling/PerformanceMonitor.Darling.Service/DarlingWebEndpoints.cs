@@ -150,6 +150,8 @@ public static partial class DarlingWebEndpoints
         /* #14040: the web twin of these two is GET /api/agent-identities. */
         "get_agent_permissions",
         "get_agent_permission_changes",
+        /* #14086: the web twin is GET /api/agent-activity. */
+        "get_agent_activity",
         "set_notification_route_enabled",
         "set_notification_route_fallback",
         "create_notification_route",
@@ -849,6 +851,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
         MapScheduleAndStateEditors(app, postgres, logger, managedStore, adminArm);
         MapAgentChanges(app, postgres, new AgentChangeUndo(postgres, McpCommandDeadlines.ReadSeconds), logger, ownerSource, managedStore, adminArm);
         MapAgentIdentities(app, postgres, logger);
+        MapAgentActivity(app, postgres, logger);
         MapServerTags(app, postgres, logger);
         MapServerActions(app, postgres, new AgentChangeUndo(postgres, McpCommandDeadlines.ReadSeconds), logger, ownerSource, managedStore, adminArm);
         MapAdminServers(app, postgres);

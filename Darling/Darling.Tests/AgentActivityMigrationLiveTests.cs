@@ -39,8 +39,8 @@ public sealed class AgentActivityMigrationLiveTests
         Assert.True(await TableExistsAsync(connection, ct));
 
         await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var renamed = await AgentIdentityStore.MarkAsync(store, 1, "old_name", AgentIdentity.Login, [1], "test", null, 30, ct);
-        var fleet = await AgentIdentityStore.MarkAsync(store, null, "fleet_agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        var renamed = (await AgentIdentityStore.MarkAsync(store, 1, "old_name", AgentIdentity.Login, [1], "test", null, 30, ct)).IdentityId;
+        var fleet = (await AgentIdentityStore.MarkAsync(store, null, "fleet_agent", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
         await AgentIdentityStore.MarkAsync(store, 2, "other_server", AgentIdentity.Login, null, "test", null, 30, ct);
         await AgentIdentityStore.MarkAsync(store, 1, "contained", AgentIdentity.ContainedUser, [2], "test", null, 30, ct);
         await ExecAsync(connection, $@"
@@ -63,8 +63,8 @@ VALUES
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var bySid = await AgentIdentityStore.MarkAsync(store, 1, "agent", AgentIdentity.Login, [1], "test", null, 30, ct);
-        var byName = await AgentIdentityStore.MarkAsync(store, 1, "named", AgentIdentity.Login, null, "test", null, 30, ct);
+        var bySid = (await AgentIdentityStore.MarkAsync(store, 1, "agent", AgentIdentity.Login, [1], "test", null, 30, ct)).IdentityId;
+        var byName = (await AgentIdentityStore.MarkAsync(store, 1, "named", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
         Task CaptureAsync(int day, long identity, params (string RowType, string Name)[] rows) => ExecAsync(connection, $@"
 INSERT INTO collect.agent_permission_snapshots
     (collection_id, collection_time, server_id, server_name, identity_id, principal_name, identity_kind, grant_set_hash, row_type, database_name,
@@ -76,7 +76,7 @@ VALUES {string.Join(", ", rows.Select(r => $"({day}, '2030-01-{day:00}', 1, 's',
         Assert.Equal("agent_renamed", (await LoginAsync(bySid))?.LoginName);
 
         /* A mark moved to another sid does not use the name that belongs to the first one. */
-        Assert.Equal(bySid, await AgentIdentityStore.MarkAsync(store, 1, "agent", AgentIdentity.Login, [2], "test", null, 30, ct));
+        Assert.Equal(bySid, (await AgentIdentityStore.MarkAsync(store, 1, "agent", AgentIdentity.Login, [2], "test", null, 30, ct)).IdentityId);
         Assert.Equal("agent", (await LoginAsync(bySid))?.LoginName);
 
         /* The sid is gone, so a login of the marked name is another one. A mark by name has only the name. */
