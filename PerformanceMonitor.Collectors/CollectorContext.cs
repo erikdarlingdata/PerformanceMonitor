@@ -477,6 +477,9 @@ public sealed class CollectorContext
     /// <summary>The login periods that each other registration reading this instance has for it (#14144). Only agent_activity reads it.</summary>
     public IReadOnlyList<IReadOnlyList<AgentLoginPeriod>> AgentActivityOtherPeriods { get; set; } = [];
 
+    /// <summary>The other registrations that read this start of the instance, which can store what this one leaves (#14164). Only agent_activity reads it.</summary>
+    public IReadOnlyList<int> AgentActivityReaders { get; set; } = [];
+
     /// <summary>The instance this run reached, null while no login is marked (#14144). Only agent_activity reads it.</summary>
     public ServerEpoch.Stamp? AgentActivityStamp { get; set; }
 

@@ -140,6 +140,9 @@ public sealed partial class DarlingCollectorRunner
         context.AgentLogins = await UnionOfAgentLoginsAsync(connection, self, own, instance.Siblings, cancellationToken);
         context.AgentActivitySiblings = AgentActivitySiblingsOf(server.ServerId, instance, registrations);
         context.AgentActivityOtherPeriods = instance.Siblings.Where(static s => s.IsSameStart).Select(static s => s.Periods).ToList();
+        context.AgentActivityReaders = instance.Siblings.Where(static s => s.IsSameStart).Select(static s => s.ServerId).ToList();
+        context.AgentActivityReplicas = context.AgentActivityReplicas.WithCurrent(context.AgentActivityReplicas.Current.Resume(
+            id => registrations.FirstOrDefault(r => r.ServerId == id)?.Replicas.Find(stamp.Name)?.Bookmark, context.AgentActivityReaders));
 
         if (own.Count == 0)
         {
@@ -354,14 +357,17 @@ AND   cs.state_value IS NOT NULL");
     /// <summary>
     /// The registrations that can have stored this run's events. A listener can have stored rows of this instance and be on another replica now,
     /// so its stamp does not limit this. Nor does the stamp of a direct registration that has not run since the instance restarted (#14134).
-    /// One that stopped collecting counts for each instance it reached (#14144).
+    /// One that reached the instance and is on another now counts (#14164), and so does one that stopped collecting (#14144).
     /// </summary>
     private static List<int> AgentActivitySiblingsOf(int serverId, AgentActivityInstance instance, IReadOnlyCollection<AgentActivityRegistration> registrations)
     {
         var isReadOnlyIntent = registrations.Any(r => r.ServerId == serverId && r.IsReadOnlyIntent);
         return instance.Siblings.Where(s => s.IsSameStart || (isReadOnlyIntent && !s.IsReadOnlyIntent)).Select(static s => s.ServerId)
             .Union(registrations.Where(r => r.IsReadOnlyIntent && !isReadOnlyIntent && r.ServerId != serverId).Select(static r => r.ServerId))
-            .Union(registrations.Where(r => !r.IsCollecting && (r.IsOn(instance.Name) || r.Replicas.Find(instance.Name) is not null)).Select(static r => r.ServerId)).ToList();
+            .Union(registrations
+                .Where(r => r.ServerId != serverId && (r.Replicas.Find(instance.Name) is not null || (!r.IsCollecting && r.IsOn(instance.Name))))
+                .Select(static r => r.ServerId))
+            .ToList();
     }
 
     /// <summary>Waits for the write of another registration of the instance. The caller holds the result until its own write commits (#14144).</summary>
@@ -427,9 +433,10 @@ AND   cs.state_value IS NOT NULL");
             siblings = siblings.Union(AgentActivitySiblingsOf(serverId, InstanceOf(serverId, stamp, registrations), registrations)).ToList();
         }
 
-        if (context.AgentActivityReplicas.Current.NewestEvent is null)
+        if (context.AgentActivityReplicas.Current is { NewestEvent: null } or { RereadTo: not null })
         {
-            /* This registration can have stored rows of the instance before its entry was dropped, or under the instance's earlier name (#14144). */
+            /* This registration can have stored rows of the instance before its entry was dropped, or under the instance's earlier name (#14144),
+               or in the first read of what it reads again (#14164). */
             siblings = [.. siblings, serverId];
         }
 
