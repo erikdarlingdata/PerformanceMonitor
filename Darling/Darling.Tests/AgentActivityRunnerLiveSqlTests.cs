@@ -595,13 +595,44 @@ WHEN (NEW.state_key = '{AgentActivityCollector.StampStateKey}') EXECUTE FUNCTION
             await live.RunOnAsync(Lower, replica);
         }
 
-        Assert.NotNull((await live.ReplicasAsync(Lower)).Reach("REPLICA_1").Current.NewestEvent);
-        Assert.NotNull((await live.ReplicasAsync(Lower)).Reach("REPLICA_3").Current.NewestEvent);
-        Assert.Null((await live.ReplicasAsync(Lower)).Reach("REPLICA_2").Current.NewestEvent);
+        Assert.NotNull((await live.ReplicasAsync(Lower)).Find("REPLICA_1"));
+        Assert.NotNull((await live.ReplicasAsync(Lower)).Find("REPLICA_3"));
+        Assert.Null((await live.ReplicasAsync(Lower)).Find("REPLICA_2"));
 
         await live.RunOnAsync(Lower, replicas[1]);
         await live.RunOnAsync(Lower, replicas[1]);
         Assert.Equal(1L, await live.StoredAsync("REPLICA_2"));
+    }
+
+    /// <summary>#14169: a renamed instance whose files hold more stored events than one run reads, behind one whose row retention removed.</summary>
+    [Fact]
+    public async Task ARenamedInstance_StoresEachEventOnce_WhenItsFirstReadStopsAtTheCap()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: true);
+        await live.MarkAsync(Lower, live.Login);
+        OtherReplica[] names = [new() { Name = "EARLIER_NAME" }, new() { Name = "LATER_NAME" }];
+        var kept = AgentActivityCollector.MaxEventsPerRun + 5;
+        var time = (await live.UtcNowAsync()).AddHours(-1);
+        foreach (var name in names)
+        {
+            name.AddBatch(live.Login, "purged_" + live.Suffix, time);
+            for (var i = 0; i < kept; i++)
+            {
+                name.AddBatch(live.Login, $"kept{i}_{live.Suffix}", time.AddMilliseconds(i));
+            }
+        }
+
+        await live.RunOnAsync(Lower, names[0]);
+        await live.RunOnAsync(Lower, names[0]);
+        await live.StoreAsync($"DELETE FROM collect.agent_activity WHERE statement_text = 'purged_{live.Suffix}'");
+        Assert.Equal((0L, (long)kept), (await live.StoredAsync("purged"), await live.StoredAsync("kept%")));
+
+        await live.RunOnAsync(Lower, names[1]);
+        Assert.Equal((1L, (long)kept), (await live.StoredAsync("purged"), await live.StoredAsync("kept%")));
+        await live.RunOnAsync(Lower, names[1]);
+        Assert.Equal((1L, (long)kept), (await live.StoredAsync("purged"), await live.StoredAsync("kept%")));
     }
 
     /// <summary>#14144: the listener's write has not committed when the direct registration, marked meanwhile, reads the same statement.</summary>
