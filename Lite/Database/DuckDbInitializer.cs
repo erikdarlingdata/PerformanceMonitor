@@ -441,7 +441,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 95;
+    internal const int CurrentSchemaVersion = 96;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -911,6 +911,11 @@ public partial class DuckDbInitializer : IDisposable
                 var migrationClock = System.Diagnostics.Stopwatch.StartNew();
                 await RunMigrationsAsync(connection, existingVersion);
                 _startupMigrationMs += migrationClock.ElapsedMilliseconds;
+            }
+            else if (existingVersion == 0)
+            {
+                /* An existing file also reads as 0 when its version row is missing or unreadable, and CREATE IF NOT EXISTS keeps its old CHECK (#14048). */
+                await AcceptSecurityFamilyAsync(connection);
             }
 
             /* #9994 part 2: the newest-row tables are created after the columns below are healed, not here: their statements copy the column
@@ -2748,6 +2753,46 @@ public partial class DuckDbInitializer : IDisposable
                 _logger?.LogWarning("Migration to v95 encountered an error (non-fatal): {Error}", ex.Message);
             }
         }
+
+        if (fromVersion < 96)
+        {
+            await AcceptSecurityFamilyAsync(connection);
+        }
+    }
+
+    /// <summary>
+    /// v96 (#14048, twinning Darling's V420): the family CHECK of investigation_requests accepts security. DuckDB cannot alter a CHECK,
+    /// so an existing table is rebuilt. A failure holds the stamp at v95 at most, so the next start retries it.
+    /// </summary>
+    private async Task AcceptSecurityFamilyAsync(DuckDBConnection connection)
+    {
+        try
+        {
+            if (!await TableExistsAsync(connection, "investigation_requests"))
+            {
+                return;
+            }
+
+            _logger?.LogInformation("Running migration to v96: rebuilding investigation_requests to accept the security family");
+            await RebuildInvestigationRequestsAsync(connection);
+        }
+        catch (Exception ex)
+        {
+            _versionHeldBackAt = Math.Min(_versionHeldBackAt ?? 95, 95);
+            _logger?.LogWarning("Migration to v96 encountered an error (non-fatal; the version stays below v96 and the step retries at the next start): {Error}", ex.Message);
+        }
+    }
+
+    /// <summary>Recreates investigation_requests from its current statement and copies every row by column name, all or nothing.</summary>
+    private async Task RebuildInvestigationRequestsAsync(DuckDBConnection connection)
+    {
+        using var transaction = connection.BeginTransaction();
+        await ExecuteNonQueryAsync(connection, "CREATE TEMP TABLE investigation_requests_copy AS SELECT * FROM investigation_requests");
+        await ExecuteNonQueryAsync(connection, "DROP TABLE investigation_requests");
+        await ExecuteNonQueryAsync(connection, Schema.CreateInvestigationRequestsTable);
+        await ExecuteNonQueryAsync(connection, "INSERT INTO investigation_requests BY NAME SELECT * FROM investigation_requests_copy");
+        await ExecuteNonQueryAsync(connection, "DROP TABLE investigation_requests_copy");
+        transaction.Commit();
     }
 
     /// <summary>
@@ -2782,7 +2827,7 @@ public partial class DuckDbInitializer : IDisposable
     private int? _versionHeldBackAt;
 
     /// <summary>True while the v71 sightings migration is held back: the table still has the old six-part key.</summary>
-    internal bool QueryTagSchemaHeldBack => _versionHeldBackAt is not null;
+    internal bool QueryTagSchemaHeldBack => _versionHeldBackAt < 71;
 
     /* #9994 part 2: set by the v89 step when the file holds no query_store_stats, so the start marks the new tables ready once it has created them. */
     private bool _newestTablesReadyAfterCreate;

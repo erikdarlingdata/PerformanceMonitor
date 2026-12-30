@@ -6,7 +6,6 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System.Collections.Generic;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -25,10 +24,6 @@ public static class InvestigationTables
 {
     /// <summary>The store schema version of the rung that creates the tables (V184). A store below it has none of them.</summary>
     public const int RungVersion = 184;
-
-    /// <summary>The investigation families (ruling Q9): six alert families plus <c>other</c> for custom and external alerts.</summary>
-    public static readonly IReadOnlyList<string> Families =
-        new[] { "blocking", "query_performance", "resources", "availability", "jobs", "self_monitor", "other" };
 
     /// <summary>
     /// The route columns, the six tables and their indexes, as the V184 rung runs them. Every statement is guarded, so a re-run

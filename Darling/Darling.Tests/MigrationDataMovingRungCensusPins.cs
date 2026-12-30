@@ -676,6 +676,11 @@ public sealed class MigrationDataMovingRungCensusPins
             + "existing row, but the table holds the operator-written tag rules, a handful per server, so the scan is milliseconds. The two ADD COLUMNs on "
             + "collect.pg_session_states (comment_tags and comment_maybe_cut) are nullable with no default, so each is catalog-only and rewrites no row. It does not set the floor "
             + "and does not move the MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            420,
+            SetsTheFloor: false,
+            "#14048: DROP then ADD CONSTRAINT ... CHECK on config.investigation_requests (created V184) validates every stored row, but the table holds at most a year of "
+            + "narrow investigation requests, so the scan is milliseconds, as for V191. It adds no column and rewrites no row. It does not move the lock-wait floor."),
     ];
 
     /// <summary>

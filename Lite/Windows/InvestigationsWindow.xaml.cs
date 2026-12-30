@@ -35,7 +35,7 @@ public partial class InvestigationsWindow : Window
     {
         new("", "All families"), new("blocking", "Blocking"), new("query_performance", "Query performance"),
         new("resources", "Resources"), new("availability", "Availability"), new("jobs", "Jobs"),
-        new("self_monitor", "Self monitor"), new("other", "Other"),
+        new("self_monitor", "Self monitor"), new("security", "Security"), new("other", "Other"),
     };
 
     private readonly InvestigationPanelReader _reader;

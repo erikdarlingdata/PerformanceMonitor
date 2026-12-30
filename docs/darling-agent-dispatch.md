@@ -151,11 +151,30 @@ Past the hourly or daily limit, no request opens, and the journal says `limit_re
 
 You can also pick a **Fallback route**. A request that nobody claims goes to that route's channels.
 
+### Security requests
+
+The **Agent Permission Escalation**, **Agent Administrative Grant** and **Agent Identity Changed** alerts open requests of the `security` investigation family. They never join an availability request on the same server, or the other way around. The investigation families are `blocking`, `query_performance`, `resources`, `availability`, `jobs`, `self_monitor`, `security` and `other`. `list_investigation_requests`, the web Investigations page and the Lite Investigations window filter on them. The Darling Viewer shows the family of each request but filters by state only.
+
+A notification route matches a metric name or an alert family, not an investigation family, and these three alerts are in the `performance` alert family. To treat security requests apart, add one route for each of the three metric names. Give each route its own level and limits.
+
+A route does not name an agent. To send these requests to a different agent, have that agent wait on the ids of these routes. Have the other agents wait on other routes, because the first claim wins.
+
+To stop these requests, set **Agent investigation** to **Off** on the route that decides. Darling picks that route in this order:
+
+1. It drops each route that is disabled, does not cover the server, or does not accept the alert's severity.
+2. It drops each route set to **Inherit**.
+3. A route for the server comes first, then a route for a tag, then a route for every server.
+4. Within one scope, a route for the exact metric comes before a route for the family or for every metric.
+
+So a route for every server that is **Off** does not stop a request when a server or tag route has a level. For example, a server route for the `performance` family at **Investigate** still opens the request. Add an **Off** route for each of the three metrics at that server or tag too. Let each **Off** route accept every severity.
+
 ### Change Watch requests
 
 A Change Watch request opens when a watch window saw the measures move after a recorded change (a plan forced or unforced, a setting changed). It is not an alert: the metric on the request is `Change Watch`, and its investigation family is `query_performance`.
 
-A Change Watch request is routed like an alert. Without a route of its own it matches the route for the `performance` alert family, or a route for every metric, and it spends that route's hourly and daily limits next to real alerts. A burst of forced-plan changes can use most of an hourly limit and leave a CPU alert with no request. To keep the two apart, add a route whose metric is exactly `Change Watch` and give it its own agent, level and limits. A route that names the metric exactly wins over a route for the family or for every metric.
+A Change Watch request is routed like an alert. Without a route of its own it matches the route for the `performance` alert family, or a route for every metric, and it spends that route's hourly and daily limits next to real alerts. A burst of forced-plan changes can use most of an hourly limit and leave a CPU alert with no request.
+
+To keep the two apart, add a route whose metric is exactly `Change Watch` and give it its own level and limits. A route does not name an agent, so have the agent for these requests wait on the id of that route. The exact route wins only over routes of the same scope. A server or tag route with a level still comes before an exact route for every server. Add the exact route at that server or tag too.
 
 The request has no alert row in `get_alert_history`. The changes the watch named, and the query measures that moved, are in the request's brief after a claim, and in `detail_text` on its row in `list_investigation_requests` and `wait_for_investigation_requests`, so an agent can triage the request before it claims. Each query measure names its database and the read it came from (the plan cache or Query Store).
 

@@ -557,7 +557,7 @@ CREATE TABLE IF NOT EXISTS investigation_requests (
     max_severity VARCHAR,
     follow_up_of UUID,
     follow_up_at TIMESTAMP,
-    CHECK (family IN ('blocking', 'query_performance', 'resources', 'availability', 'jobs', 'self_monitor', 'other')),
+    CHECK (family IN ('blocking', 'query_performance', 'resources', 'availability', 'jobs', 'self_monitor', 'security', 'other')),
     CHECK (state IN ('open', 'claimed', 'reported', 'closed', 'expired'))
 )";
 

@@ -411,6 +411,93 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.Contains("claude-worker", fired.DetailText, StringComparison.Ordinal);
     });
 
+    /// <summary>Email as the send core answers for it: one message per metric in each delivery cooldown, the rest throttled.</summary>
+    private sealed class ThrottlingDeliverer(DarlingSelfAlertTests.Harness harness, int cooldownMinutes) : IAlertDeliverer
+    {
+        private readonly Dictionary<string, DateTime> _lastSent = [];
+
+        public List<(DateTime At, AlertOutcome Outcome)> Sent { get; } = [];
+
+        private static AlertDelivery ByEmail(AlertChannelOutcome outcome) => AlertDelivery.FromFanout(
+            new EmailFanoutResult(
+                EmailOutcome: outcome, SendError: null, WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+            muted: false, trayChannelPresent: false);
+
+        public Task DeliverAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) => DeliverAndReportAsync(outcome, cancellationToken);
+
+        public Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default)
+        {
+            if (_lastSent.TryGetValue(outcome.MetricName, out var last) && harness.Now - last < TimeSpan.FromMinutes(cooldownMinutes))
+            {
+                return Task.FromResult<AlertDelivery?>(ByEmail(AlertChannelOutcome.Throttled));
+            }
+
+            _lastSent[outcome.MetricName] = harness.Now;
+            Sent.Add((harness.Now, outcome));
+            return Task.FromResult<AlertDelivery?>(ByEmail(AlertChannelOutcome.Delivered));
+        }
+    }
+
+    [Theory]
+    [InlineData(5, 15)]
+    [InlineData(60, 90)]
+    public Task ANewLogin_ThrottledByTheDeliveryCooldown_IsSentOnceWhenItEnds(int alertCooldown, int deliveryCooldown) => RunAsync(async (store, connection, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.agent_alert_marks (server_id, mark_key, alerted_at) VALUES ($1, 'baseline', $2)", ServerId, DateTime.SpecifyKind(Start.AddDays(-2), DateTimeKind.Unspecified));
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        harness.Settings.CooldownMinutes = alertCooldown;
+        var deliverer = new ThrottlingDeliverer(harness, deliveryCooldown);
+        harness.Deliverer.Inner = deliverer;
+        var evaluator = harness.Build();
+
+        await InsertSampleAsync(connection, "first_bot", "claude-worker", Start, ct);
+        await PassAsync(harness, evaluator, store, Start, ct);
+        Assert.Contains("first_bot", Assert.Single(deliverer.Sent).Outcome.DetailText, StringComparison.Ordinal);
+
+        await InsertSampleAsync(connection, "second_bot", "claude-worker", Start.AddMinutes(5), ct);
+        for (var minute = 5; minute <= 2 * deliveryCooldown + 10; minute += 5)
+        {
+            await PassAsync(harness, evaluator, store, Start.AddMinutes(minute), ct);
+        }
+
+        Assert.Equal(2, deliverer.Sent.Count);
+        Assert.Equal(Start.AddMinutes(deliveryCooldown), deliverer.Sent[1].At);
+        Assert.Contains("second_bot", deliverer.Sent[1].Outcome.DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain("first_bot", deliverer.Sent[1].Outcome.DetailText, StringComparison.Ordinal);
+    });
+
+    [Theory]
+    [InlineData(5, 15)]
+    [InlineData(60, 90)]
+    public Task AStoredChange_ThrottledByTheDeliveryCooldown_IsSentOnceWhenItEnds(int alertCooldown, int deliveryCooldown) => RunAsync(async (store, connection, ct) =>
+    {
+        var first = await MarkAsync(store, "first_agent", AgentIdentity.Login, null, ct);
+        var second = await MarkAsync(store, "second_agent", AgentIdentity.Login, null, ct);
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        harness.Settings.CooldownMinutes = alertCooldown;
+        var deliverer = new ThrottlingDeliverer(harness, deliveryCooldown);
+        harness.Deliverer.Inner = deliverer;
+        var evaluator = harness.Build();
+
+        await CaptureAsync(connection, first, Start.AddHours(-1), ct, Login);
+        await CaptureAsync(connection, second, Start.AddHours(-1), ct, Login);
+        await CaptureAsync(connection, first, Start, ct, Login with { ObjectName = "0x02" });
+        await PassAsync(harness, evaluator, store, Start, ct);
+        Assert.Contains("first_agent", Assert.Single(deliverer.Sent).Outcome.DetailText, StringComparison.Ordinal);
+
+        await CaptureAsync(connection, second, Start.AddMinutes(5), ct, Login with { ObjectName = "0x03" });
+        for (var minute = 5; minute <= 2 * deliveryCooldown + 10; minute += 5)
+        {
+            await PassAsync(harness, evaluator, store, Start.AddMinutes(minute), ct);
+        }
+
+        Assert.Equal(2, deliverer.Sent.Count);
+        Assert.Equal(Start.AddMinutes(deliveryCooldown), deliverer.Sent[1].At);
+        Assert.Contains("second_agent", deliverer.Sent[1].Outcome.DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain("first_agent", deliverer.Sent[1].Outcome.DetailText, StringComparison.Ordinal);
+    });
+
     private static Task InsertSampleAsync(NpgsqlConnection connection, string login, string program, DateTime at, CancellationToken ct) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO collect.query_snapshots (collection_id, collection_time, server_id, server_name, login_name, program_name) VALUES ($1, $2, $3, $4, $5, $6)",
