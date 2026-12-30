@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -18,6 +19,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -178,6 +180,46 @@ public sealed class AgentIdentitiesTabTests
         var texts = Assert.IsType<Grid>(tab.GrantsGrid.Parent).Children.OfType<TextBlock>().Where(static t => t.Visibility == Visibility.Visible).Select(static t => t.Text);
         Assert.Contains(expected, texts);
         Assert.Equal(identityCount > 1, read.ChangesEmptyText.EndsWith("only the identities shown were checked for one.", StringComparison.Ordinal));
+    });
+
+    /// <summary>#14135: a service that does not answer holds the proposals only. The identities are read meanwhile, behind the loading text.</summary>
+    [Fact]
+    public void TheIdentitiesLoad_WhileTheProposalsAreStillAwaited() => StaTestThread.Run(async () =>
+    {
+        await using var noStore = new ViewerDataService("Host=127.0.0.1;Port=1;Username=nobody;Database=none", connectionTimeoutSeconds: 1);
+        var window = new InvestigationsWindow(noStore, false, "tester");
+        try
+        {
+            var proposals = new TaskCompletionSource<IReadOnlyList<ProposalViewRow>?>();
+            var identities = new TaskCompletionSource<AgentIdentitiesRead>();
+            var asked = false;
+            window.AgentChangesView.ReadChanges = () => Task.FromException<AgentChangesRead>(new InvalidOperationException("no store"));
+            window.AgentChangesView.ReadProposals = () =>
+            {
+                asked = true;
+                return proposals.Task;
+            };
+            window.AgentIdentitiesView.ReadIdentities = _ => identities.Task;
+
+            var load = window.LoadAgentTabsAsync();
+            var grid = window.AgentIdentitiesView.IdentitiesGrid;
+            Assert.True(EmptyState.IsShowingLoading(grid));
+
+            var held = new AgentIdentityPermissions(
+                new AgentIdentity(41, "agent", AgentIdentity.UserWithoutLogin, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 0, [], []);
+            identities.SetResult(new AgentIdentitiesRead([], new AgentPermissionsRead(1, 1, true, [held]), [], [], [], NoActivity));
+            await TestWait.UntilAsync(() => asked && grid.Items.Count == 1, "the identities to show while the proposals are awaited", TimeSpan.FromSeconds(10), CancellationToken.None);
+            Assert.False(load.IsCompleted);
+            Assert.False(EmptyState.IsShowingLoading(grid));
+            Assert.Equal("User without login", Assert.IsType<AgentIdentityViewRow>(grid.Items[0]).Kind);
+
+            proposals.SetResult([]);
+            await load;
+        }
+        finally
+        {
+            window.Close();
+        }
     });
 
     [Fact]

@@ -343,7 +343,7 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         Assert.StartsWith("Marked bot.", model.Status, StringComparison.Ordinal);
         Assert.Empty(model.Suggestions!);
         var row = Assert.Single(model.Identities!);
-        Assert.Equal(("bot", "login", "No capture yet"), (row.Identity, row.Kind, row.State));
+        Assert.Equal(("bot", "Login", "No capture yet"), (row.Identity, row.Kind, row.State));
         Assert.Equal("No capture is stored yet, so changes are unknown.", model.ChangesEmptyText);
 
         Assert.Contains("on alpha?", AgentIdentitiesViewModel.UnmarkQuestion(row), StringComparison.Ordinal);
@@ -373,9 +373,17 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         var mark = Assert.Single(await _store.ListAsync());
         Assert.Equal((AgentIdentity.ContainedUser, "worker", (int?)_alpha), (mark.Identity.Kind, mark.Identity.PrincipalName, mark.ServerId));
         Assert.Equal([2, 171], mark.Identity.Sid!);
-        Assert.Equal("contained_user", Assert.Single(model.Identities!).Kind);
+        Assert.Equal("Contained user", Assert.Single(model.Identities!).Kind);
         Assert.Empty(model.Suggestions!);
     }
+
+    /// <summary>#14135: the lists and the kind picker show words, and the three kinds stay apart.</summary>
+    [Theory]
+    [InlineData(AgentIdentity.Login, "Login")]
+    [InlineData(AgentIdentity.UserWithoutLogin, "User without login")]
+    [InlineData(AgentIdentity.ContainedUser, "Contained user")]
+    public void AKind_IsShownInWords(string kind, string label) =>
+        Assert.Equal((label, label), (AgentIdentityViewRow.KindLabel(kind), new MarkKindChoice(kind).ToString()));
 
     [Fact]
     public async Task TheViewModel_MarksNothingOnARemovedServer_AndARefreshDropsItFromThePicker()

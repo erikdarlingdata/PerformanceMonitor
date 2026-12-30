@@ -80,8 +80,8 @@ public sealed class AgentIdentityViewRow(AgentIdentityPermissions row)
     public string Server => row.ServerName;
     public string Identity => row.Identity.PrincipalName;
     public long IdentityId => row.Identity.IdentityId;
-    public string Kind => row.Identity.Kind;
-    public string MarkedOn => row.EveryServer ? "every server" : "this server";
+    public string Kind => KindLabel(row.Identity.Kind);
+    public string Scope => row.EveryServer ? "every server" : "this server";
     public string State => row.CaptureTimeUtc is null ? "No capture yet" : row.Absent ? "Not in the catalog" : "Captured";
     public DateTime? CapturedAtUtc => row.CaptureTimeUtc;
     public string CapturedDisplay => AgentGrantViewRow.Time(row.CaptureTimeUtc);
@@ -93,6 +93,15 @@ public sealed class AgentIdentityViewRow(AgentIdentityPermissions row)
         (u.DatabaseName.Length == 0 ? "server permissions" : u.DatabaseName) + (u.Carried ? " (earlier grants shown)" : " (never read)")));
 
     public string Note => row.Note ?? "";
+
+    /// <summary>The words for a stored kind. A user without a login and a contained user are different principals.</summary>
+    internal static string KindLabel(string kind) => kind switch
+    {
+        AgentIdentity.Login => "Login",
+        AgentIdentity.UserWithoutLogin => "User without login",
+        AgentIdentity.ContainedUser => "Contained user",
+        _ => kind,
+    };
 }
 
 public sealed class AgentGrantViewRow(AgentIdentityPermissions row, AgentGrant grant)

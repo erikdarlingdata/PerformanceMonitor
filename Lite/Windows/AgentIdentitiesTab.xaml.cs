@@ -7,6 +7,7 @@
  */
 
 using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Ui;
@@ -23,7 +24,7 @@ public partial class AgentIdentitiesTab : UserControl
     public AgentIdentitiesTab()
     {
         InitializeComponent();
-        KindPicker.ItemsSource = AgentIdentitiesViewModel.MarkKinds;
+        KindPicker.ItemsSource = AgentIdentitiesViewModel.MarkKinds.Select(static k => new MarkKindChoice(k)).ToList();
         KindPicker.SelectedIndex = 0;
         /* The tab control loads the content each time the tab is picked, so each visit reads the store. */
         Loaded += async (_, _) =>
@@ -80,6 +81,8 @@ public partial class AgentIdentitiesTab : UserControl
         EmptyState.Show(grid, failed || rows is { Count: 0 }, failed ? "Could not be read." : emptyText);
     }
 
+    private void ListsScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
+
     private async void ServerPicker_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!_filling && _model is { } model && ServerPicker.SelectedItem is AgentIdentityServer server)
@@ -112,9 +115,9 @@ public partial class AgentIdentitiesTab : UserControl
 
     private async void Mark_Click(object sender, RoutedEventArgs e)
     {
-        if (_model is { } model && SuggestionsGrid.SelectedItem is SuggestedLoginViewRow login && KindPicker.SelectedItem is string kind)
+        if (_model is { } model && SuggestionsGrid.SelectedItem is SuggestedLoginViewRow login && KindPicker.SelectedItem is MarkKindChoice choice)
         {
-            await model.MarkAsync(login, kind, SidBox.Text);
+            await model.MarkAsync(login, choice.Kind, SidBox.Text);
         }
     }
 

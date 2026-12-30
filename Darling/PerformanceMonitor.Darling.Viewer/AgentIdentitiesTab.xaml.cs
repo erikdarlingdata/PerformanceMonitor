@@ -24,7 +24,14 @@ public partial class AgentIdentitiesTab : UserControl
     private ViewerDataService? _dataService;
     private bool _filling;
 
-    public AgentIdentitiesTab() => InitializeComponent();
+    public AgentIdentitiesTab()
+    {
+        InitializeComponent();
+        ReadIdentities = serverId => _dataService!.ReadAgentIdentitiesAsync(serverId);
+    }
+
+    /// <summary>The read of every list. Settable for tests.</summary>
+    internal Func<int?, Task<AgentIdentitiesRead>> ReadIdentities { get; set; }
 
     /// <summary>The sentence of a failed read, for the host's status line.</summary>
     public event Action<string>? Status;
@@ -37,11 +44,13 @@ public partial class AgentIdentitiesTab : UserControl
             return;
         var load = _order.Begin();
         var timer = new ViewerLoadTimer();
+        if (IdentitiesGrid.ItemsSource is null)
+            Clear();
         try
         {
             var picked = ServerPicker.SelectedItem as AgentIdentityServer ?? s_allServers;
             var read = await ViewerServerTab.Timed(timer, "agent identities read",
-                _dataService.ReadAgentIdentitiesAsync(ReferenceEquals(picked, s_allServers) ? null : picked.ServerId));
+                ReadIdentities(ReferenceEquals(picked, s_allServers) ? null : picked.ServerId));
             if (!_order.IsNewest(load))
                 return;
             Show(read, picked);
@@ -69,7 +78,7 @@ public partial class AgentIdentitiesTab : UserControl
         Fill(read);
     }
 
-    /// <summary>Takes the rows of the last picked server off the screen, so a read that is slow or fails leaves none under the new name.</summary>
+    /// <summary>Shows the loading text in place of any rows, so a read that is slow or fails leaves none of the last picked server's under the new name.</summary>
     private void Clear()
     {
         CutText.Text = "";
@@ -120,6 +129,8 @@ public partial class AgentIdentitiesTab : UserControl
             _filling = false;
         }
     }
+
+    private void ListsScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
 
     private async void ServerPicker_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
