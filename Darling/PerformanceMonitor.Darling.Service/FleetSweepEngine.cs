@@ -348,6 +348,7 @@ public static class FleetSweepEngine
                 band_transitions = transitions.Select(v => new
                 {
                     server = v.ServerName,
+                    server_id = v.ServerId,
                     from = v.PreviousBand,
                     to = v.Band,
                     reason = v.BandReason,

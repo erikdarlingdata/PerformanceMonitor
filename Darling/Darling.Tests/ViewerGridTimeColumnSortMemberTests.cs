@@ -114,8 +114,8 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         /* Columns whose row already had a UTC (or display-zone) DateTime and only lacked the SortMemberPath. */
         { "AlertsHistoryTab.xaml", "AlertsDataGrid", "TimeLocal", Name(typeof(ViewerAlertRow)), "AlertTime" },
         { "JobHistoryTab.xaml", "JobHistoryDataGrid", "RunTimeLocal", Name(typeof(ViewerJobHistoryRow)), "RunDateTimeUtc" },
-        { "MuteRulesWindow.xaml", "RulesGrid", "ExpiresDisplay", Name(typeof(MuteRule)), "ExpiresAtUtc" },
-        { "MuteRulesWindow.xaml", "RulesGrid", "CreatedDisplay", Name(typeof(MuteRule)), "CreatedAtUtc" },
+        { "MuteRulesWindow.xaml", "RulesGrid", "ExpiresDisplay", Name(typeof(MuteRuleViewRow)), "ExpiresAtUtc" },
+        { "MuteRulesWindow.xaml", "RulesGrid", "CreatedDisplay", Name(typeof(MuteRuleViewRow)), "CreatedAtUtc" },
         { "AlertRulesWindow.xaml", "RulesGrid", "ExpiryText", Name(typeof(AlertRuleRow)), "ExpiresAtUtc" },
         { "FleetSweepsTab.xaml", "WatchItemsDataGrid", "FirstSeen", Name(typeof(FleetSweepWatchRow)), "FirstSeenUtc" },
         { "FleetSweepsTab.xaml", "WatchItemsDataGrid", "LastSeen", Name(typeof(FleetSweepWatchRow)), "LastSeenUtc" },

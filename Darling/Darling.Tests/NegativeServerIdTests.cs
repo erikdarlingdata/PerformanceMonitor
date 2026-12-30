@@ -147,12 +147,4 @@ public sealed class NegativeServerIdTests
         var created = Assert.Single(plan.CreateRules);
         Assert.Equal(8, created.ServerId);
     }
-
-    [Fact]
-    public void Summary_AnIdKeyedRuleWithAName_ShowsTheId()
-    {
-        Assert.Equal("on host1 (#7)", new MuteRule { ServerId = 7, ServerName = "host1" }.Summary);
-        Assert.Equal("on server #7", new MuteRule { ServerId = 7 }.Summary);
-        Assert.Equal("on host1", new MuteRule { ServerName = "host1" }.Summary);
-    }
 }

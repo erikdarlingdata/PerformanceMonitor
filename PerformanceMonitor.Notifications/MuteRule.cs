@@ -267,15 +267,15 @@ public class MuteRule
     /// <summary>The match dimensions this rule constrains, one per entry, naming the fields <see cref="MatchesAt"/> tests.
     /// <see cref="Summary"/> and <see cref="MatchesEveryAlert"/> share it: a dimension missed here would make a rule
     /// narrowed only by it read as matching every alert.</summary>
-    private List<string> MatchDescriptions()
+    private List<string> MatchDescriptions(string? serverName)
     {
         var parts = new List<string>();
         if (MetricName != null) parts.Add(MetricName);
         if (ExternalSource != null) parts.Add($"from {ExternalSource}");
-        if (ServerId.HasValue)
-            parts.Add(ServerName != null ? $"on {ServerName} (#{ServerId.Value})" : $"on server #{ServerId.Value}");
-        else if (ServerName != null)
-            parts.Add($"on {ServerName}");
+        if (serverName != null)
+            parts.Add($"on {serverName}");
+        else if (ServerId.HasValue)
+            parts.Add($"on server #{ServerId.Value}");
         if (DatabasePattern != null) parts.Add($"db≈{DatabasePattern}");
         if (QueryTextPattern != null) parts.Add($"query≈{QueryTextPattern}");
         if (WaitTypePattern != null) parts.Add($"wait≈{WaitTypePattern}");
@@ -284,13 +284,14 @@ public class MuteRule
         return parts;
     }
 
-    public string Summary
+    public string Summary => SummaryNaming(ServerName);
+
+    /// <summary><see cref="Summary"/> with <paramref name="serverName"/> as the name of the rule's server, for a list that shows a shared
+    /// name with its address (#14157).</summary>
+    public string SummaryNaming(string? serverName)
     {
-        get
-        {
-            var parts = MatchDescriptions();
-            return parts.Count > 0 ? string.Join(", ", parts) : "(matches all alerts)";
-        }
+        var parts = MatchDescriptions(serverName);
+        return parts.Count > 0 ? string.Join(", ", parts) : "(matches all alerts)";
     }
 
     /// <summary>
@@ -298,7 +299,7 @@ public class MuteRule
     /// alert on the store. The blast radius, not the age: a blanket rule makes a whole fleet read quiet, so it is severity-bearing
     /// wherever a mute is reported.
     /// </summary>
-    public bool MatchesEveryAlert => MatchDescriptions().Count == 0;
+    public bool MatchesEveryAlert => MatchDescriptions(ServerName).Count == 0;
 
     /// <summary>
     /// True when the rule's <see cref="MetricName"/> names <paramref name="metricName"/>, rather than

@@ -42,12 +42,13 @@ public sealed partial class ViewerDataService
             return new List<AgTopologyCard>();
         }
 
-        /* One display-name lookup serves both uses (#6157, #6159): the card's "As reported by" server, and a primary learned from the
-           stored column, which is shown by its display name when it is a monitored server. */
-        var byId = DisplayNamesByServerId(await servers());
+        /* #6159: a primary learned from the stored column shows its plain display name, without the address of a shared name:
+           AgTopology counts distinct groups by that name together with the replicas' names. */
+        var listed = await servers();
+        var byId = listed.GroupBy(s => s.ServerId).ToDictionary(g => g.Key, g => (string?)g.First().DisplayName);
         Func<int, string?> displayNameOf = id => byId.TryGetValue(id, out var name) ? name : null;
         var cards = AgTopology.BuildCards(replicas, await ReadAgDatabasesAsync(nowUtc, cancellationToken), nowUtc, displayNameOf);
-        ApplyNames(cards, byId);
+        ApplyDisplayNames(cards, listed);
         return cards;
     }
 
@@ -70,7 +71,7 @@ public sealed partial class ViewerDataService
         }
 
         var rawDatabases = await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(_dataSource, null, nowUtc, cancellationToken);
-        var byId = DisplayNamesByServerId(await servers());
+        var byId = LabelsByServerId(await servers());
         var views = DagLinkTopology.BuildLinks(MapDagLinks(rawLinks), MapDagDatabases(rawDatabases), nowUtc);
         foreach (var view in views)
         {
@@ -126,17 +127,19 @@ public sealed partial class ViewerDataService
             LastHardenedTime = row.LastHardenedTime,
         }).ToList();
 
-    private static Dictionary<int, string?> DisplayNamesByServerId(IEnumerable<DarlingServer> servers) =>
-        servers.GroupBy(s => s.ServerId).ToDictionary(g => g.Key, g => (string?)g.First().DisplayName);
+    /// <summary>Each server's display name, with its address when another server has that name (#14157).</summary>
+    private static Dictionary<int, string> LabelsByServerId(IReadOnlyCollection<DarlingServer> servers)
+    {
+        var names = SharedServerNames.Of(servers.Select(s => (s.ServerId, s.DisplayName, s.ServerName)));
+        return servers.GroupBy(s => s.ServerId).ToDictionary(g => g.Key, g => names.LabelOf(g.Key, g.First().DisplayName));
+    }
 
     /// <summary>#6157: the card's "As reported by" line names the reporting server the way the server list does, by display name,
     /// not by the connection key the store rows carry. A server with no display name keeps the key (GetServersAsync already
     /// falls back to it), and a card whose server is not in the list is left alone.</summary>
-    internal static void ApplyDisplayNames(IEnumerable<AgTopologyCard> cards, IEnumerable<DarlingServer> servers) =>
-        ApplyNames(cards, DisplayNamesByServerId(servers));
-
-    private static void ApplyNames(IEnumerable<AgTopologyCard> cards, Dictionary<int, string?> byId)
+    internal static void ApplyDisplayNames(IEnumerable<AgTopologyCard> cards, IReadOnlyCollection<DarlingServer> servers)
     {
+        var byId = LabelsByServerId(servers);
         foreach (var card in cards)
         {
             if (byId.TryGetValue(card.ServerId, out var name) && !string.IsNullOrWhiteSpace(name))

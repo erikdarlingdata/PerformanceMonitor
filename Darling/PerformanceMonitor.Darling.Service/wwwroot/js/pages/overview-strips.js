@@ -20,7 +20,7 @@
  * weighted by that file's reads. The reads' times are UTC stamps; the axis and the readout show them in local time. A strip with no samples says so; it is never a zero line.
  */
 import { el, mount, parseUtc, axisTime, windowFromHours, readTool, readToolWithinKeptHistory, getActiveDatabaseFilter, keptWindowStrip, emptyStrip, readErrorStrip, claimBlockedBy, claimLine } from "../util.js";
-import { firstSentence } from "../plain-text.js";
+import { firstSentence, emptyCaveat } from "../plain-text.js";
 import { chartZoomScope } from "../charts.js";
 import { gapThresholdMs, splitAtGaps, bucketMsOf, xTickIntervals } from "../chart-gaps.js";
 
@@ -166,9 +166,9 @@ export function buildStrips(reads) {
   };
   /* Blocking and deadlocks are events: a window with none is a true "nothing happened", said on the strip, but a read that FAILED is an error. */
   const blockNote = [reads.blocking, reads.deadlocks].find((r) => r && r.kind === "error");
-  /* #12948: the sentence speaks for both reads, so either one that did not watch the whole range takes its place, named for its series. */
+  /* #12948: the sentence speaks for both reads, so either one that did not watch the whole range, or whose ring buffer may miss events (#14176), takes its place, named for its series. */
   const claims = [["Blocking", reads.blocking], ["Deadlocks", reads.deadlocks]]
-    .map(([label, res]) => [label, claimBlockedBy(res)])
+    .map(([label, res]) => [label, claimBlockedBy(res) || emptyCaveat(res)])
     .filter(([, text]) => text)
     .map(([label, text]) => [label, claimLine(text)]);
   const sayBoth = (part) => (claims.length === 2 && claims[0][1].full === claims[1][1].full ? claims[0][1][part] : claims.map(([label, line]) => label + ": " + line[part]).join(" "));

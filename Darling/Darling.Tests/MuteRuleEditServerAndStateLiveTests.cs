@@ -141,16 +141,16 @@ public sealed class MuteRuleEditServerAndStateLiveTests
                 StaTestThread.ShowOffScreen(window);
                 var grid = (DataGrid)window.FindName("RulesGrid");
                 await TestWait.UntilAsync(() => grid.Items.Count == 2, "the rules to load", TimeSpan.FromSeconds(30), ct);
-                grid.Items.SortDescriptions.Add(new SortDescription(nameof(MuteRule.StatusDisplay), ListSortDirection.Ascending));
+                grid.Items.SortDescriptions.Add(new SortDescription(nameof(MuteRuleViewRow.StatusDisplay), ListSortDirection.Ascending));
                 grid.SelectedIndex = 0;
-                var paused = ((MuteRule)grid.SelectedItem).Id;
+                var paused = ((MuteRuleViewRow)grid.SelectedItem).Rule.Id;
 
                 ((Button)window.FindName("ToggleButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                await TestWait.UntilAsync(() => grid.SelectedItem is MuteRule && grid.Items.Cast<MuteRule>().Any(r => !r.Enabled),
+                await TestWait.UntilAsync(() => grid.SelectedItem is MuteRuleViewRow && grid.Items.Cast<MuteRuleViewRow>().Any(r => !r.Rule.Enabled),
                     "the paused rule to load and a rule to be selected", TimeSpan.FromSeconds(30), ct);
 
                 Assert.Equal(1, grid.SelectedIndex);
-                Assert.Equal((paused, false), (((MuteRule)grid.SelectedItem).Id, ((MuteRule)grid.SelectedItem).Enabled));
+                Assert.Equal((paused, false), (((MuteRuleViewRow)grid.SelectedItem).Rule.Id, ((MuteRuleViewRow)grid.SelectedItem).Rule.Enabled));
             }
             finally
             {

@@ -626,11 +626,12 @@ public class ServerSummaryItem : StampedItem
     public string ServerName { get; set; } = "";
     public int ServerId { get; set; }
 
-    /// <summary>Puts the names of the registered server on its card.</summary>
-    internal void TakeNames(ServerConnection server)
+    /// <summary>Puts the names of the registered server on its card. The caller takes them with the server id it reads the card under: an edit
+    /// of the server while the card loads changes all three.</summary>
+    internal void TakeNames(string serverName, string shownName)
     {
-        ServerName = server.ServerName;
-        ShownName = server.PickerName;
+        ServerName = serverName;
+        ShownName = shownName;
     }
 
     /// <summary>

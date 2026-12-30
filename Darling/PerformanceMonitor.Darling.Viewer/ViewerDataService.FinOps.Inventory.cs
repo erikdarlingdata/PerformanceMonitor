@@ -82,7 +82,9 @@ public sealed partial class ViewerDataService
         foreach (var dto in dtos)
         {
             var clock = ViewerTimeHelper.ClockForServerOrMachine(clocks, dto.ServerId, TimeZoneInfo.Local, nowUtc);
-            items.Add(ServerPropertyRow.From(dto, clock));
+            var row = ServerPropertyRow.From(dto, clock);
+            row.ServerName = SharedNames.LabelOf(row.ServerId, row.ServerName);
+            items.Add(row);
         }
         return items;
     }

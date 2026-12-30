@@ -275,6 +275,7 @@ public sealed class SidebarSearchGroupTests
         var searched = Assert.Single(r.GetProperty("searched").EnumerateArray());
         Assert.Contains("sql-b.example.com", searched.GetProperty("text").GetString(), StringComparison.Ordinal);
         Assert.Equal("sql-b.example.com", Assert.Single(r.GetProperty("byTitle").EnumerateArray()).GetString());
+        Assert.Equal("host-a", Assert.Single(r.GetProperty("byLongTitle").EnumerateArray()).GetString());
     }
 
     [Fact]
@@ -290,7 +291,6 @@ public sealed class SidebarSearchGroupTests
         Assert.DoesNotContain("function cardMatches(", fleet, StringComparison.Ordinal);
         Assert.Contains("export function buildTagGroups(", shared, StringComparison.Ordinal);
         Assert.Contains("export function cardMatches(", shared, StringComparison.Ordinal);
-        Assert.Contains("cardMatches(c, fleetFilter, ancestors)", fleet, StringComparison.Ordinal);
 
         Assert.Contains("from \"./fleet-groups.js\"", sidebar, StringComparison.Ordinal);
         Assert.DoesNotContain("function cardMatches(", sidebar, StringComparison.Ordinal);

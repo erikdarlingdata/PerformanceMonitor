@@ -98,6 +98,27 @@ public sealed class FinOpsServerInventoryTests : IDisposable
     }
 
     /// <summary>A server with no monthly cost has empty cost cells, and a server with one keeps both figures.</summary>
+    /// <summary>#14157: two servers with one display name each show their address, after a load and after a list change.</summary>
+    [Fact]
+    public async Task ServersThatShareADisplayName_ShowTheirAddress_AndAnUnchangedListChangesNothing()
+    {
+        var a = Server("sql-a.example.com");
+        var b = Server("sql-b.example.com");
+        var billing = Server("sql-c.example.com");
+        a.DisplayName = b.DisplayName = "Sales Reporting";
+        billing.DisplayName = "Billing";
+
+        var rows = (await FinOpsServerInventory.BuildAsync(new[] { a, b, billing }, Live, NoCollected, () => Overlay(new()))).Rows;
+
+        Assert.Contains("sql-a.example.com", rows[0].ServerName);
+        Assert.Contains("sql-b.example.com", rows[1].ServerName);
+        Assert.Equal("Billing", rows[2].ServerName);
+
+        Assert.False(FinOpsServerInventory.FollowServerList(rows, new[] { a, b, billing }));
+        Assert.True(FinOpsServerInventory.FollowServerList(rows, new[] { a, billing }));
+        Assert.Equal(new[] { "Sales Reporting", "Billing" }, rows.Select(r => r.ServerName));
+    }
+
     [Fact]
     public void InventoryCost_WithNoMonthlyCostSet_IsEmpty()
     {

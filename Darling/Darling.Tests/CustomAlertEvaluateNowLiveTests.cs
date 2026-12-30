@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -125,6 +126,38 @@ public sealed class CustomAlertEvaluateNowLiveTests
                 await server.ExecuteNonQueryAsync(cleanupCt);
             });
         }
+    }
+
+    /// <summary>#14157: a rule test and a replay answer the connection keys of two servers that share a display name, and the display name of
+    /// a server that has its own.</summary>
+    [Fact]
+    public async Task RuleTestAndBacktest_TwoServersWithOneDisplayName_AnswerTheirConnectionKeys()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var dataSource = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
+        {
+            SearchPath = "collect,config,public",
+        }.ConnectionString);
+        await using (var insert = dataSource.CreateCommand(
+            "INSERT INTO servers (server_id, server_name, display_name) VALUES (1, 'sql-a.example.com', 'Sales Reporting'), "
+            + "(2, 'sql-b.example.com', 'Sales Reporting'), (3, 'sql-c.example.com', 'Billing')"))
+        {
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        const string Rule =
+            "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"hours\":0.25},"
+            + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1},\"scope\":{\"mode\":\"all\"}}";
+        string[] expected = ["Billing", "sql-a.example.com", "sql-b.example.com"];
+
+        Assert.Equal(expected, Names(await DarlingMcpCustomAlertTools.TestCustomAlertRule(dataSource, null, Rule), "results"));
+        Assert.Equal(expected, Names(await DarlingMcpCustomAlertTools.BacktestCustomAlertRule(dataSource, definition: Rule, cancellationToken: ct), "servers"));
+        Assert.Equal(["sql-b.example.com"], Names(await DarlingMcpCustomAlertTools.BacktestCustomAlertRule(
+            dataSource, definition: Rule, servers: "sql-b.example.com", cancellationToken: ct), "servers"));
+
+        static string[] Names(string json, string list) =>
+            ((JsonArray)JsonNode.Parse(json)![list]!).Select(row => (string)row!["server"]!).Order(StringComparer.Ordinal).ToArray();
     }
 
     /// <summary>#13393: the service's stop token ends a rule test whose store read is stuck. The read waits on a table lock the test holds.</summary>

@@ -174,12 +174,19 @@ public static class RingBufferLossNote
     /// <summary>The loss notes of a window of runs, summed.</summary>
     public readonly record struct LossWindow(long Evicted, long Dropped, int UnknownRuns, DateTime FirstLossUtc, DateTime LastLossUtc, string NewestNote)
     {
-        /// <summary>The runs whose note <see cref="TryParse"/> calls lossy, summed, or null when none is. The newest note is the newest run's, a tie on time going to the greater note.</summary>
+        /// <summary>
+        /// The runs that read a ring buffer SQL Server cut off and carry no loss of their own (#14176). The cut hides the newest events,
+        /// and a later run may still read them, so they may be missing but are not known to be lost.
+        /// </summary>
+        public int TruncatedRuns { get; init; }
+
+        /// <summary>The runs whose note <see cref="TryParse"/> calls lossy or <see cref="RingBufferTruncationNote"/> calls truncated, summed, or null when none is. The newest note is the newest run's, a tie on time going to the greater note.</summary>
         public static LossWindow? FromRuns(IEnumerable<(DateTime CollectionTime, string? Note)> runs)
         {
             ArgumentNullException.ThrowIfNull(runs);
             long evicted = 0, dropped = 0;
             var unknownRuns = 0;
+            var truncatedRuns = 0;
             var count = 0;
             var first = DateTime.MaxValue;
             var last = DateTime.MinValue;
@@ -188,7 +195,12 @@ public static class RingBufferLossNote
             {
                 if (!TryParse(note, out var loss))
                 {
-                    continue;
+                    if (!RingBufferTruncationNote.TryParse(note, out _, out _))
+                    {
+                        continue;
+                    }
+
+                    truncatedRuns++;
                 }
 
                 count++;
@@ -211,24 +223,24 @@ public static class RingBufferLossNote
                 }
             }
 
-            return count == 0 ? null : new LossWindow(evicted, dropped, unknownRuns, first, last, newest!);
+            return count == 0 ? null : new LossWindow(evicted, dropped, unknownRuns, first, last, newest!) { TruncatedRuns = truncatedRuns };
         }
 
         /// <summary>
-        /// The payload of <c>ring_buffer_loss</c>. A window whose lossy runs all found a different session has nothing countable, so
+        /// The payload of <c>ring_buffer_loss</c>. A window whose runs all found a different session or a cut-off buffer has nothing countable, so
         /// both counts are null there, never 0 (REVIEW-TRAPS:20/36). <paramref name="databaseFiltered"/> adds the note
         /// that a database filter does not narrow the loss.
         /// </summary>
         public IReadOnlyDictionary<string, object?> ToPayload(bool databaseFiltered = false)
         {
-            /* A run is lossy only on an evicted, a dropped or an unknown count (TryParse), and a different session carries only the last, so zero in
-               both sums means no run of the window could be counted. */
+            /* Zero in both sums means no run of the window could be counted: each is an unknown or a truncated one. */
             var countable = Evicted > 0 || Dropped > 0;
             var payload = new Dictionary<string, object?>
             {
                 ["evicted_events"] = countable ? Evicted : null,
                 ["dropped_events"] = countable ? Dropped : null,
                 ["unknown_spans"] = UnknownRuns,
+                ["truncated_runs"] = TruncatedRuns,
                 ["first_loss_utc"] = Iso(FirstLossUtc),
                 ["last_loss_utc"] = Iso(LastLossUtc),
                 ["note"] = Sentence(),
@@ -245,8 +257,8 @@ public static class RingBufferLossNote
         private static string Iso(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
 
         /// <summary>
-        /// The <c>note</c> of the payload: the window's totals, then the newest lossy run's own sentence
-        /// (<see cref="Describe"/>), which carries the advice and the setting to raise.
+        /// The <c>note</c> of the payload: the window's totals, then the newest run's own sentence
+        /// (<see cref="Describe"/>, or <see cref="RingBufferTruncationNote.Describe"/> for a run that is only truncated).
         /// </summary>
         private string Sentence()
         {
@@ -268,6 +280,11 @@ public static class RingBufferLossNote
                     + (UnknownRuns == 1 ? "" : ",") + " could not be counted");
             }
 
+            if (TruncatedRuns > 0)
+            {
+                parts.Add(CountText.Plural(TruncatedRuns, "run") + " read a ring buffer that SQL Server cut off, so its newest events were hidden and some may be missing");
+            }
+
             /* The times are the collector runs that FOUND the loss; each loss happened in the window before its run. */
             var first = FirstLossUtc.ToString("yyyy-MM-dd HH:mm", inv);
             var last = LastLossUtc.ToString("yyyy-MM-dd HH:mm", inv);
@@ -276,7 +293,8 @@ public static class RingBufferLossNote
                 ? string.Format(inv, ". This was found by the run at {0} UTC", first)
                 : string.Format(inv, ". This was found by the runs between {0} and {1} UTC", first, last);
             var text = string.Join("; ", parts) + found;
-            return Describe(NewestNote) is { } latest ? text + ". Latest: " + latest : text;
+            var latest = Describe(NewestNote) ?? (RingBufferTruncationNote.Describe(NewestNote) is { } truncated ? truncated + "." : null);
+            return latest is null ? text : text + ". Latest: " + latest;
         }
     }
 }

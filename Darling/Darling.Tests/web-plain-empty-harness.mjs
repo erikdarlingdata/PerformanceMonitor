@@ -147,8 +147,11 @@ out.emptyWins = describe(panelEmptyStrip({ emptyWins: true, emptyText: "No deadl
   out.purgedDays = strip("unavailable", "The rows of these days have been purged. " + quiet, panel);
   out.longPrecondition = strip("precondition", never, panel);
   out.longNotCollected = strip("not_collected", quiet, panel);
-  out.longLossy = strip("empty", lossy, panel, { ring_buffer_loss: { events_lost: 3 } });
-  out.longLossyWins = strip("empty", lossy, { ...panel, emptyWins: true }, { ring_buffer_loss: { events_lost: 3 } });
+  out.longLossy = strip("empty", lossy, panel, { ring_buffer_loss: { evicted_events: 3 } });
+  out.longLossyWins = strip("empty", lossy, { ...panel, emptyWins: true }, { ring_buffer_loss: { evicted_events: 3 } });
+  /* #14176: a loss without a count is not known to have lost anything. */
+  out.longUncounted = strip("empty", lossy, panel, { ring_buffer_loss: { evicted_events: null, dropped_events: null, truncated_runs: 1 } });
+  out.longDropped = strip("empty", lossy, panel, { ring_buffer_loss: { evicted_events: 0, dropped_events: 2 } });
   /* #12948: a range that was not watched to its end, as the server words it. */
   const cut = { window_state: "partly_watched", truncation_note: "Only 10:00 to 11:00 was watched, and nothing was found in it. The longest gap in it is 10:20 to 10:40, and the collector ran again after it." };
   out.longMessages.cut = cut.truncation_note;
@@ -159,7 +162,7 @@ out.emptyWins = describe(panelEmptyStrip({ emptyWins: true, emptyText: "No deadl
   out.lateStart = strip("empty", quiet, { ...panel, emptyLine: true }, { window_truncated: true, window_state: "partly_watched",
     truncation_note: "Only 10:00 to 11:00 was watched, and nothing was found in it.", window_start_utc: "2026-12-20T07:00:00Z",
     window_end_utc: "2026-12-20T11:00:00Z", data_start_utc: "2026-12-20T10:00:00Z" });
-  out.longCutLossy = strip("empty", lossy, panel, { ...cut, ring_buffer_loss: { events_lost: 3 } });
+  out.longCutLossy = strip("empty", lossy, panel, { ...cut, ring_buffer_loss: { evicted_events: 3 } });
 }
 
 /* #7410: `emptyLine: true` says the panel's own empty sentence for a true negative and keeps the tool's text behind a click. A reply that is not a true negative keeps the tool's text. */

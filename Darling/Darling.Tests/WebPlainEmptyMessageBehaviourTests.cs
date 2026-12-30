@@ -169,6 +169,18 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Contains(kept, strip.GetProperty("detailBody").GetString()!, StringComparison.Ordinal);
     }
 
+    /// <summary>#14176: only a counted loss says that events were lost. An uncounted one has its own caveat, and is no all-clear.</summary>
+    [Fact]
+    public void ALossWithoutACount_HasAnotherCaveatThanACountedOne()
+    {
+        var r = Run();
+        string Shown(string name) => r.GetProperty(name).GetProperty("text").GetString()!.Split("More detail")[0];
+        Assert.Equal(Shown("longLossy"), Shown("longDropped"));
+        Assert.NotEqual(Shown("longLossy"), Shown("longUncounted"));
+        Assert.NotEqual(Shown("longEmpty"), Shown("longUncounted"));
+        Assert.Contains("incomplete", Shown("longUncounted"), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AnAnswerThatLostEventsOrWasCut_NeverBecomesTheCleanSentence()
     {
