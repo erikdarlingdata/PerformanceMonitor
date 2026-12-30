@@ -186,7 +186,7 @@ public sealed class DataWindowFloorChunksLiveTests
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.SkipWhen(!await TimescaleSupport.TryEnableAsync(connection, null, ct), "The data start chunk tests need TimescaleDB.");
+            Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The data start chunk tests need TimescaleDB.");
             await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
