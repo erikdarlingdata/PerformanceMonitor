@@ -995,6 +995,37 @@ public sealed class RepeatDeliveryBudgetTests
         Assert.Equal(named, folded!.NamedElsewhere);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnTheWire_ALongRosterCutBySlack_NamesOnlyTheFoldsThatAnyDeliveredMessageShowedWhole(bool alsoTeams)
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        using var teams = new CapturingWebhookEndpoint();
+        var servers = Enumerable.Range(1, 90).Select(static n => $"LONG-{n:000}").ToList();
+        var history = new SeedingSetHistoryStore(servers.Append(Fleet[1]).Select(Fingerprint), DateTime.UtcNow - StaleDelivery);
+        var deliverer = BuildDeliverer(teams, history, config =>
+        {
+            config.Webhooks.TeamsUrl = alsoTeams ? teams.Url : string.Empty;
+            config.Webhooks.SlackUrl = slack.Url;
+        });
+        var ct = TestContext.Current.CancellationToken;
+
+        await deliverer.DeliverAsync(Outcome(Fleet[1]), ct);
+        var folds = new List<(string Server, AlertDelivery Delivery)>();
+        foreach (var server in servers)
+        {
+            folds.Add((server, (await deliverer.DeliverAndReportAsync(Outcome(server), ct))!));
+        }
+
+        Assert.All(folds, static f => Assert.Equal(AlertDelivery.ChannelFolded, f.Delivery.Channel));
+        Assert.True((await deliverer.DeliverAndReportAsync(Outcome(Fleet[0]), ct))?.Sent);
+
+        var shown = servers.Where(s => System.Text.RegularExpressions.Regex.IsMatch(slack.Bodies[^1], s + @" \([^()]*\)")).ToList();
+        Assert.InRange(shown.Count, 1, servers.Count - 1);
+        Assert.Equal(alsoTeams ? servers : shown, folds.Where(static f => f.Delivery.NamedElsewhere).Select(static f => f.Server));
+    }
+
     /* ─────────────── fixtures ─────────────── */
 
     /* Longer than the display truncation so the roster's own eliding is exercised, and unique inside the
