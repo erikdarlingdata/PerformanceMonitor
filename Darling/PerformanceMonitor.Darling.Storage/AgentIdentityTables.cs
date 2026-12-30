@@ -158,7 +158,7 @@ RETURNING identity_id");
         await using var command = store.CreateCommand(@"
 WITH effective AS MATERIALIZED
 (
-    /* One mark per identity, the one ReadForServerAsync picks. Only that mark has captures. */
+    /* One mark per identity, the one ReadForServerAsync picks for the capture. */
     SELECT DISTINCT ON (ai.kind, ai.principal_name, CASE WHEN ai.kind = 'login' THEN ''::bytea ELSE COALESCE(ai.sid, ''::bytea) END)
            ai.identity_id,
            ai.principal_name,
