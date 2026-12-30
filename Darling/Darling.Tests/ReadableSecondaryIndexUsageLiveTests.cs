@@ -16,6 +16,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Storage.FinOps;
 using Xunit;
 
 namespace Darling.Tests;
@@ -147,6 +148,93 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
         Assert.NotNull(unread.UsageNote);
         Assert.Equal(unread.UsageNote, unread.DetailNote);
         Assert.DoesNotContain(unread.UsageNote, new[] { ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.RecentNote });
+    }
+
+    /// <summary>#14044: a row older than the first look for it still answers, and so does a role that lasted an hour.</summary>
+    [Fact]
+    public async Task AnOldNewestRow_AndAShortRole_StillAnswer()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live old role rows test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var usual = now.AddHours(-1);
+        var id = 1404410;
+        async Task<string> JudgeAsync(string role, double propertiesDaysAgo, DateTime asked, (double DaysAgo, string Role)[] groups, params string[] more)
+        {
+            id++;
+            await DarlingMcpTestData.RegisterServerAsync(connection, id, "ix-old-" + id, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, ag_replica_role) VALUES ($1,$2,$3,'s',$4)",
+                CollectionIdGenerator.Next(), now.AddDays(-propertiesDaysAgo), id, role);
+            foreach (var (daysAgo, groupRole) in groups)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, is_local, role_desc) VALUES ($1,$2,$3,'s','ag1','s',true,$4)",
+                    CollectionIdGenerator.Next(), now.AddDays(-daysAgo), id, groupRole);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local) VALUES ($1,$2,$3,'s','ag1',$4,'s',true)",
+                    CollectionIdGenerator.Next(), now.AddDays(-daysAgo), id, InGroup);
+            }
+
+            foreach (var insert in more)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, insert, now, id);
+            }
+
+            var copies = await DarlingReadableSecondaryDatabases.ReadAsync(connection, id, [(InGroup, asked)], now, 30, ct);
+            return copies.Now.Contains(InGroup) ? "now" : copies.Recent.Contains(InGroup) ? "recent" : "no";
+        }
+
+        string Hints(int daysAgo) =>
+            "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, error_message) "
+            + $"SELECT {CollectionIdGenerator.Next()}, $1::timestamp - INTERVAL '{daysAgo} days', $2::integer, 's', 'query_store_hints', 'SUCCESS', 40, 0, '{CollectorRuntimePrecondition.QueryStoreAllSecondaryRunNote.Replace("'", "''", StringComparison.Ordinal)}'";
+        string Run(int daysAgo, int databases) =>
+            "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, fanout_item_count) "
+            + $"SELECT {CollectionIdGenerator.Next()}, $1::timestamp - INTERVAL '{daysAgo} days', $2::integer, 's', 'query_store', 'SUCCESS', 40, 0, {databases}";
+        string Capture(int daysAgo) =>
+            "INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name) "
+            + $"SELECT {CollectionIdGenerator.Next()}, $1::timestamp - INTERVAL '{daysAgo} days', $2::integer, 's', 'InGroup'";
+        string Standby(int daysAgo) =>
+            "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) "
+            + $"SELECT {CollectionIdGenerator.Next()}, $1::timestamp - INTERVAL '{daysAgo} days', $2::integer, 's', 'InGroup', 5, 'ONLINE', true";
+
+        /* The server stopped being collected: its newest properties, group and state rows are weeks old. */
+        Assert.Equal("now", await JudgeAsync("Primary", 25, usual, [(20, "SECONDARY")]));
+        Assert.Equal("now", await JudgeAsync("Secondary", 25, usual, []));
+        Assert.Equal("now", await JudgeAsync("Standalone", 0.1, usual, [], Standby(20)));
+
+        /* The newest run that says secondary is old: without a capture, after an old capture, and before one, where it does not count. */
+        Assert.Equal("now", await JudgeAsync("Standalone", 0.1, usual, [], Hints(10)));
+        Assert.Equal("now", await JudgeAsync("Standalone", 0.1, usual, [], Capture(11), Hints(10)));
+        Assert.Equal("no", await JudgeAsync("Standalone", 0.1, usual, [], Hints(10), Capture(9)));
+
+        /* Only one of the two newest runs is recent. A Query Store run that found databases overrules the other, one that found none does not. */
+        Assert.Equal("now", await JudgeAsync("Standalone", 0.1, usual, [], Run(1, 0), Hints(10)));
+        Assert.Equal("no", await JudgeAsync("Standalone", 0.1, usual, [], Run(1, 1), Hints(10)));
+        Assert.Equal("no", await JudgeAsync("Standalone", 0.1, usual, [], Run(10, 1), Hints(1)));
+
+        /* A secondary for one hour in the middle of a day, and just as long ago as no longer counts. */
+        Assert.Equal("recent", await JudgeAsync("Primary", 0.1, usual, [(6.55, "PRIMARY"), (6.54, "SECONDARY"), (6.5, "SECONDARY"), (6.49, "PRIMARY"), (0.01, "PRIMARY")]));
+        Assert.Equal("no", await JudgeAsync("Primary", 0.1, usual, [(14.6, "SECONDARY"), (14.55, "PRIMARY"), (0.01, "PRIMARY")]));
+
+        /* Index rows from weeks ago are judged by the role of then. */
+        const string propertiesThen = "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, ag_replica_role) SELECT 1, $1::timestamp - INTERVAL '22 days', $2::integer, 's', 'Secondary'";
+        Assert.Equal("now", await JudgeAsync("Primary", 0.1, now.AddDays(-21), [(21.01, "SECONDARY"), (0.01, "PRIMARY")], propertiesThen));
+
+        /* Two databases of that server with index rows of different times in one call: each is judged by the role of its own time. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local) "
+            + "SELECT collection_id + 1000000, collection_time, server_id, server_name, ag_name, 'ReadLongAgo', replica_server_name, is_local FROM ag_database_replica_states WHERE server_id = $1", id);
+        var both = await DarlingReadableSecondaryDatabases.ReadAsync(connection, id, [(InGroup, usual), ("ReadLongAgo", now.AddDays(-21))], now, 30, ct);
+        Assert.Equal(["ReadLongAgo"], both.Now);
+        Assert.Empty(both.Recent);
+        Assert.Equal("no", await JudgeAsync("Primary", 0.1, now.AddDays(-21), [(21.01, "PRIMARY"), (20, "SECONDARY"), (0.01, "PRIMARY")], propertiesThen));
     }
 
     private static string? Note(JsonElement root) =>

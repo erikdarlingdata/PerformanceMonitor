@@ -53,7 +53,7 @@ public static class DarlingModuleMap
     /// <summary>
     /// How far behind the watermark the daily refresh re-reads (#5519), catching rows committed more than <see cref="WatermarkSlack"/>
     /// after their <c>collection_time</c>. It covers the daily cadence plus a margin, capped by <see cref="MaxLookback"/>. A purge delayed
-    /// past the margin can still leave a gap. It also runs on the first daily purge after a restart (#5578).
+    /// past the margin can still leave a gap. A restart does not repeat a repair that finished in the last 24 hours (#14046).
     /// </summary>
     public static readonly TimeSpan DailyRepairSlack = TimeSpan.FromHours(30);
 
