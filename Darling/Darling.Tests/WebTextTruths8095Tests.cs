@@ -96,6 +96,37 @@ public sealed class WebTextTruths8095Tests
         Assert.Equal("+ 2 more need attention (2 healthy with advisories)", more);
     }
 
+    /// <summary>#14156: a card and a "Needs attention" row whose display name another server has show the address too, a name of its own
+    /// stays plain, and each opens its own server. A filter that hides the namesake keeps the address.</summary>
+    [Fact]
+    public void ServersThatShareADisplayName_AreToldApart_AndOpenTheirOwnServer()
+    {
+        var r = RunTruths("fleet-shared-names");
+
+        string[] expected = ["prod (host-a)", "prod (host-b)", "solo", "twin (host-d)", "twin (host-e)"];
+        Assert.Equal(expected, TitleParts(r, "text").Order(StringComparer.Ordinal));
+        Assert.Equal(expected, TitleParts(r, "tip").Order(StringComparer.Ordinal));
+        Assert.Equal("prod (host-a)", r.GetProperty("rowName").GetString());
+        Assert.Equal("#/server/host-a", r.GetProperty("rowOpens").GetString());
+        Assert.Equal("#/server/host-b", r.GetProperty("cardOpens").GetString());
+        Assert.Contains("2 healthy", r.GetProperty("more").GetString()!, StringComparison.Ordinal);
+        Assert.Equal(["prod (host-a)", "prod (host-b)", "twin (host-e)"], Strings(r.GetProperty("filteredTitles")).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>#14156: a front door store section does the same, also when the store's problem list carries no <c>server_name</c>.</summary>
+    [Fact]
+    public void AFrontDoorStoreSection_TellsSharedNamesApart_AndOpensTheRowsOwnServer()
+    {
+        var r = RunTruths("front-door-shared-names");
+
+        Assert.Equal(["prod (host-a)", "prod (host-b)", "solo", "twin (host-d)", "twin (host-e)"], TitleParts(r, "text").Order(StringComparer.Ordinal));
+        Assert.Equal("prod (host-a)", r.GetProperty("rowName").GetString());
+        Assert.Equal("#/s/use1/server/host-a", r.GetProperty("rowOpens").GetString());
+    }
+
+    private static string[] TitleParts(JsonElement r, string part) =>
+        r.GetProperty("titles").EnumerateArray().Select(t => t.GetProperty(part).GetString() ?? "").ToArray();
+
     /// <summary>Item 4: under All servers a not_collected answer is the whole store's (no registered server runs SQL Agent), so the sentence
     /// names the store, not "this server". A server picked by name keeps the page's own sentence, an Azure SQL Database keeps its line, and
     /// an ordinary empty answer gets no engine sentence at all.</summary>
