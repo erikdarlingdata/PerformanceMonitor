@@ -194,7 +194,13 @@ public sealed class AgentActivityRunnerLiveSqlTests
         /* The listener stores this one while it has the only mark, and is gone when the direct registration first reads the file. */
         await RunListenerAsync(onOther: false);
         await live.AgentBatchAsync(live.Login, "before_mark");
-        await RunListenerAsync(onOther: false);
+        await TestWait.UntilAsync(
+            async () =>
+            {
+                await RunListenerAsync(onOther: false);
+                return await live.StoredAsync("before_mark") == 1;
+            },
+            "the listener stores the statement from before the direct registration's mark", TimeSpan.FromSeconds(60), ct);
         await RunListenerAsync(onOther: true);
         await live.MarkAsync(direct, live.Login);
         await live.RunAsync(direct);
@@ -229,6 +235,27 @@ public sealed class AgentActivityRunnerLiveSqlTests
         {
             Assert.Equal(1L, await live.StoredAsync(marker, $"server_id = {listener}"));
         }
+    }
+
+    /// <summary>#14134: what a listener recorded about the logins of one replica does not hold for the files of another.</summary>
+    [Fact]
+    public async Task AListener_StoresALoginOnAnotherReplica_ThatADirectRegistrationStoresOnTheFirst()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null, isReadOnlyIntent: true);
+        await live.RegisterAsync(Higher, null);
+        await live.MarkAsync(Lower, live.Login);
+        await live.MarkAsync(Higher, live.Login);
+        await live.RunAsync(Higher);
+        await live.RunAsync(Lower);
+
+        var other = new OtherReplica();
+        other.AddBatch(live.Login, "elsewhere_" + live.Suffix, await live.UtcNowAsync());
+        live.Runner.TargetProviderOverrideForTests = _ => other;
+        await live.RunAsync(Lower);
+
+        Assert.Equal(1L, await live.StoredAsync("elsewhere", $"server_id = {Lower}"));
     }
 
     /// <summary>#14134: two registrations of one instance. The read-only intent one stores only the login that the other does not mark.</summary>
