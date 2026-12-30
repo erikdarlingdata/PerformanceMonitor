@@ -168,10 +168,19 @@ public partial class MainWindow : Window
     /// <summary>Where the first Overview load's slow-load line goes. Null writes it to the Viewer log (a test takes it).</summary>
     internal Action<string>? OverviewSlowLoadSink { get; set; }
 
-    /// <summary>The fleet totals and registered fleet size of the last Overview refresh, held so the search box can
-    /// rebuild the roll-up from the cards it leaves without another store read (null before the first refresh).</summary>
-    private FleetTotals? _overviewTotals;
+    /// <summary>The enabled fleet size that goes with <see cref="_overviewCards"/>. 0 until the first load's totals land.</summary>
     private int _overviewRegisteredCount;
+
+    /* What the parts of the load that filled _overviewCards still read, and what they could not read. Empty when there is none. */
+    private string _overviewStillReading = string.Empty;
+    private string _overviewNotRead = string.Empty;
+
+    /// <summary>#14125: what the fleet panel is built from without a search: the cards, totals and fleet size of ONE load, replaced together
+    /// when that load's totals land. Null before the first load's totals.</summary>
+    private OverviewPanel? _overviewPanel;
+
+    private sealed record OverviewPanel(
+        IReadOnlyList<ServerSummaryItem> Cards, FleetTotals? Totals, int RegisteredCount, string StillReading, string NotRead);
 
     /// <summary>
     /// True while the Overview grid is filtered to servers that need attention (#2424). Not persisted like <see cref="_overviewSortMode"/>: an Overview
@@ -1795,6 +1804,7 @@ public partial class MainWindow : Window
         if (progressive)
         {
             _overviewRegisteredCount = 0;
+            _overviewPanel = null;
         }
 
         /* The registry's facts and the freshness band on a card, however it was read (the fleet read and the per-server one stamp the same way). */
@@ -1917,18 +1927,14 @@ public partial class MainWindow : Window
                    the Overview's total wobble against the stable sidebar count. The two counts differ on purpose: the
                    sidebar's "Servers: N" counts every registered server, disabled ones included, so they can be re-enabled
                    from the list, while this counts the enabled servers the Overview reads, and the roll-up's text says so. */
-                _overviewTotals = totals;
-                _overviewRegisteredCount = list.Count;
-                ApplyFleetRollup(OverviewCardView.BuildRollup(_overviewCards, totals, list.Count, OverviewSearchBox?.Text));
-                /* The first load knows the enabled count only here, and the line needs it to see that a server has no card. */
-                ApplyOverviewAttentionCount(OverviewItemsControl.Items.Count);
+                ShowOverviewTotals(totals, list.Count);
             },
             timer,
             OverviewSlowLoadSink,
             Dispatcher,
             service.OverviewFacts,
-            parts => FleetStillReadingText.Text = FleetOverviewLoadingText.StillReading(parts),
-            parts => FleetNotReadText.Text = FleetOverviewLoadingText.NotRead(parts),
+            parts => _overviewStillReading = FleetOverviewLoadingText.StillReading(parts),
+            parts => _overviewNotRead = FleetOverviewLoadingText.NotRead(parts),
             OverviewItemsControl.UpdateLayout);
 
         SetTabStatus(OverviewTab, $"overview: refreshed {ViewerTimeHelper.RefreshedStamp()}");
@@ -1938,7 +1944,7 @@ public partial class MainWindow : Window
     /// Renders the fleet roll-up above the Overview cards: sets the container's DataContext and swaps the "Needs Attention" ranking against the all-clear
     /// line. The container shows only when there are enabled servers to roll up (#7354).
     /// </summary>
-    private void ApplyFleetRollup(FleetRollup rollup)
+    private void ApplyFleetRollup(FleetRollup rollup, string stillReadingText, string notReadText)
     {
         FleetRollupContainer.DataContext = rollup;
         /* #7354: gated on the enabled fleet, not the servers the search left, so a search that matches
@@ -1951,9 +1957,11 @@ public partial class MainWindow : Window
         /* #2753 review: the all-clear line must not claim "All N healthy" while some of those N have no
            summary this cycle at all (IsAllClear, not HasProblems, is the gate) — and that gap gets its own
            line rather than being silently absorbed into either the healthy or the all-clear text. */
-        var stillReading = FleetStillReadingText.Text.Length > 0;
+        var stillReading = stillReadingText.Length > 0;
+        FleetStillReadingText.Text = stillReadingText;
         FleetStillReadingText.Visibility = stillReading ? Visibility.Visible : Visibility.Collapsed;
-        var notRead = FleetNotReadText.Text.Length > 0;
+        var notRead = notReadText.Length > 0;
+        FleetNotReadText.Text = notReadText;
         FleetNotReadText.Visibility = notRead ? Visibility.Visible : Visibility.Collapsed;
         FleetUnknownStatusText.Visibility = rollup.UnreportedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup, stillReading, notRead) ? Visibility.Visible : Visibility.Collapsed;
@@ -1973,6 +1981,16 @@ public partial class MainWindow : Window
             s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId, OverviewSeverityRank, s => s.HasAdvisoryTile);
         OverviewLoadingText.Visibility = Visibility.Collapsed;
         ApplyOverviewCardFilter();
+    }
+
+    /// <summary>Shows a load's fleet totals (null when their read failed) in the panel, with the cards that load has shown.</summary>
+    internal void ShowOverviewTotals(FleetTotals? totals, int registeredCount)
+    {
+        _overviewRegisteredCount = registeredCount;
+        _overviewPanel = new OverviewPanel(_overviewCards, totals, registeredCount, _overviewStillReading, _overviewNotRead);
+        ApplyOverviewPanel();
+        /* The first load knows the enabled count only here, and the line needs it to see that a server has no card. */
+        ApplyOverviewAttentionCount(OverviewItemsControl.Items.Count);
     }
 
     /// <summary>#11954: shows the cards the first load has so far. The first set (all placeholders) paints at once; each filled card after that
@@ -2019,13 +2037,13 @@ public partial class MainWindow : Window
     {
         _overviewCards = new List<ServerSummaryItem>();
         _overviewPaintPending = false;
-        _overviewTotals = null;
+        _overviewPanel = null;
         _overviewRegisteredCount = 0;
+        _overviewStillReading = string.Empty;
+        _overviewNotRead = string.Empty;
         OverviewLoadingText.Visibility = Visibility.Collapsed;
         _overviewShown.Clear();
         FleetRollupContainer.Visibility = Visibility.Collapsed;
-        FleetStillReadingText.Text = string.Empty;
-        FleetNotReadText.Text = string.Empty;
         ApplyOverviewAttentionCount(shown: 0);
     }
 
@@ -2040,14 +2058,21 @@ public partial class MainWindow : Window
 
         KeyedList.Apply(_overviewShown, shown, card => card.ServerId);
         ApplyOverviewAttentionCount(shown.Count);
+        ApplyOverviewPanel();
+    }
 
-        /* D9: the roll-up above the grid (Needs Attention rows, band counts, "Monitoring N enabled servers") follows the
-           search too, so it never counts servers the grid just hid. Before the first refresh there is no fleet to
-           rebuild from; the refresh sets the count. The totals stay null when their read failed: the roll-up renders
-           that as unavailable, or as the matched cards' own sums while a search narrows it. */
-        if (_overviewRegisteredCount > 0)
+    /// <summary>Builds the fleet panel above the grid. A search sums the shown cards it matches, so the panel never counts a server the grid hid.
+    /// Without one it shows <see cref="_overviewPanel"/>, which stays on the load before until the totals of the shown cards land (#14125).</summary>
+    private void ApplyOverviewPanel()
+    {
+        var search = OverviewSearchBox?.Text;
+        var panel = ServerOverviewFilter.Normalize(search) is null
+            ? _overviewPanel
+            : new OverviewPanel(_overviewCards, null, _overviewRegisteredCount, _overviewStillReading, _overviewNotRead);
+        if (panel is { RegisteredCount: > 0 })
         {
-            ApplyFleetRollup(OverviewCardView.BuildRollup(_overviewCards, _overviewTotals, _overviewRegisteredCount, OverviewSearchBox?.Text));
+            ApplyFleetRollup(
+                OverviewCardView.BuildRollup(panel.Cards, panel.Totals, panel.RegisteredCount, search), panel.StillReading, panel.NotRead);
         }
     }
 
@@ -2062,8 +2087,8 @@ public partial class MainWindow : Window
     private void ApplyOverviewAttentionCount(int shown)
     {
         var search = OverviewSearchBox?.Text;
-        var stillReading = FleetStillReadingText.Text.Length > 0;
-        var notRead = OverviewCardView.NotAllRead(FleetNotReadText.Text.Length > 0, _overviewCards.Count, _overviewRegisteredCount);
+        var stillReading = _overviewStillReading.Length > 0;
+        var notRead = OverviewCardView.NotAllRead(_overviewNotRead.Length > 0, _overviewCards.Count, _overviewRegisteredCount);
         var text = OverviewCardView.CountText(_overviewCards, shown, _overviewAttentionOnly, search, stillReading, notRead);
         if (text is not null)
         {
