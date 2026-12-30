@@ -175,7 +175,7 @@ public sealed class ObjectReferencesLiveTests
     }
 
     [Fact]
-    public async Task ADayRebuiltAfterItsQueryIdWasReused_KeepsTheOldStatementsNames_AndTakesNoneOfTheNewOnes()
+    public async Task AStatementWithSeveralQueryHashes_KeepsTheRunsOfAllOfThem()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
@@ -188,51 +188,16 @@ public sealed class ObjectReferencesLiveTests
 
         var now = new DateTime(2026, 11, 14, 12, 0, 0);
         var day = new DateOnly(2026, 11, 10);
-        await PlantStatementAsync(connection, day, Db, 1, 40, "SELECT a FROM dbo.vBefore", now.AddDays(-4), ct);
+        await PlantStatementAsync(connection, day, Db, 1, 40, "SELECT a FROM dbo.vOrders", now.AddDays(-4), ct);
         await ExecuteAsync(connection, "UPDATE collect.query_store_top_daily SET query_hash = '0x01'", ct);
-        await ExecuteAsync(connection, "UPDATE collect.query_store_text SET query_hash = '0x01'", ct);
+        await PlantStatementAsync(connection, day, Db, 1, 2, null, now.AddDays(-4), ct);
+        await ExecuteAsync(connection, "UPDATE collect.query_store_top_daily SET query_hash = '0x02' WHERE query_hash IS NULL", ct);
+        await ExecuteAsync(connection, "UPDATE collect.query_store_text SET query_hash = '0x02'", ct);
         await PlantBuiltAsync(connection, day, now.AddDays(-3), ct);
         Assert.Equal(1, (await ObjectReferencesDaily.RunTickAsync(dataSource, now, NullLogger.Instance, ct)).Built);
-
-        await ExecuteAsync(connection, "UPDATE collect.query_store_text SET query_hash = '0x02', query_sql_text = 'SELECT a FROM dbo.vAfter'", ct);
-        await PlantBuiltAsync(connection, day, now.AddDays(-1), ct);
-        Assert.Equal(1, (await ObjectReferencesDaily.RunTickAsync(dataSource, now.AddHours(1), NullLogger.Instance, ct)).Built);
 
         var read = await DarlingObjectUsageReader.ReadReferencesAsync(dataSource, ServerId, Db, now.AddDays(-90), ct);
-        Assert.Equal([("vBefore", 40L)], read.References.Select(r => (r.ObjectName, r.Executions)));
-    }
-
-    [Fact]
-    public async Task AQueryIdWithThreeHashesOnOneDay_CountsEachStatementWithoutText()
-    {
-        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
-        var ct = TestContext.Current.CancellationToken;
-
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-
-        var now = new DateTime(2026, 11, 14, 12, 0, 0);
-        var day = new DateOnly(2026, 11, 10);
-        /* Plans 1 and 4 share the first hash: two plans of one statement count once. */
-        foreach (var (plan, hash) in new[] { (1, "0x01"), (4, "0x01"), (2, "0x02"), (3, "0x03") })
-        {
-            await PlantStatementAsync(connection, day, Db, 1, 10, plan == 3 ? "SELECT a FROM dbo.vNewest" : null, now.AddDays(-4), ct);
-            await ExecuteAsync(connection,
-                $"UPDATE collect.query_store_top_daily SET query_hash = '{hash}', plan_id = {plan} WHERE query_hash IS NULL", ct);
-        }
-
-        await ExecuteAsync(connection, "UPDATE collect.query_store_text SET query_hash = '0x03'", ct);
-        await PlantBuiltAsync(connection, day, now.AddDays(-3), ct);
-        Assert.Equal(1, (await ObjectReferencesDaily.RunTickAsync(dataSource, now, NullLogger.Instance, ct)).Built);
-
-        Assert.Equal(3L, await ScalarAsync<long>(connection,
-            $"SELECT statements FROM {ObjectReferencesDaily.DatabaseDaysTable} WHERE database_name = '{Db}'", ct));
-        Assert.Equal(2L, await ScalarAsync<long>(connection,
-            $"SELECT statements_without_text FROM {ObjectReferencesDaily.DatabaseDaysTable} WHERE database_name = '{Db}'", ct));
-        Assert.Equal(10L, await ScalarAsync<long>(connection, RefCount("vNewest"), ct));
+        Assert.Equal([("vOrders", 42L)], read.References.Select(r => (r.ObjectName, r.Executions)));
     }
 
     // ── The reads and the tool ──────────────────────────────────────────────────────────────

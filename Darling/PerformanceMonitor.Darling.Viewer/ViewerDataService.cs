@@ -675,10 +675,12 @@ public sealed partial class ViewerDataService : IAsyncDisposable
 
     /// <summary>
     /// True when <paramref name="ex"/> is a failure to reach Postgres rather than a server response. A response is a
-    /// <see cref="PostgresException"/> (it carries a SQLSTATE) (finding B3).
+    /// <see cref="PostgresException"/> (it carries a SQLSTATE) (finding B3). 57P03 counts as unreachable: PostgreSQL sends it
+    /// while it starts up, shuts down or recovers, and takes no connections until that ends.
     /// </summary>
     internal static bool IsConnectionFailure(Exception ex) =>
         (ex is NpgsqlException and not PostgresException)
+        || ex is PostgresException { SqlState: PostgresErrorCodes.CannotConnectNow }
         || ex is System.Net.Sockets.SocketException
         || ex is TimeoutException;
 

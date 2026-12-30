@@ -146,6 +146,54 @@ VALUES (6828001, $1, $2, $3, 'Edition', '15.0.2000.5', 'RTM', 3, $4::boolean)", 
     }
 
     /// <summary>
+    /// #14176: a collector whose newest run lost events, or read a cut-off ring buffer, counts as WARNING in the Viewer's grid, in the fleet
+    /// read behind its status bar, and on the service's fleet card. A clean newest run after a loss is HEALTHY in all three.
+    /// </summary>
+    [Fact]
+    public async Task ANewestRunWithARingBufferNote_BandsTheSame_InTheGrid_TheStatusBar_AndTheFleetCard_AgainstDevPostgres()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live collector-count agreement test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+        const string evicted = "ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000";
+        const string truncated = "ring_buffer_truncated=1 ring_buffer_events_hidden=40 newest_visible_event_age_s=600";
+        Assert.True(RingBufferTruncationNote.TryParse(truncated, out _, out _));
+        var end = DateTime.UtcNow.AddMinutes(-2);
+        long logId = 14_176_000;
+        for (var i = 0; i < 20; i++)
+        {
+            foreach (var (collector, note, noteAt) in new[] { ("deadlocks", evicted, 19), ("blocked_process_report", truncated, 19), ("long_query_completions", evicted, 18) })
+            {
+                await SeedAsync(connection, ct, collector, logId, end.AddMinutes(i - 19), 1);
+                /* A clean run writes its counts as a note too. */
+                await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET error_message = $1 WHERE log_id = $2",
+                    i == noteAt ? note : "shred_gated=0 events_read=1 events_stored=1", logId);
+
+                logId++;
+            }
+        }
+
+        var expected = new[] { ("blocked_process_report", CollectorHealthClassifier.Warning), ("deadlocks", CollectorHealthClassifier.Warning), ("long_query_completions", CollectorHealthClassifier.Healthy) };
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var grid = await viewer.GetCollectionHealthAsync(ServerId, ct);
+        Assert.Equal(expected, grid.Where(r => expected.Any(e => e.Item1 == r.CollectorName)).OrderBy(r => r.CollectorName, StringComparer.Ordinal).Select(r => (r.CollectorName, r.HealthStatus)));
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var read = typeof(DarlingFleetReader).GetMethod("ReadFailingCollectorCountsAsync", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var card = (await (Task<Dictionary<int, DarlingFleetReader.CollectorCounts>>)read.Invoke(null, [postgres, DateTime.UtcNow, ct])!)[ServerId];
+        var fleet = (await viewer.GetFleetCollectionHealthByServerAsync(ct))[ServerId];
+        Assert.Equal(
+            (string.Join(", ", expected.Select(e => e.Item1 + " " + e.Item2)), 1, 2),
+            (string.Join(", ", fleet.OrderBy(r => r.CollectorName, StringComparer.Ordinal).Select(r => r.CollectorName + " " + r.HealthStatus)), card.Healthy, card.Warning));
+    }
+
+    /// <summary>
     /// #12431: an Aurora target whose pg_cpu_utilization runs band EXTENSION_MISSING (Performance Insights off) reads cpu_source PerformanceInsightsOff on
     /// the service's fleet card and on the Viewer's card alike, and a target whose engine does not run that collector carries no CPU band on either.
     /// A self-hosted PostgreSQL target with no CPU collector run reads NoSourceForEngine on both cards (#12478).

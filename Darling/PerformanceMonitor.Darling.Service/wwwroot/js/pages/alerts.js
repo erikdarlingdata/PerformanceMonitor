@@ -163,10 +163,11 @@ function severityCell(a) {
 }
 
 /* Deep-link into the #2710 triage page for this row — the SAME route the alert webhooks link to, anchored at
- * this row's own firing instant, so the in-app path and the delivered link land on an identical page. */
+ * this row's own firing instant, so the in-app path and the delivered link land on an identical page.
+ * It names the server by its connection name when the page knows it, because two servers can share a display name. */
 function triageCell(a) {
   return el("a", {
-    href: storeHash("#/triage") + buildQuery({ server: a.server_name, metric: a.metric_name, at: a.alert_time }),
+    href: storeHash("#/triage") + buildQuery({ server: serverKeyOf(a) || a.server_name, metric: a.metric_name, at: a.alert_time }),
     text: "Open",
   });
 }
@@ -562,10 +563,14 @@ async function loadServerKeys() {
   serverKeyById = new Map((res.data.cards || []).map((c) => [c.server_id, c.server_name]));
 }
 
+function serverKeyOf(row) {
+  return row.instance_name || serverKeyById.get(row.server_id);
+}
+
 /* The server as a row shows it: its name, with the address when another server has the same one. An investigation request names its server by
    instance_name. A row of a server that is not in the list, or that carries another name than the list's, keeps its name. */
 function shownServer(row) {
-  const key = row.instance_name || serverKeyById.get(row.server_id);
+  const key = serverKeyOf(row);
   const known = key ? serverNames.find((r) => r.name === key) : null;
   return known && known.display === row.server_name ? known.label : row.server_name;
 }

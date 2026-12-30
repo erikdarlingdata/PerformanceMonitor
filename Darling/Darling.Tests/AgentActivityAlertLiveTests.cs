@@ -35,8 +35,10 @@ public sealed class AgentActivityAlertLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(pg!, ct);
         await using var store = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = "collect,config,public" }.ConnectionString);
+        await using var alertStore = AgentIdentityLiveTests.PoolOfOne(scratch.ConnectionString);
         var runner = new DarlingCollectorRunner(store, new CollectorDeltaCalculator());
         var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        harness.Deliverer.Inner = new AgentIdentityLiveTests.PoolUsingDeliverer(alertStore);
         var evaluator = harness.Build();
         AgentLogin[] logins = [new(7, "agent")];
         var state = new Dictionary<string, string>();
@@ -54,7 +56,7 @@ public sealed class AgentActivityAlertLiveTests
             await runner.SaveCollectorStateAsync(ServerId, AgentActivityCollector.Instance.Name, after, ct);
             var before = harness.Deliverer.Outcomes.Count;
             harness.Now = at.AddMinutes(1);
-            await evaluator.CheckAgentActivityAsync(store, ServerId, "s", ct);
+            await evaluator.CheckAgentActivityAsync(alertStore, ServerId, "s", ct);
             return harness.Deliverer.Outcomes.Skip(before).ToList();
         }
 

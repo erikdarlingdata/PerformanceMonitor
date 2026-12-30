@@ -160,8 +160,8 @@ AND   i.collection_time =
 
     /// <summary>
     /// One (server, day)'s statements: each query's executions summed over the day, its newest execution and its stored text (NULL where none
-    /// is stored). A day's row whose <c>query_hash</c> differs from the stored text's ran another statement before Query Store reused the
-    /// id, so it counts as a statement without text (#14155), one for each hash (#14178). $1 server_id, $2 day.
+    /// is stored). The hashes are not compared: SQL Server gives one living statement several <c>query_hash</c> values over time (#14188).
+    /// $1 server_id, $2 day.
     /// </summary>
     internal const string StatementsSql = @"
 SELECT
@@ -174,15 +174,13 @@ LEFT JOIN collect.query_store_text AS q
   ON  q.server_id = t.server_id
   AND q.database_name = t.database_name
   AND q.query_id = t.query_id
-  AND (q.query_hash = t.query_hash OR q.query_hash IS NULL OR t.query_hash IS NULL)
 WHERE t.server_id = $1
 AND   t.day = $2
 AND   t.database_name IS NOT NULL
 GROUP BY
     t.database_name,
     t.query_id,
-    q.query_sql_text,
-    CASE WHEN q.query_sql_text IS NULL THEN t.query_hash END;";
+    q.query_sql_text;";
 
     /// <summary>
     /// Upserts one (server, day)'s referenced names. $1 server_id, $2 day, $3..$13 the columns. A stored name keeps the larger
