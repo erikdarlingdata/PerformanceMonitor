@@ -1766,7 +1766,7 @@ public partial class MainWindow : Window
     /// Overview and sidebar use.</summary>
     private static string?[] SearchFields(ServerSummaryItem s)
     {
-        var fields = new List<string?> { s.DisplayName, s.ServerName };
+        var fields = new List<string?> { s.DisplayName, s.ServerName, s.ShownName };
         foreach (var pill in s.TagPills)
         {
             fields.Add(pill.Name);
