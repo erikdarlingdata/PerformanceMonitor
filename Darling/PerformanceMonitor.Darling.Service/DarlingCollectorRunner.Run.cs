@@ -735,12 +735,6 @@ public sealed partial class DarlingCollectorRunner
             context.AgentIdentities = await AgentIdentityStore.ReadForServerAsync(_postgres, server.ServerId, CommandTimeoutSeconds, cancellationToken);
         }
 
-        string? agentActivityNote = null;
-        if (definition is AgentActivityCollector)
-        {
-            agentActivityNote = await EnsureAgentActivityAsync(server, context, cancellationToken);
-        }
-
         /* Two accumulators, not one contiguous read-then-write pair: the enumeration and Azure paths now
            FLUSH each database's rows before reading the next (#1556), so SQL and storage slices interleave.
            Wall-clock (sqlMs + storageMs) and rows_collected totals stay coherent — collection_log is
@@ -769,7 +763,7 @@ public sealed partial class DarlingCollectorRunner
         /* The collection_log note for this run (#1837) — null on every ordinary path. Only the enumeration
            branch sets it, but it is declared here so the note reaches the single success return below when
            items WERE found and merely some of their probes failed. Lite's twin is _lastCollectionNote. */
-        var collectionNote = agentActivityNote;
+        string? collectionNote = null;
         string? queryStoreReadSource = null; // #6254: the run's read_source summary, null unless a replica is set
 
         /* The engine's provider, resolved once for both branches. Resolving it only in the per-database branch handed every
@@ -1614,6 +1608,11 @@ public sealed partial class DarlingCollectorRunner
             finally
             {
                 sqlMs += sessionIdWatch.ElapsedMilliseconds;
+            }
+
+            if (definition is AgentActivityCollector)
+            {
+                collectionNote = await EnsureAgentActivityAsync(server, targetConnection, context, cancellationToken);
             }
 
             /* #6254: the per-server ship guard and capturing-secondary tracker, and whether this server reads Query Store from a

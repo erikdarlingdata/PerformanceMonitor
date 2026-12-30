@@ -8,6 +8,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data;
+using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,6 +19,7 @@ using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -138,6 +142,33 @@ public sealed class AgentActivityRunnerLiveSqlTests
         await live.MarkAsync(Third, live.Login);
         await live.RunAsync(Lower);
         Assert.False(await live.SessionExistsAsync(), "A mark on another instance kept the session.");
+    }
+
+    /// <summary>#14115: a listener run leaves its stamp on the replica its file read reaches, so the replica's own registration stores the rest.</summary>
+    [Fact]
+    public async Task ASharedLogin_IsStoredOnce_WhenTheListenerRoutesItsFileReadToAnotherReplica()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, await live.InstanceAsync());
+        await live.RegisterAsync(Higher, await live.InstanceAsync());
+        await live.MarkAsync(Lower, live.Login);
+        await live.MarkAsync(Higher, live.Login);
+        await live.RunAsync(Higher);
+        await live.RunAsync(Lower);
+        await live.RunAsync(Higher);
+
+        await live.AgentBatchAsync(live.Login, "split");
+        live.Runner.TargetProviderOverrideForTests = static _ => new OtherReplica();
+        await live.RunAsync(Lower);
+        live.Runner.TargetProviderOverrideForTests = null;
+        await live.RunAsync(Higher);
+        Assert.Equal(1L, await live.StoredAsync("split", $"server_id = {Higher}"));
+
+        /* The listener comes back to the replica and finds the statement in its files. */
+        await live.RunAsync(Lower);
+        await live.RunAsync(Higher);
+        Assert.Equal(1L, await live.StoredAsync("split"));
     }
 
     [Fact]
@@ -302,6 +333,83 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
     }
 
     /// <summary>A scratch store, a runner with its own install id, and a login on the SQL Server. Disposing removes all of them.</summary>
+    /// <summary>The other replica of a listener: it reports its own name, and has no session and no files.</summary>
+    private sealed class OtherReplica : ITargetProvider
+    {
+        public CollectorTargetEngine Engine => CollectorTargetEngine.SqlServer;
+
+        public DbConnection CreateConnection(string connectionString) => new Connection();
+
+        public DbCommand CreateCommand(CollectorQuery query, DbConnection connection, int commandTimeoutSeconds) => new Command { CommandText = query.Text };
+
+        public CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout) => CollectorTargetFault.Unclassified;
+
+        public string WithDatabase(string connectionString, string databaseName) =>
+            SqlServerTargetProvider.Instance.WithDatabase(connectionString, databaseName);
+
+        public (string ConnectionString, CollectorQuery Query) BuildDatabaseListPlan(
+            string connectionString, IReadOnlyList<string>? excludedDatabases, IReadOnlyList<string>? databaseScope) =>
+            throw new NotSupportedException();
+
+        private sealed class Connection : DbConnection
+        {
+            [AllowNull]
+            public override string ConnectionString { get; set; } = string.Empty;
+            public override string Database => string.Empty;
+            public override string DataSource => string.Empty;
+            public override string ServerVersion => string.Empty;
+            public override ConnectionState State => ConnectionState.Open;
+            public override void ChangeDatabase(string databaseName) { }
+            public override void Close() { }
+            public override void Open() { }
+            protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => throw new NotSupportedException();
+            protected override DbCommand CreateDbCommand() => new Command();
+        }
+
+        private sealed class Command : DbCommand
+        {
+            private readonly SqlCommand _parameters = new();
+
+            [AllowNull]
+            public override string CommandText { get; set; } = string.Empty;
+            public override int CommandTimeout { get; set; }
+            public override CommandType CommandType { get; set; }
+            public override bool DesignTimeVisible { get; set; }
+            public override UpdateRowSource UpdatedRowSource { get; set; }
+            protected override DbConnection? DbConnection { get; set; }
+            protected override DbParameterCollection DbParameterCollection => _parameters.Parameters;
+            protected override DbTransaction? DbTransaction { get; set; }
+            public override void Cancel() { }
+            public override int ExecuteNonQuery() => 0;
+            public override object? ExecuteScalar() => null;
+            public override void Prepare() { }
+            protected override DbParameter CreateDbParameter() => new SqlParameter();
+
+            protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
+            {
+                var rows = new DataTable();
+                if (CommandText == AgentActivityXeSession.InstanceStampSql)
+                {
+                    rows.Columns.Add("instance_name", typeof(string));
+                    rows.Columns.Add("server_start_time", typeof(DateTime));
+                    rows.Rows.Add("OTHER_REPLICA", new DateTime(2030, 1, 1));
+                }
+
+                return rows.CreateDataReader();
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    _parameters.Dispose();
+                }
+
+                base.Dispose(disposing);
+            }
+        }
+    }
+
     private sealed class Live : IAsyncDisposable
     {
         private readonly string _connectionString;
