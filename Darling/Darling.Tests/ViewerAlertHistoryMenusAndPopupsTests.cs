@@ -44,7 +44,7 @@ public sealed class ViewerAlertHistoryMenusAndPopupsTests
             ClippedTextProbe.Settle(window);
             try
             {
-                var button = ClippedTextProbe.Descendants(tab).OfType<Button>().Single(b => b.Tag is string tag && tag == "ServerName");
+                var button = ClippedTextProbe.Descendants(tab).OfType<Button>().Single(b => b.Tag is string tag && tag == "ServerLabel");
                 button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 StaTestThread.WaitForIdle(window.Dispatcher, TimeSpan.FromSeconds(10));
                 var popup = (Popup)typeof(AlertsHistoryTab).GetField("_filterPopup", Instance)!.GetValue(tab)!;

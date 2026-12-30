@@ -118,16 +118,19 @@ public sealed class DarlingServer : INotifyPropertyChanged
     /// <summary>An Azure SQL logical server or managed instance (#13243), known by its host. Its cloud data needs <see cref="HasAzureResourceId"/>.</summary>
     public bool IsAzureSql => !IsPostgres && AzureResourceSettings.IsAzureSqlServerName(ServerName);
 
-    /// <summary>The sidebar's details line (#6351): the version label, then the same-machine flag when there is one. The flag is part of
-    /// the row's text rather than a tooltip alone, so it is on the screen without hovering.</summary>
-    public string SidebarDetail => SameMachineAs.Count == 0
-        ? VersionLabel
-        : (string.IsNullOrEmpty(VersionLabel) ? "" : VersionLabel + " | ") + "same machine as " + string.Join(", ", SameMachineAs);
+    /// <summary>The sidebar's details line (#6351): the address when another server has this display name (#14148), the version label, then
+    /// the same-machine flag. Each is part of the row's text rather than a tooltip alone, so it is on the screen without hovering.</summary>
+    public string SidebarDetail => string.Join(" | ", new[]
+    {
+        PickerName == DisplayName ? "" : ServerName,
+        VersionLabel,
+        SameMachineAs.Count == 0 ? "" : "same machine as " + string.Join(", ", SameMachineAs),
+    }.Where(part => !string.IsNullOrEmpty(part)));
 
-    /// <summary>What the same-machine flag means, for the tooltip on the row's name; empty when there is no flag.</summary>
+    /// <summary>The sidebar row's tooltip: the address, then what the same-machine flag means on a second line when there is one.</summary>
     public string SidebarTooltip => SameMachineAs.Count == 0
-        ? ""
-        : "This registration last reported the same machine as " + string.Join(", ", SameMachineAs)
+        ? ServerName
+        : ServerName + "\nThis registration last reported the same machine as " + string.Join(", ", SameMachineAs)
           + ". An address can start reaching another machine (an availability group listener failing over, a DNS change). "
           + "An agent-scoped notification route on one registration does not cover the other.";
 
