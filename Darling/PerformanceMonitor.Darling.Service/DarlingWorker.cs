@@ -2256,6 +2256,9 @@ LIMIT 1";
         /// <summary>When the drop of a disabled collector's agent activity session is next due (#14086). MaxValue when it is settled.</summary>
         public DateTime AgentActivityDropDueUtc { get; set; }
 
+        /// <summary>True once the log says that a drop reached an instance without the session (#14086). Later tries do not repeat it.</summary>
+        public bool AgentActivityOtherInstanceLogged { get; set; }
+
         /* #3754: what the last long-query reconcile could NOT do, carried from the reconcile (which runs
            before the collector sweep and outside any collector run) to the run record the collector sweep
            writes. Two slots because they land on the run two different ways.

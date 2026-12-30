@@ -20,9 +20,18 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// What one ensure found and did (#14086). <paramref name="DroppedEvents"/> is the count of the session that ran before it, and null when
-/// none ran. <paramref name="Fault"/> is what kept it from bringing the session in line.
+/// none ran. <paramref name="Fault"/> is what kept it from bringing the session in line. <paramref name="Instance"/> is the instance it ran on.
 /// </summary>
-internal sealed record AgentActivityEnsure(AgentActivitySessionStep Step, long? DroppedEvents, string? Finding, string? Note, Exception? Fault);
+internal sealed record AgentActivityEnsure(
+    AgentActivitySessionStep Step, long? DroppedEvents, string? Finding, string? Note, Exception? Fault, string? Instance = null);
+
+/// <summary>The open connection a drop of the agent activity session runs over (#14086).</summary>
+internal interface IAgentActivityDropConnection : IAsyncDisposable
+{
+    Task<string?> InstanceNameAsync(CancellationToken cancellationToken);
+
+    Task ExecuteAsync(string statement, CancellationToken cancellationToken);
+}
 
 /// <summary>Brings this install's agent activity session (#14086) in line with the logins marked on one server.</summary>
 internal static class DarlingAgentActivitySession
@@ -41,6 +50,7 @@ internal static class DarlingAgentActivitySession
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
 
+        var instance = await InstanceNameAsync(connection, cancellationToken);
         var (session, dropped) = await ProbeAsync(connection, name, cancellationToken);
         var file = AgentActivityXeSession.TargetFile(name, isAwsRds);
         var step = AgentActivityXeSession.StepFor(session, file, loginNames);
@@ -52,7 +62,7 @@ internal static class DarlingAgentActivitySession
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             var text = $"The agent activity session does not capture the marked logins, and Darling could not repair it: {ex.Message}";
-            return new AgentActivityEnsure(step, dropped, finding is null ? text : finding + " " + text, null, ex);
+            return new AgentActivityEnsure(step, dropped, finding is null ? text : finding + " " + text, null, ex, instance);
         }
 
         var note = step switch
@@ -73,7 +83,40 @@ internal static class DarlingAgentActivitySession
             logger?.LogInformation("[{Server}] Created and started the agent activity XE session", displayName);
         }
 
-        return new AgentActivityEnsure(step, dropped, finding, note, null);
+        return new AgentActivityEnsure(step, dropped, finding, note, null, instance);
+    }
+
+    /// <summary>Opens the connection of a drop.</summary>
+    internal static async Task<IAgentActivityDropConnection> OpenForDropAsync(string connectionString, CancellationToken cancellationToken)
+    {
+        var connection = new SqlConnection(connectionString);
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+            return new DropConnection(connection);
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    private sealed class DropConnection(SqlConnection connection) : IAgentActivityDropConnection
+    {
+        public Task<string?> InstanceNameAsync(CancellationToken cancellationToken) =>
+            DarlingAgentActivitySession.InstanceNameAsync(connection, cancellationToken);
+
+        public Task ExecuteAsync(string statement, CancellationToken cancellationToken) =>
+            DarlingAgentActivitySession.ExecuteAsync(connection, statement, cancellationToken);
+
+        public ValueTask DisposeAsync() => connection.DisposeAsync();
+    }
+
+    private static async Task<string?> InstanceNameAsync(SqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(AgentActivityXeSession.InstanceNameSql, connection) { CommandTimeout = 60 };
+        return await command.ExecuteScalarAsync(cancellationToken) as string;
     }
 
     /// <summary>What this registration's last run did not leave. A session as another registration left it is no finding.</summary>

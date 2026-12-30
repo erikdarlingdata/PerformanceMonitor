@@ -305,18 +305,14 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
     public async Task Removal_KeepsTheAgentActivitySession_ForAnotherRegistrationOfTheInstance(string otherInstance, int expectedDrops)
     {
         var rig = BuildRig(azureSqlDatabase: false);
-        var drops = 0;
-        rig.Runner.AgentActivitySessionDropForTests = (_, _, _) =>
-        {
-            drops++;
-            return Task.CompletedTask;
-        };
+        var connections = new AgentActivityReadLiveTests.DropConnections();
+        rig.Runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
 
         await DarlingRemovedServerSessions.DropAsync(
             rig.Removed, rig.Runner, rig.Remaining, _ => false, _ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers), rig.Logger, CancellationToken.None,
             agentActivityInstanceGuard: _ => Task.FromResult(new LongQueryTraceInstanceGuard("sql01", new[] { Instance(traceOn: true, otherInstance) })));
 
-        Assert.Equal(expectedDrops, drops);
+        Assert.Equal(expectedDrops, connections.Drops.Count);
     }
 
     /* #9895: nothing records an attention session, so a server-scoped server is captured even with its trace confirmed dropped. */

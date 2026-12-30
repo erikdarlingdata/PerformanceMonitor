@@ -119,6 +119,9 @@ WHERE dxs.name = @session_name
 AND   dxst.target_name = N'event_file'
 OPTION(RECOMPILE);";
 
+    /// <summary>The instance a connection reached. Through a listener, the host does not say which replica that is.</summary>
+    public const string InstanceNameSql = "SELECT instance_name = CONVERT(nvarchar(128), SERVERPROPERTY(N'ServerName'));";
+
     /// <summary>The name of the login with a sid. A sid can also belong to a server role, which is no login.</summary>
     public const string LoginNameSql = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;

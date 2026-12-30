@@ -225,6 +225,9 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
         await live.MarkAsync(Lower, live.Login);
         await live.RunAsync(Lower);
         Assert.True(await live.SessionExistsAsync());
+        async Task<string> InstancesAsync() =>
+            (await live.Runner.GetCollectorStateAsync(Lower, AgentActivityCollector.Instance.Name, ct))[AgentActivityCollector.InstancesStateKey];
+        Assert.NotEmpty(await InstancesAsync());
         var registry = new MonitoredServerRegistryState();
         registry.Publish([server.Config]);
         var worker = AgentActivityReadLiveTests.WorkerFor(registry, live.Store);
@@ -235,6 +238,7 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
         worker.ScheduleOverridesForTest = [new(Lower, AgentActivityCollector.Instance.Name, null, null, Enabled: false)];
         await worker.DropAgentActivitySessionWhenOffAsync(state, live.Runner, DateTime.UtcNow, ct);
         Assert.False(await live.SessionExistsAsync());
+        Assert.Empty(await InstancesAsync());
 
         Assert.DoesNotContain("repaired", await live.RunAsync(Lower), StringComparison.Ordinal);
         Assert.True(await live.SessionExistsAsync());

@@ -175,8 +175,8 @@ public sealed partial class DarlingCollectorRunner
     /// </summary>
     internal Func<ServerRuntime, string, CancellationToken, Task>? AttentionSessionDropForTests { get; set; }
 
-    /// <summary>A test replaces the drop of a removed server's agent activity session (#14086). Null in production.</summary>
-    internal Func<ServerRuntime, string, CancellationToken, Task>? AgentActivitySessionDropForTests { get; set; }
+    /// <summary>A test replaces the connection that drops an agent activity session (#14086), opened with the final connection string. Null in production.</summary>
+    internal Func<string, CancellationToken, Task<IAgentActivityDropConnection>>? AgentActivityDropConnectionForTests { get; set; }
 
     /// <summary>
     /// #8146 test hook, with <see cref="LongQueryTraceStepOverrideForTests"/> set: answers whether the primary already holds the

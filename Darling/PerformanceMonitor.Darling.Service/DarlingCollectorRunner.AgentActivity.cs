@@ -294,13 +294,19 @@ AND   aa.event_time BETWEEN $2 AND $3", connection);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    /// <summary>The filter an ensure left the session with, and the finding when it has news.</summary>
+    /// <summary>The filter an ensure left the session with, the instance it ran on, and the finding when it has news.</summary>
     internal static Dictionary<string, string> StateAfter(AgentActivityEnsure ensure, CollectorContext context, DateTime nowUtc)
     {
         var state = new Dictionary<string, string>(StringComparer.Ordinal);
         if (ensure.Fault is null)
         {
             state[AgentActivityCollector.FilterStateKey] = AgentActivityXeSession.BuildPredicate(context.AgentLogins.Select(static l => l.LoginName));
+        }
+
+        if (ensure.Instance is { } instance)
+        {
+            state[AgentActivityCollector.InstancesStateKey] = AgentActivityCollector.InstancesText(
+                AgentActivityCollector.InstancesIn(context.State.GetValueOrDefault(AgentActivityCollector.InstancesStateKey)).Append(instance));
         }
 
         var stored = AgentActivityFinding.Parse(context.State.GetValueOrDefault(AgentActivityCollector.FindingStateKey));

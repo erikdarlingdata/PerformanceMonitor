@@ -62,6 +62,8 @@ The **Agent Activity Capture Stopped** alert fires when someone drops, stops or 
 
 When you switch the `agent_activity` collector off for a server, Darling drops the session and capture stops, and the stopped alert is not judged. The session stays only while another enabled registration of the same instance has a marked login.
 
+Through an availability group listener, a connection can reach another replica than the one that has the session. Darling then drops nothing there, writes one warning to its log and tries again every 5 minutes until it has reached each replica that has the session. The same applies when you remove a server, but only until the service restarts. After that, drop a session that is left by hand.
+
 Three places show these rows:
 
 - The **Agent Identities** tab of the web Admin page has an **Activity in the Last 7 Days** section. It lists the newest rows for the picked server, and for one identity if you pick one. **Load more** reads older rows.
