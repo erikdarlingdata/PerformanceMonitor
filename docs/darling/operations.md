@@ -148,7 +148,7 @@ SELECT sum(total_runs), sum(total_successes), sum(total_failures) FROM timescale
 
 ## Retention
 
-A purge runs on the first sweep after startup and then daily, and it does not draw from a single source. Every **collector** table takes its horizon from the shared per-collector `CollectorScheduleDefaults` Lite also uses (fleet-wide overrides layer on top); the non-collector tables purged alongside them each carry their own horizon, listed beneath the table.
+A purge runs once a day, 24 hours after the last one started, and a restart keeps that time. The first sweep after startup runs it only when the store holds no finished purge from the last 24 hours: a purge that failed, was stopped by a shutdown or ran out of its time budget does not count. It does not draw from a single source. Every **collector** table takes its horizon from the shared per-collector `CollectorScheduleDefaults` Lite also uses (fleet-wide overrides layer on top); the non-collector tables purged alongside them each carry their own horizon, listed beneath the table.
 
 | Horizon | Collector tables |
 |---|---|

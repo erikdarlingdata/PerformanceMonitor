@@ -1863,7 +1863,7 @@ public static partial class DarlingRetention
             tablesPurged = Math.Max(0, tablesPurged - (yieldGate?.TablesNotReached ?? 0));
             var yieldNote = yieldGate?.Describe();
 
-            var summary = new PurgeSummary(tablesPurged, totalRowsDeleted, totalChunksDropped, yieldGate?.TablesLeft ?? 0);
+            var summary = new PurgeSummary(tablesPurged, totalRowsDeleted, totalChunksDropped, yieldGate?.TablesLeft ?? 0, tablesFailed);
             if (yieldGate is { StoppedOnBudget: true })
             {
                 /* The first table not reached is named when there is one, so the log says where the unreached set starts
@@ -1934,7 +1934,7 @@ public static partial class DarlingRetention
             await DarlingObservability.LogRetentionRunAsync(
                 postgres, "ERROR", totalRowsDeleted + totalChunksDropped, sw.ElapsedMilliseconds,
                 runLabel is null ? ex.Message : $"{runLabel}: {ex.Message}", logger, cancellationToken);
-            return new PurgeSummary(tablesPurged, totalRowsDeleted, totalChunksDropped);
+            return new PurgeSummary(tablesPurged, totalRowsDeleted, totalChunksDropped, Failures: tablesFailed + 1);
         }
     }
 
@@ -2274,8 +2274,9 @@ public static partial class DarlingRetention
 /// rows (<paramref name="RowsDeleted"/>) and dropped Timescale chunks (<paramref name="ChunksDropped"/>).
 /// <see cref="TotalPurged"/> is the headline number the daily and <c>purge_now</c> logs report.
 /// <paramref name="TablesLeftOnBudget"/> (#5592) counts tables that still have rows because the pass stopped on its wall budget.
+/// <paramref name="Failures"/> counts tables whose purge failed, plus one when the sweep itself broke off.
 /// </summary>
-public readonly record struct PurgeSummary(int TablesPurged, int RowsDeleted, int ChunksDropped, int TablesLeftOnBudget = 0)
+public readonly record struct PurgeSummary(int TablesPurged, int RowsDeleted, int ChunksDropped, int TablesLeftOnBudget = 0, int Failures = 0)
 {
     /// <summary>True when the pass stopped on its wall budget with tables left (#5592).</summary>
     public bool StoppedOnBudget => TablesLeftOnBudget > 0;

@@ -45,6 +45,15 @@ public static class StorePassSteps
     /// <summary>The hourly check of saved PerfCast projections against what happened (#10531), its own pass.</summary>
     public const string PerfCastChecksPass = "perfcast_checks";
 
+    /// <summary>The daily retention pass: its purge and its module map repair (#14046). The service reads both steps back after a restart.</summary>
+    public const string RetentionPurgePass = "retention_purge";
+
+    /// <summary>The <see cref="RetentionPurgePass"/> step that purges the store's tables.</summary>
+    public const string PurgeStep = "purge";
+
+    /// <summary>The <see cref="RetentionPurgePass"/> step that repairs the module map.</summary>
+    public const string ModuleMapRepairStep = "module_map_repair";
+
     /// <summary>Days a step row is kept. A pass writes about twenty rows an hour, so ninety days is a few tens of thousands of narrow rows.</summary>
     public const int RetentionDays = 90;
 
@@ -103,6 +112,15 @@ WHERE s.started_at >= $1
 ORDER BY s.started_at DESC, s.step_id DESC
 LIMIT $5";
 
+    /// <summary>The start of a step's newest ok row at or after $3 (naive UTC). $1 pass, $2 step.</summary>
+    private const string NewestOkStartSql = @"
+SELECT MAX(s.started_at)
+FROM collect.store_pass_steps AS s
+WHERE s.pass = $1
+  AND s.step = $2
+  AND s.started_at >= $3
+  AND s.outcome = 'ok'";
+
     /// <summary>What a step reports about its work.</summary>
     /// <param name="Built">What the step made, in the unit its log line counts, null when it counts nothing.</param>
     /// <param name="Removed">What the step deleted, null when it deletes nothing.</param>
@@ -150,6 +168,21 @@ LIMIT $5";
         }
 
         return new Page(rows, total);
+    }
+
+    /// <summary>When the newest ok run of a step started (UTC), or null when none started at or after <paramref name="sinceUtc"/>.
+    /// A row stamped ahead of the clock is returned as it is.</summary>
+    public static async Task<DateTime?> NewestOkStartAsync(
+        NpgsqlDataSource dataSource, string pass, string step, DateTime sinceUtc, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(NewestOkStartSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(pass);
+        command.Parameters.AddWithValue(step);
+        command.Parameters.AddWithValue(Unspecified(sinceUtc));
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime started
+            ? DateTime.SpecifyKind(started, DateTimeKind.Utc)
+            : null;
     }
 
     private static DateTime Unspecified(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);

@@ -270,7 +270,7 @@ On a store without TimescaleDB, the view `timescaledb_information.hypertables` d
 
 ### How long the store keeps each collector
 
-A purge runs on the first sweep after the service starts, and then once a day. With TimescaleDB, the purge drops whole chunks. Without it, the purge uses `DELETE`. These are the defaults.
+A purge runs once a day. When the service starts, it runs a purge at once only if none finished in the last 24 hours. With TimescaleDB, the purge drops whole chunks. Without it, the purge uses `DELETE`. These are the defaults.
 
 | Days kept | Collectors |
 |---|---|
