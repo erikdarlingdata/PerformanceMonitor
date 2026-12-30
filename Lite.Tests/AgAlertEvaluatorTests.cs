@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -283,11 +284,39 @@ public class AgAlertEvaluatorTests
             a => a.MetricName == AgAlertPolicy.SyncFellBehindMetric);
         Assert.Contains(Assert.Single(behind.Context!.Details).Fields, f => f.Label == "Database");
 
-        /* Resolutions stay context-less — they carry no database-scoped payload to route on. */
+        /* A resolution carries no detail item: it has no database-scoped payload to route on. */
         var resumed = Assert.Single(
             e.EvaluateDatabases(ServerId, new[] { Database(suspended: false) }, 300, 0, Cooldown),
             a => a.IsResolution);
-        Assert.Null(resumed.Context);
+        Assert.True(resumed.Context is null || resumed.Context.Details.Count == 0);
+    }
+
+    /// <summary>#14102: the notification cooldown is per key, so two subjects of one sweep need two keys, their recoveries too.</summary>
+    [Fact]
+    public void TwoSubjectsInOneSweep_EachHaveTheirOwnKey_AndSoDoTheirRecoveries()
+    {
+        var e = new AgAlertEvaluator();
+        List<AgAlert> Databases(bool suspended, long lag) => e.EvaluateDatabases(
+            ServerId,
+            new[] { Database(lag, suspended: suspended, database: "Sales"), Database(lag, suspended: suspended, database: "Orders") },
+            300, 0, Cooldown);
+        List<AgAlert> Groups(string role) => e.EvaluateReplicas(ServerId, new[] { Replica(role, ag: "AG1"), Replica(role, ag: "AG2") });
+
+        Assert.Empty(Databases(false, 0));
+        Assert.Empty(Groups("SECONDARY"));
+        AssertTwoKeys(Databases(true, 0));
+        AssertTwoKeys(Databases(false, 0));
+        AssertTwoKeys(Databases(false, 900));
+        AssertTwoKeys(Databases(false, 0));
+        AssertTwoKeys(Groups("PRIMARY"));
+    }
+
+    /// <summary>Two alerts of one metric with a different incident key each.</summary>
+    internal static void AssertTwoKeys(List<AgAlert> alerts)
+    {
+        Assert.Equal(2, alerts.Count);
+        Assert.Single(alerts.Select(a => a.MetricName).Distinct());
+        Assert.Equal(2, alerts.Select(a => a.Context?.Incidents?.Single().DedupKey).Distinct().Count());
     }
 
     /* ---------------- sync fell behind ---------------- */
