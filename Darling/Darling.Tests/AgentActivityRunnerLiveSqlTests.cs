@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,6 +27,7 @@ public sealed class AgentActivityRunnerLiveSqlTests
 {
     private const int Lower = 140871;
     private const int Higher = 140872;
+    private const int Third = 140873;
 
     [Fact]
     public async Task TwoRegistrationsOfOneInstance_ShareTheSession_AndStoreAStatementOnce()
@@ -81,6 +83,61 @@ public sealed class AgentActivityRunnerLiveSqlTests
         await live.RunAsync(Lower);
 
         Assert.True(await live.SessionExistsAsync(), "The registration with no mark dropped the session of the marked one.");
+    }
+
+    /// <summary>#14115: a registration that no other collector stamped has the stamp of its own agent activity run.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AlternatingRuns_KeepOneSessionWithBothLogins_WhenARegistrationHasNoStampFromAnotherCollector(bool higherIsStamped)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null);
+        await live.RegisterAsync(Higher, higherIsStamped ? await live.InstanceAsync() : null);
+        await live.RegisterAsync(Third, "ANOTHER_INSTANCE");
+        var second = "no_such_agent_" + live.Suffix;
+        await live.MarkAsync(Lower, live.Login);
+        await live.MarkAsync(Higher, second);
+        await live.MarkAsync(Third, "no_such_agent_elsewhere_" + live.Suffix);
+
+        await live.RunAsync(Lower);
+        if (!higherIsStamped)
+        {
+            /* A registration that has never run is not known until its first run. */
+            await live.RunAsync(Higher);
+        }
+
+        var (created, logins) = await live.SessionAsync();
+        Assert.Equal([live.Login, second], logins);
+        foreach (var serverId in new[] { Higher, Lower, Higher, Lower })
+        {
+            await live.RunAsync(serverId);
+            Assert.Equal(created, (await live.SessionAsync()).Created);
+        }
+    }
+
+    /// <summary>#14115: through a listener, the stored name can be another replica than the one this run reached.</summary>
+    [Fact]
+    public async Task ARunWithNoMark_KeepsTheSessionOfTheReplicaItReached_UntilNoRegistrationThereHasAMark()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, "ANOTHER_REPLICA");
+        await live.RegisterAsync(Higher, await live.InstanceAsync());
+        await live.RegisterAsync(Third, "ANOTHER_REPLICA");
+        await live.MarkAsync(Higher, live.Login);
+        await live.RunAsync(Higher);
+        var before = await live.SessionAsync();
+
+        await live.RunAsync(Lower);
+        Assert.True(await live.SessionExistsAsync(), "The listener registration dropped the session of the replica's own registration.");
+        Assert.Equal(before.Created, (await live.SessionAsync()).Created);
+
+        await live.StoreAsync("DELETE FROM config.agent_identities");
+        await live.MarkAsync(Third, live.Login);
+        await live.RunAsync(Lower);
+        Assert.False(await live.SessionExistsAsync(), "A mark on another instance kept the session.");
     }
 
     [Fact]
@@ -345,6 +402,31 @@ FROM (VALUES {(name is null ? $"('{AgentGrant.Absent}', '')" : $"('{AgentGrant.P
         {
             await using var command = new SqlCommand($"SELECT COUNT_BIG(*) FROM sys.server_event_sessions AS ses WHERE ses.name = N'{Session}';", _admin);
             return (long)(await command.ExecuteScalarAsync(_ct))! == 1;
+        }
+
+        public async Task<string> InstanceAsync()
+        {
+            await using var command = new SqlCommand("SELECT @@SERVERNAME;", _admin);
+            return (string)(await command.ExecuteScalarAsync(_ct))!;
+        }
+
+        /// <summary>When the running session was created, and the logins it captures.</summary>
+        public async Task<(DateTime Created, IReadOnlyList<string> Logins)> SessionAsync()
+        {
+            await using var command = new SqlCommand($@"
+SELECT
+    dxs.create_time,
+    sese.predicate
+FROM sys.dm_xe_sessions AS dxs
+JOIN sys.server_event_sessions AS ses
+  ON ses.name = dxs.name
+JOIN sys.server_event_session_events AS sese
+  ON sese.event_session_id = ses.event_session_id
+WHERE dxs.name = N'{Session}'
+AND   sese.name = N'{AgentActivityXeSession.BatchEvent}';", _admin);
+            await using var reader = await command.ExecuteReaderAsync(_ct);
+            Assert.True(await reader.ReadAsync(_ct), "The session does not run.");
+            return (reader.GetDateTime(0), AgentActivityXeSession.LoginNamesIn(reader.GetString(1)));
         }
 
         public async Task<long> StoredAsync(string marker, string filter = "true")
