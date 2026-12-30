@@ -180,7 +180,7 @@ public sealed class McpCollectorRunTimes
                 next = CollectorRunTime.NextDue(nowUtc, last, setting.RunAtMinute, setting.IntervalMinutes, storageServerId, localToUtc);
                 if (row is not null)
                 {
-                    note = SkippedDayNoteFor(row, setting.RunAtMinute, setting.IntervalMinutes, next.Value, nowUtc);
+                    note = SkippedDayNoteFor(row, counted, setting.RunAtMinute, setting.IntervalMinutes, next.Value, nowUtc);
                 }
             }
 
@@ -192,14 +192,14 @@ public sealed class McpCollectorRunTimes
 
     /// <summary>
     /// The note for a skipped day (#4938). Lite collects only while open and never replays a missed slot, so a collector
-    /// can go stale before its next one. Needs a last run (any status) older than both the stale line and the longest
+    /// can go stale before its next one. Needs a last finished run older than both the stale line and the longest
     /// on-time gap (interval, grace and an hour for daylight saving) and a next run still ahead. Never a band input.
     /// Darling's twin applies the same rule. Names the slot as <c>HH:MM</c> server time, like <c>run_at</c>.
     /// </summary>
     internal static string? SkippedDayNoteFor(
-        CollectorHealthRow row, int runAtMinute, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc)
+        CollectorHealthRow row, DateTime? lastFinished, int runAtMinute, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc)
     {
-        if (row.LastRunTime is not DateTime lastRun || nextRunUtc <= nowUtc)
+        if (lastFinished is not DateTime lastRun || nextRunUtc <= nowUtc)
         {
             return null;
         }
@@ -213,6 +213,6 @@ public sealed class McpCollectorRunTimes
         }
 
         return string.Create(CultureInfo.InvariantCulture,
-            $"Skipped day: no run for {hoursSinceLastRun:0.#} hours, past this collector's {staleLineHours:0.#}-hour stale line, and its next run is not due until {nextRunUtc:u}. Lite collects only while it is open: with a run time, a day is skipped, not replayed, when Lite could not start its {CollectorRunTime.Format(runAtMinute)} slot (the monitored server's clock) within {CollectorRunTime.GraceMinutes} minutes of it.");
+            $"Skipped day: no finished run for {hoursSinceLastRun:0.#} hours, past this collector's {staleLineHours:0.#}-hour stale line, and its next run is not due until {nextRunUtc:u}. Lite collects only while it is open: with a run time, a day is skipped, not replayed, when Lite could not start its {CollectorRunTime.Format(runAtMinute)} slot (the monitored server's clock) within {CollectorRunTime.GraceMinutes} minutes of it, or was closed while it ran.");
     }
 }

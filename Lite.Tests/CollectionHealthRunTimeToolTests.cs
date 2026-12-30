@@ -334,11 +334,24 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
         Assert.NotNull(reading.SkippedDayNote);
         Assert.Contains("Skipped day", reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains("36-hour stale line", reading.SkippedDayNote, StringComparison.Ordinal);
-        Assert.Contains($"no run for {hoursSinceLastRun:0.#} hours", reading.SkippedDayNote, StringComparison.Ordinal);
+        Assert.Contains($"no finished run for {hoursSinceLastRun:0.#} hours", reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains(reading.NextRunUtc!.Value.ToString("u", CultureInfo.InvariantCulture), reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains("not replayed", reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains("Lite collects only while it is open", reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains($"{CollectorRunTime.Format(TwoAm)} slot", reading.SkippedDayNote, StringComparison.Ordinal);
+    }
+
+    /* #14060: a run cut off at the slot leaves the day skipped, so the hours count from the run that finished. */
+    [Fact]
+    public void ACancelledRunDoesNotHideTheSkippedDayNote()
+    {
+        var reading = Assert.Single(McpCollectorRunTimes.Compute(
+            _serverId, new[] { new ScheduleManager.RunTimeSetting(Daily, TwoAm, 1440, true) }, new[] { HealthRow(Daily, Ago(9)) },
+            clock: null, Now, new Dictionary<string, DateTime?> { [Daily] = Ago(40) })).Value;
+
+        Assert.True(reading.NextRunUtc > Now, "the next slot is ahead");
+        Assert.NotNull(reading.SkippedDayNote);
+        Assert.Contains("no finished run for 40 hours", reading.SkippedDayNote, StringComparison.Ordinal);
     }
 
     [Fact]
