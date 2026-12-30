@@ -365,6 +365,31 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.Contains("renamed_login", Assert.Single(await PassAsync(harness, evaluator, store, Start.AddDays(2).AddMinutes(1), ct)).DetailText, StringComparison.Ordinal);
     });
 
+    /// <summary>#14040: a contained user signs in under its user name, so a marked one is not a new login.</summary>
+    [Fact]
+    public Task AMarkedContainedUser_IsNotSuggested_UnderItsMarkedOrItsCurrentName() => RunAsync(async (store, connection, ct) =>
+    {
+        async Task<IEnumerable<string>> SuggestedAsync() =>
+            (await AgentIdentityStore.SuggestAsync(store, ServerId, Start.AddHours(-1), 30, ct)).Select(static l => l.LoginName);
+
+        var user = await MarkAsync(store, "agent_user", AgentIdentity.ContainedUser, [1, 2], ct);
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start, ct);
+        await InsertSampleAsync(connection, "unknown_user", "mssql-mcp-server", Start, ct);
+        Assert.Equal(["unknown_user"], await SuggestedAsync());
+
+        var name = new AgentGrant(AgentGrant.DatabaseUser, "app", ClassDesc: "SQL_USER", ObjectName: "agent_user");
+        await CaptureAsync(connection, user, Start.AddHours(1), ct, name, Reader);
+        Assert.Equal(["unknown_user"], await SuggestedAsync());
+
+        await CaptureAsync(connection, user, Start.AddHours(2), ct, name with { ObjectName = "renamed_user" }, Reader);
+        await InsertSampleAsync(connection, "renamed_user", "mssql-mcp-server", Start.AddHours(3), ct);
+        Assert.Equal(["unknown_user"], await SuggestedAsync());
+
+        /* A sample under the marked name after the rename is another user. */
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddHours(3), ct);
+        Assert.Equal(["agent_user", "unknown_user"], await SuggestedAsync());
+    });
+
     [Fact]
     public Task ANewLogin_IsAnnouncedPastAFullPageOfRecordedOnes_WithItsNewestProgram() => RunAsync(async (store, connection, ct) =>
     {
