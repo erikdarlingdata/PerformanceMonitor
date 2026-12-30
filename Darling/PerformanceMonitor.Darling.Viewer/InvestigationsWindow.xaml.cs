@@ -76,6 +76,8 @@ public partial class InvestigationsWindow : Window
         NotesGrid.ItemsSource = _notes;
         AgentChangesView.Initialize(_dataService, readOnly, login);
         AgentChangesView.Status += ShowStatus;
+        AgentIdentitiesView.Initialize(_dataService);
+        AgentIdentitiesView.Status += ShowStatus;
         ServerActionsView.Initialize(_dataService, readOnly, login);
         ServerActionsView.Status += ShowStatus;
         FeedbackReportsGrid.ItemsSource = _feedbackReports;
@@ -216,6 +218,7 @@ public partial class InvestigationsWindow : Window
         await LoadNotesAsync();
         await LoadProfilesAsync();
         await AgentChangesView.LoadAsync();
+        await AgentIdentitiesView.LoadAsync();
         await ServerActionsView.LoadAsync();
     }
 

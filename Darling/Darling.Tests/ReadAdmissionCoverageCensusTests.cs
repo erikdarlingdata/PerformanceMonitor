@@ -159,6 +159,7 @@ public sealed class ReadAdmissionCoverageCensusTests
         [WebFile + "PUT \"/api/investigation-feedback/{requestId}\""] = "write",
         [WebFile + "GET \"/api/investigation-practice-scores\""] = "definition read: the practice scores per agent (two small config-table reads over the practice requests in the window; advisory, #5918)",
         [WebFile + "GET \"/api/investigation-notes/pending\""] = "definition read: the notes agents proposed that nobody has decided (one small config table, capped at 200 rows; #5903)",
+        [WebFile + "GET \"/api/agent-identities\""] = "definition read: the marked identities with their newest captures, capped change rows and capped alert rows (#14040)",
         [WebFile + "GET \"/api/agent-changes\""] = "definition read: the journal's agent calls and refusals (one capped journal read plus the switch; #5917)",
         [WebFile + "GET \"/api/agent-changes/{id:long}/muted-alerts\""] = "definition read: the alerts muted since one agent mute (one capped alert-log read; #5917)",
         [WebFile + "PUT \"/api/agent-changes/{id:long}/undo\""] = "write",

@@ -226,6 +226,8 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `describe_custom_view_catalog` | None. The catalog is built into the service. |
 | `find_tools` | None. It searches the tools the connection can call. |
 | `get_agent_changes` | `config.investigation_journal`<br>`config.config_alert_log`<br>`config.investigation_requests`<br>`config.investigation_evidence`<br>`config.config_service`<br>`collect.servers` |
+| `get_agent_permission_changes` | `collect.agent_permission_changes`<br>`collect.agent_permission_snapshots` (empty answer)<br>`config.agent_identities` (empty answer)<br>`collect.servers` |
+| `get_agent_permissions` | `config.agent_identities`<br>`collect.agent_permission_snapshots`<br>`collect.servers` |
 | `get_alert_settings` | `config.config_alert_settings`<br>`config.config_notification`<br>`config.config_threshold_overrides` |
 | `get_change_watches` | `config.change_watches`<br>`config.change_watch_changes`<br>`config.perfcast_applied_changes` (the applied keys, when no `watch_id` is given) |
 | `get_change_windows` | `config.investigation_change_windows`<br>`config.investigation_requests`<br>`collect.servers` |

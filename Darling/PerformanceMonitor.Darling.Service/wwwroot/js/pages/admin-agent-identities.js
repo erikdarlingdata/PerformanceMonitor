@@ -1,0 +1,168 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+/* Admin > Agent Identities (#14040): what each marked agent identity holds, the grants that appeared or vanished, and the three
+   agent alerts. GET /api/agent-identities[?server_id=] answers all of it. The page changes nothing. */
+
+import { VIZ } from "../panels.js";
+import { el, mount, captionStrip, loadingStrip, noticeStrip, apiGet } from "../util.js";
+
+export function agentIdentityRows(data) {
+  return (data.identities || []).map((i) => ({
+    server: i.server_name,
+    identity: i.principal_name,
+    identity_id: i.identity_id,
+    kind: i.kind,
+    marked_on: i.marked_on,
+    captured: i.capture_time,
+    state: i.capture_time ? (i.absent ? "Not in the catalog" : "Captured") : "No capture yet",
+    grants: i.capture_time ? i.grant_count : null,
+    administrative: (i.grants || []).filter((g) => g.administrative).map((g) => g.description).join(", ") || null,
+    unread: unreadText(i),
+    note: i.note,
+  }));
+}
+
+/** The scopes the capture could not read. A carried one still shows its earlier grants, and any other is unknown. */
+function unreadText(identity) {
+  const listed = identity.unread_databases || [];
+  if (listed.length === 0) return null;
+  const more = identity.unread_count - listed.length;
+  return listed.map((u) => (u.database === null ? "server permissions" : u.database) + (u.carried ? " (earlier grants shown)" : " (never read)")).join(", ") +
+    (more > 0 ? " and " + more + " more" : "");
+}
+
+export function agentGrantRows(data) {
+  return (data.identities || []).flatMap((i) => (i.grants || []).map((g) => ({
+    server: i.server_name,
+    identity: i.principal_name,
+    identity_id: i.identity_id,
+    database: g.database_name || null,
+    grant: g.description,
+    administrative: g.administrative ? "Yes" : null,
+    captured: i.capture_time,
+  })));
+}
+
+export function agentGrantChangeRows(data) {
+  return (data.changes || []).map((c) => ({
+    seen: c.capture_time,
+    after: c.previous_capture_time,
+    server: c.server_name,
+    identity: c.principal_name,
+    identity_id: c.identity_id,
+    change: c.change === "appeared" ? "Appeared" : "Vanished",
+    grant: c.description,
+    administrative: c.administrative ? "Yes" : null,
+  }));
+}
+
+export function agentIdentityAlertRows(data) {
+  return (data.alerts || []).map((a) => ({
+    when: a.alert_time,
+    server: a.server_name,
+    alert: a.metric_name,
+    detail: a.detail,
+    delivery: a.muted ? "Muted" : a.sent ? "Sent" : "Not sent",
+  }));
+}
+
+function identitiesCut(data) {
+  return data.identity_count > (data.identities || []).length;
+}
+
+/** Why the grant list has no rows. An identity past the cut can hold grants, so a cut list speaks only for the ones it shows. */
+export function agentGrantsEmptyText(data) {
+  return identitiesCut(data) ? "No grant is stored for the identities shown." : "No grant is stored.";
+}
+
+/** What the lists leave out, or null when they are whole. */
+export function agentIdentityCutText(data) {
+  const identities = data.identities || [];
+  const cut = [];
+  if (identitiesCut(data)) cut.push("the first " + identities.length + " of " + data.identity_count + " identities");
+  if (identities.some((i) => i.grants_truncated)) cut.push("only part of the grants");
+  if (data.changes_truncated) cut.push("the newest " + data.changes.length + " changes");
+  if (data.alerts_truncated) cut.push("the newest " + data.alerts.length + " alerts");
+  return cut.length === 0 ? null : "This page shows " + cut.join(", ") + ". Pick one server to see more.";
+}
+
+/** Why the change list has no rows. Without a capture nothing was compared, so it is not an all-clear. */
+export function agentChangesEmptyText(data) {
+  if (!data.mark_count) return "No agent identity is marked.";
+  if (!data.captured) return "No capture is stored yet, so changes are unknown.";
+  const none = "No grant change is recorded in the last " + data.days + " days.";
+  if (identitiesCut(data)) return none + " An identity with no capture yet is not covered, and only the identities shown were checked for one.";
+  return none + ((data.identities || []).some((i) => !i.capture_time) ? " An identity with no capture yet is not covered." : "");
+}
+
+let serverId = "";
+
+function pageCaption() {
+  return captionStrip("Logins and users marked as AI agents, and what each one holds. An operator marks one with the MCP tool mark_agent_identity.");
+}
+
+/** A pick takes the last server's tables off the page, so a slow read leaves none under the new name. */
+function serverPicker(servers, body, ctx) {
+  const select = el("select", { "aria-label": "Server" }, [el("option", { value: "", text: "All servers" })].concat(servers.map((s) => el("option", { value: String(s.server_id), text: s.server_name }))));
+  select.value = serverId;
+  const picker = el("div", { class: "row-actions" }, [el("label", {}, [el("span", { text: "Server " }), select])]);
+  select.addEventListener("change", () => {
+    serverId = select.value;
+    mount(body, [pageCaption(), picker, loadingStrip("Loading agent identities")]);
+    return ctx.repaint();
+  });
+  return picker;
+}
+
+/** Build the tab. `ctx` carries admin.js's own helpers: { failure, isCurrent(generation), repaint() }. */
+export async function buildAgentIdentities(body, generation, ctx) {
+  const res = await apiGet("/api/agent-identities" + (serverId ? "?server_id=" + encodeURIComponent(serverId) : ""));
+  if (!ctx.isCurrent(generation)) return;
+  const bad = ctx.failure(res);
+  if (bad) return mount(body, [bad]);
+  const data = res.data || {};
+  const servers = data.servers || [];
+  /* A server that left the list cannot stay picked: the select would show All servers over one server's rows. */
+  if (serverId && !servers.some((s) => String(s.server_id) === serverId)) {
+    serverId = "";
+    return ctx.repaint();
+  }
+
+  const cut = agentIdentityCutText(data);
+  const table = (title, key, rows, columns, emptyText) => [
+    el("h3", { text: title }),
+    VIZ.table({ [key]: rows }, { id: "agent-identities-" + key, rowsKey: key, columns, emptyText }),
+  ];
+  const server = { key: "server", label: "Server" };
+  const identity = { key: "identity", label: "Identity" };
+  const identityId = { key: "identity_id", label: "Identity ID" };
+  const administrative = { key: "administrative", label: "Administrative" };
+  mount(body, [
+    pageCaption(),
+    serverPicker(servers, body, ctx),
+    cut ? noticeStrip(cut) : null,
+    ...table("Identities", "identities", agentIdentityRows(data), [
+      server, identity, identityId, { key: "kind", label: "Kind" }, { key: "marked_on", label: "Marked on" }, { key: "state", label: "State" },
+      { key: "captured", label: "Captured", format: "time" }, { key: "grants", label: "Grants" }, { ...administrative, wrap: true },
+      { key: "unread", label: "Could not read", wrap: true }, { key: "note", label: "Note", wrap: true },
+    ], data.mark_count > 0 ? "No marked identity applies to a SQL Server that Darling reads." : "No agent identity is marked."),
+    ...table("Current Grants", "grants", agentGrantRows(data), [
+      server, identity, identityId, { key: "database", label: "Database" }, { key: "grant", label: "Grant", wrap: true }, administrative,
+      { key: "captured", label: "Captured", format: "time" },
+    ], agentGrantsEmptyText(data)),
+    ...table("Changes", "changes", agentGrantChangeRows(data), [
+      { key: "seen", label: "Seen", format: "time" }, { key: "after", label: "Previous capture", format: "time" }, server, identity, identityId,
+      { key: "change", label: "Change" }, { key: "grant", label: "Grant", wrap: true }, administrative,
+    ], agentChangesEmptyText(data)),
+    ...table("Alerts (Without Dismissed Ones)", "alerts", agentIdentityAlertRows(data), [
+      { key: "when", label: "When", format: "time" }, server, { key: "alert", label: "Alert" }, { key: "detail", label: "Detail", wrap: true },
+      { key: "delivery", label: "Delivery" },
+    ], "No agent identity alert in the last " + data.days + " days, not counting dismissed ones."),
+  ].filter(Boolean));
+}
