@@ -181,6 +181,12 @@ if (scenario === "save") {
   out.title = dl.getAttribute("title");
   out.hasClick = !!(dl.listeners.click && dl.listeners.click.length);
   out.downloads = downloads.length;
+} else if (scenario === "withheld") {
+  const marker = "-- statement text withheld (#4348)";
+  const { deadlockPanel, bprPanel } = await buildPanels([deadlock({ deadlock_graph_xml: marker })], [{ ...report, blocked_process_report_xml: marker }]);
+  const seen = (panel) => ({ opens: all(panel, "pre").length, showsMarker: panel.textContent.includes(marker), saysWithheld: all(panel, "td").some((td) => /withheld/i.test(td.textContent)) });
+  out.report = seen(bprPanel);
+  out.graph = seen(deadlockPanel);
 } else if (scenario === "noxml") {
   const { bprPanel } = await buildPanels([deadlock()], [{ ...report, blocked_process_report_xml: null }]);
   const b = saveButtons(bprPanel)[0];

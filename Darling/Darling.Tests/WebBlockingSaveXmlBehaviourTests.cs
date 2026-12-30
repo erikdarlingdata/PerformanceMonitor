@@ -89,6 +89,20 @@ public sealed class WebBlockingSaveXmlBehaviourTests
         Assert.Contains("<loaded-report/>", downloads);
     }
 
+    /* #14104: a report or graph the statement filter withheld opens nothing, and its cell says it was withheld. */
+    [Fact]
+    public void AWithheldReportOrGraph_OpensNothing_AndSaysItWasWithheld()
+    {
+        var r = Run("withheld");
+        foreach (var grid in new[] { "report", "graph" })
+        {
+            var cell = r.GetProperty(grid);
+            Assert.Equal(0, cell.GetProperty("opens").GetInt32());
+            Assert.False(cell.GetProperty("showsMarker").GetBoolean());
+            Assert.True(cell.GetProperty("saysWithheld").GetBoolean());
+        }
+    }
+
     /* #7545: two reports share one event_time and the read answers with the OTHER one first. The row gets its own report, matched on
        event time, database and both session ids, never the first row of the answer. Fails on a page that takes reports[0]. */
     [Fact]

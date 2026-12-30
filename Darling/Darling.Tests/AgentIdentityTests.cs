@@ -768,6 +768,7 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.Equal(DarlingSelfAlertEvaluator.AgentEscalationMetric, (string?)Assert.Single(page["alerts"]!.AsArray())!["metric_name"]);
         Assert.Equal(2, page["changes"]!.AsArray().Count);
         Assert.Single(page["identities"]!.AsArray());
+        Assert.Contains(page["servers"]!.AsArray(), static s => (int)s!["server_id"]! == ServerId && (string?)s["address"] == ServerName);
         var elsewhere = await DarlingWebEndpoints.AgentIdentitiesBodyAsync(store, ServerId + 1, start.AddDays(2), ct);
         Assert.Equal((0, 0), (elsewhere["alerts"]!.AsArray().Count, elsewhere["changes"]!.AsArray().Count));
     });
