@@ -468,6 +468,9 @@ public sealed class CollectorContext
     /// <summary>The agent identities marked for this server (#14039). Only agent_permission_snapshots reads it.</summary>
     public IReadOnlyList<AgentIdentity> AgentIdentities { get; set; } = System.Array.Empty<AgentIdentity>();
 
+    /// <summary>The marked logins under their names on this server (#14086). Only agent_activity reads it.</summary>
+    public IReadOnlyList<AgentLogin> AgentLogins { get; set; } = System.Array.Empty<AgentLogin>();
+
     /// <summary>Per-server excluded database names (spliced via <see cref="DatabaseExclusionFilter"/>).</summary>
     public IReadOnlyList<string> ExcludedDatabases { get; init; } = System.Array.Empty<string>();
 

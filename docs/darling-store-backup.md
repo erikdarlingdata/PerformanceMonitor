@@ -274,7 +274,7 @@ A purge runs once a day. When the service starts, it runs a purge at once only i
 
 | Days kept | Collectors |
 |---|---|
-| 7 | `query_snapshots`, `waiting_tasks`, `running_jobs`, `agent_status` |
+| 7 | `query_snapshots`, `agent_activity`, `waiting_tasks`, `running_jobs`, `agent_status` |
 | 3 | `object_dependencies` |
 | 14 | `pg_plan_capture` |
 | 30 | Every other collector, 57 in all. Examples are `wait_stats`, `query_stats`, `query_store`, `cpu_utilization`, `deadlocks`, `pg_wait_stats` and `pg_log_events` |

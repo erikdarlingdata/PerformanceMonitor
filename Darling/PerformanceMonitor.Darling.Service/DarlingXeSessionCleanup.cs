@@ -129,6 +129,7 @@ public static class DarlingXeSessionCleanup
             AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, installId, AlwaysOnXeSessionKind.Deadlock),
             AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, installId, AlwaysOnXeSessionKind.BlockedProcess),
             AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, installId, AlwaysOnXeSessionKind.Attention),
+            AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, installId, AlwaysOnXeSessionKind.AgentActivity),
             SchemaChangesXeSession.NameFor(installId),
         };
     }
@@ -166,6 +167,7 @@ public static class DarlingXeSessionCleanup
             || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.Deadlock)
             || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.BlockedProcess)
             || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.Attention)
+            || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.AgentActivity)
             || SchemaChangesXeSession.IsInstallSessionName(name);
         return shaped && !InstallSessionNames(installId).Contains(name, StringComparer.OrdinalIgnoreCase);
     }
@@ -266,6 +268,7 @@ WHERE {conditions};";
         name == DeadlocksCollector.XeSessionName || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.Deadlock) ? "deadlocks"
         : name == BlockedProcessReportCollector.XeSessionName || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.BlockedProcess) ? "blocked processes"
         : name == AlwaysOnXeSessions.AttentionXeSessionName || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.Attention) ? "client timeouts"
+        : AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.AgentActivity) ? "agent activity"
         : name == LongQueryCompletionsCollector.LegacyXeSessionName || LongQueryCompletionsCollector.IsInstallSessionName(name) ? "long query completions"
         : SchemaChangesXeSession.IsInstallSessionName(name) ? "schema changes"
         : null;

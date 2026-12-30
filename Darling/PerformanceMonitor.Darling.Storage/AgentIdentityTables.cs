@@ -338,6 +338,49 @@ LIMIT 200");
         return logins;
     }
 
+    /// <summary>
+    /// The marked logins under the name the newest capture found for each, or the marked name when it found none. A mark for the server
+    /// wins over a fleet mark of the same login. A contained user is not a login and is left out.
+    /// </summary>
+    public static async Task<IReadOnlyList<AgentLogin>> ReadLoginsForServerAsync(NpgsqlDataSource store, int serverId, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        await using var command = store.CreateCommand(@"
+SELECT ai.identity_id,
+       COALESCE(
+       (
+           SELECT s.object_name
+           FROM collect.agent_permission_snapshots AS s
+           WHERE s.server_id = $1
+           AND   s.identity_id = ai.identity_id
+           AND   s.row_type = $2
+           AND   s.collection_time =
+                 (
+                     SELECT max(n.collection_time)
+                     FROM collect.agent_permission_snapshots AS n
+                     WHERE n.server_id = $1
+                     AND   n.identity_id = ai.identity_id
+                 )
+           LIMIT 1
+       ), ai.principal_name) AS login_name
+FROM config.agent_identities AS ai
+WHERE ai.kind = $3
+AND   (ai.server_id = $1 OR ai.server_id IS NULL)
+ORDER BY ai.server_id NULLS LAST, ai.identity_id");
+        command.CommandTimeout = timeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(AgentGrant.LoginName);
+        command.Parameters.AddWithValue(AgentIdentity.Login);
+        var logins = new List<AgentLogin>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            logins.Add(new AgentLogin(reader.GetInt64(0), reader.GetString(1)));
+        }
+
+        return logins.DistinctBy(static l => l.LoginName).ToList();
+    }
+
     private static async Task<List<MarkedAgentIdentity>> ReadAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
         var marks = new List<MarkedAgentIdentity>();

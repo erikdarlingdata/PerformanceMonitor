@@ -1,0 +1,330 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Data.Common;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Xml;
+using System.Xml.Linq;
+
+namespace PerformanceMonitor.Collectors;
+
+/// <summary>
+/// What each marked agent login ran (#14086), from the files of this install's own event session (<see cref="AgentActivityXeSession"/>).
+/// A read resumes after the last buffer an earlier read finished.
+/// </summary>
+public sealed partial class AgentActivityCollector : CollectorDefinitionBase<AgentActivityCollector.Row>
+{
+    public static AgentActivityCollector Instance { get; } = new();
+
+    private AgentActivityCollector()
+    {
+    }
+
+    /// <summary>The state key of the file bookmark: <c>&lt;offset&gt;|&lt;file path&gt;</c>.</summary>
+    public const string BookmarkStateKey = "event_file_bookmark";
+
+    /// <summary>The most events one run reads. More than one 4096 KB session's buffer can hold, so a full read always finishes a buffer.</summary>
+    public const int MaxEventsPerRun = 10_000;
+
+    private const string PoolReset = "sp_reset_connection";
+
+    public sealed record Row(
+        long IdentityId,
+        DateTime EventTime,
+        string EventType,
+        string? DatabaseName,
+        string? ClientAppName,
+        string? ClientHostName,
+        string? RequestTag,
+        int? SessionId,
+        string? ServerPrincipalName,
+        string? ObjectName,
+        string? StatementText,
+        long? RowCount,
+        long? DurationMicroseconds);
+
+    public readonly record struct Bookmark(string File, long Offset)
+    {
+        public override string ToString() => Offset.ToString(CultureInfo.InvariantCulture) + "|" + File;
+
+        public static Bookmark? Parse(string? value)
+        {
+            var bar = value?.IndexOf('|', StringComparison.Ordinal) ?? -1;
+            return bar > 0
+                && bar < value!.Length - 1
+                && long.TryParse(value.AsSpan(0, bar), NumberStyles.None, CultureInfo.InvariantCulture, out var offset)
+                    ? new Bookmark(value[(bar + 1)..], offset)
+                    : null;
+        }
+    }
+
+    public override string Name => "agent_activity";
+
+    public override string TargetTable => "agent_activity";
+
+    /// <summary>A plain table: only the marked logins' own statements, for the days its retention keeps.</summary>
+    public override bool StaysPlainTable => true;
+
+    /// <summary>Darling stores the identities and their activity. Lite has no twin.</summary>
+    public override bool IsDarlingOnly => true;
+
+    public override string? WatermarkColumn => "event_time";
+
+    public override IReadOnlyList<string> StateKeys { get; } = [BookmarkStateKey];
+
+    /// <summary>
+    /// Not Azure SQL Database, where a session is database scoped, and not Managed Instance, where an event_file target takes only a
+    /// blob container: https://learn.microsoft.com/sql/relational-databases/extended-events/targets-for-extended-events-in-sql-server
+    /// </summary>
+    public override bool AppliesTo(CollectorTargetInfo target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        return !target.IsAzureSqlDb && !target.IsAzureManagedInstance && CollectorTargetInfo.XeSessionSupported(target);
+    }
+
+    /* 25717 is a bookmark whose file is gone, and 25722 one whose offset is no buffer's. Both are raised before a row is returned. */
+    private const string ReadSql = @"
+SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+BEGIN TRY
+    SELECT TOP (@max_events)
+        x.file_name,
+        x.file_offset,
+        x.event_data,
+        is_resumed =
+            CONVERT
+            (
+                bit,
+                CASE
+                    WHEN @bookmark_file IS NULL
+                    THEN 0
+                    ELSE 1
+                END
+            )
+    FROM sys.fn_xe_file_target_read_file
+    (
+        @file_pattern,
+        NULL,
+        @bookmark_file,
+        @bookmark_offset
+    ) AS x
+    OPTION(RECOMPILE);
+END TRY
+BEGIN CATCH
+    IF  @bookmark_file IS NULL
+    OR  ERROR_NUMBER() NOT IN (25717, 25722)
+    BEGIN
+        THROW;
+    END;
+
+    SELECT TOP (@max_events)
+        x.file_name,
+        x.file_offset,
+        x.event_data,
+        is_resumed = CONVERT(bit, 0)
+    FROM sys.fn_xe_file_target_read_file
+    (
+        @file_pattern,
+        NULL,
+        NULL,
+        NULL
+    ) AS x
+    OPTION(RECOMPILE);
+END CATCH;";
+
+    private const string NothingToReadSql = @"
+SELECT
+    file_name = CONVERT(nvarchar(260), NULL),
+    file_offset = CONVERT(bigint, NULL),
+    event_data = CONVERT(nvarchar(max), NULL),
+    is_resumed = CONVERT(bit, NULL)
+WHERE 1 = 0;";
+
+    /// <summary>The file read, or with no marked login the drop of a session that an earlier mark left.</summary>
+    public override CollectorQuery BuildQuery(CollectorContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (context.AgentLogins.Count == 0)
+        {
+            var drop = context.AlwaysOnSessionName is { } own ? AgentActivityXeSession.BuildDropIfExistsSql(own) + "\n" : string.Empty;
+            return new CollectorQuery(drop + NothingToReadSql, new List<CollectorParameter>());
+        }
+
+        var stem = AgentActivityXeSession.FileStem(
+            context.AlwaysOnSessionName ?? throw new InvalidOperationException(AgentActivityXeSession.NoSessionNameMessage),
+            context.Target.IsAwsRds);
+        var bookmark = StoredBookmark(context);
+        return new CollectorQuery(ReadSql, new List<CollectorParameter>
+        {
+            new("@file_pattern", stem + "*.xel", CollectorParameterType.NVarChar260),
+            new("@bookmark_file", bookmark?.File, CollectorParameterType.NVarChar260),
+            new("@bookmark_offset", bookmark?.Offset, CollectorParameterType.BigInt),
+            new("@max_events", MaxEventsPerRun, CollectorParameterType.BigInt),
+        });
+    }
+
+    private static Bookmark? StoredBookmark(CollectorContext context) =>
+        context.State.TryGetValue(BookmarkStateKey, out var stored) ? Bookmark.Parse(stored) : null;
+
+    public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
+    {
+        new CollectorColumn("identity_id", CollectorColumnType.BigInt),
+        new CollectorColumn("event_time", CollectorColumnType.Timestamp),
+        new CollectorColumn("event_type", CollectorColumnType.Varchar),
+        new CollectorColumn("database_name", CollectorColumnType.Varchar),
+        new CollectorColumn("client_app_name", CollectorColumnType.Varchar),
+        new CollectorColumn("client_host_name", CollectorColumnType.Varchar),
+        new CollectorColumn("request_tag", CollectorColumnType.Varchar),
+        new CollectorColumn("session_id", CollectorColumnType.Integer),
+        new CollectorColumn("server_principal_name", CollectorColumnType.Varchar),
+        new CollectorColumn("object_name", CollectorColumnType.Varchar),
+        new CollectorColumn("statement_text", CollectorColumnType.Varchar),
+        new CollectorColumn("row_count", CollectorColumnType.BigInt),
+        new CollectorColumn("duration_microseconds", CollectorColumnType.BigInt),
+    };
+
+    public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        ArgumentNullException.ThrowIfNull(context);
+
+        var rows = new List<Row>();
+        var scrub = context.BeginStatementScrub();
+        Bookmark? finished = null;
+        Bookmark? current = null;
+        var rowsBeforeCurrent = 0;
+        var events = 0;
+
+        /* A refused bookmark leaves an empty result set in front of the one that holds the events. */
+        do
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                events++;
+                var position = new Bookmark(reader.GetString(0), reader.GetInt64(1));
+                if (position != current)
+                {
+                    finished = current;
+                    current = position;
+                    rowsBeforeCurrent = rows.Count;
+                }
+
+                /* A read that did not resume can return events an earlier one stored. */
+                var row = Parse(reader.GetString(2), context.AgentLogins, scrub.Text);
+                if (row is not null && (reader.GetBoolean(3) || context.Watermark is not { } stored || row.EventTime > stored))
+                {
+                    rows.Add(row);
+                }
+            }
+        }
+        while (await reader.NextResultAsync(cancellationToken));
+
+        /* The cap can stop inside a buffer, and a bookmark skips whole buffers, so the next run reads that buffer from its start. */
+        if (events >= MaxEventsPerRun && finished is not null)
+        {
+            rows.RemoveRange(rowsBeforeCurrent, rows.Count - rowsBeforeCurrent);
+            current = finished;
+        }
+
+        if (current is { } reached)
+        {
+            context.StagedItemState[BookmarkStateKey] = reached.ToString();
+        }
+
+        return rows;
+    }
+
+    /// <summary>One event as a row, or null for a connection pool reset and for a login with no mark.</summary>
+    public static Row? Parse(string eventXml, IReadOnlyList<AgentLogin> logins, Func<string, string?> scrub)
+    {
+        ArgumentNullException.ThrowIfNull(logins);
+        ArgumentNullException.ThrowIfNull(scrub);
+
+        /* Statement text can hold control characters, which SQL Server writes as references that a checking reader refuses. */
+        using var xml = XmlReader.Create(new StringReader(eventXml), new XmlReaderSettings { CheckCharacters = false, DtdProcessing = DtdProcessing.Prohibit });
+        var root = XElement.Load(xml);
+        var values = root.Elements()
+            .Where(static e => e.Attribute("name") is not null)
+            .GroupBy(static e => (Kind: e.Name.LocalName, Name: e.Attribute("name")!.Value))
+            .ToDictionary(static g => g.Key, static g => g.First().Element("value")?.Value.Replace("\0", string.Empty, StringComparison.Ordinal));
+        string? Read(string kind, string name) => values.TryGetValue((kind, name), out var value) && !string.IsNullOrEmpty(value) ? value : null;
+        long? Number(string kind, string name) => long.TryParse(Read(kind, name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) ? number : null;
+
+        var objectName = Read("data", "object_name");
+        var loginName = Read("action", "session_server_principal_name");
+        var login = logins.FirstOrDefault(l => string.Equals(l.LoginName, loginName, StringComparison.Ordinal))
+            ?? logins.FirstOrDefault(l => string.Equals(l.LoginName, loginName, StringComparison.OrdinalIgnoreCase));
+        if (login is null || string.Equals(objectName, PoolReset, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var appName = Read("action", "client_app_name");
+        var text = Read("data", "batch_text") ?? Read("data", "statement");
+
+        /* The filter for sensitive statements reads the whole text, so the cut comes after it. */
+        var stored = text is null ? null : scrub(text);
+        return new Row(
+            login.IdentityId,
+            DateTime.SpecifyKind(
+                DateTimeOffset.Parse(root.Attribute("timestamp")!.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).UtcDateTime,
+                DateTimeKind.Unspecified),
+            root.Attribute("name")!.Value,
+            Read("action", "database_name"),
+            appName,
+            Read("action", "client_hostname"),
+            RequestTagIn(appName),
+            (int?)Number("action", "session_id"),
+            Read("action", "server_principal_name"),
+            objectName,
+            stored is null ? null : Capped(stored),
+            Number("data", "row_count"),
+            Number("data", "duration"));
+    }
+
+    /* A cut inside a surrogate pair leaves half a character, which the store refuses. */
+    private static string Capped(string text) =>
+        text.Length <= AttentionCollector.MaxStatementTextLength ? text
+        : text[..(AttentionCollector.MaxStatementTextLength - (char.IsHighSurrogate(text[AttentionCollector.MaxStatementTextLength - 1]) ? 1 : 0))];
+
+    /// <summary>The investigation request id an agent puts in its application name as <c>request:42</c> or <c>request=42</c>, or null.</summary>
+    public static string? RequestTagIn(string? applicationName) =>
+        applicationName is not null && RequestTag().Match(applicationName) is { Success: true } match ? match.Groups[1].Value : null;
+
+    [GeneratedRegex(@"\brequest[:=]([0-9]{1,19})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex RequestTag();
+
+    public override void WritePayload(Row row, ICollectorRowWriter writer, CollectorContext context)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        ArgumentNullException.ThrowIfNull(writer);
+
+        writer
+            .Value(row.IdentityId)
+            .Value(row.EventTime)
+            .Value(row.EventType)
+            .Value(row.DatabaseName)
+            .Value(row.ClientAppName)
+            .Value(row.ClientHostName)
+            .Value(row.RequestTag)
+            .Value(row.SessionId)
+            .Value(row.ServerPrincipalName)
+            .Value(row.ObjectName)
+            .Value(row.StatementText)
+            .Value(row.RowCount)
+            .Value(row.DurationMicroseconds);
+    }
+}

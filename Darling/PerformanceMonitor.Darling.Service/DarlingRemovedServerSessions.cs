@@ -152,6 +152,7 @@ internal static class DarlingRemovedServerSessions
         await DropOwnFallbacksAsync(removed, runner, others, logger, cancellationToken);
         await DropAttentionSessionAsync(
             removed, runner, attentionInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
+        await DropAgentActivitySessionAsync(removed, runner, logger, cancellationToken);
         await DropSchemaSessionAsync(
             removed, runner, others, schemaOn ?? (_ => false), schemaInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
     }
@@ -220,6 +221,40 @@ internal static class DarlingRemovedServerSessions
         {
             logger.LogWarning(
                 "[{Server}] Could not drop the long-query trace session of the removed server; it may remain on the server: {Message}", name, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// This install's agent activity session (#14086). Another registration of the same instance creates it again at its next run.
+    /// Never throws: a failure is logged.
+    /// </summary>
+    private static async Task DropAgentActivitySessionAsync(
+        RemovedLongQueryServer removed, DarlingCollectorRunner runner, ILogger logger, CancellationToken cancellationToken)
+    {
+        var server = removed.Runtime;
+        if (runner.AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.AgentActivity) is not { } sessionName
+            || !AgentActivityCollector.Instance.AppliesTo(server.Target))
+        {
+            return;
+        }
+
+        try
+        {
+            if (runner.AgentActivitySessionDropForTests is { } drop)
+            {
+                await drop(server, sessionName, cancellationToken);
+                return;
+            }
+
+            await using var connection = new SqlConnection(DarlingXeSessions.WithoutReadOnlyIntent(server.ConnectionString));
+            await connection.OpenAsync(cancellationToken);
+            await using var command = new SqlCommand(AgentActivityXeSession.BuildDropIfExistsSql(sessionName), connection) { CommandTimeout = 60 };
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                "[{Server}] Could not drop the agent activity XE session of the removed server; it may remain on the server: {Message}", server.Config.DisplayName, ex.Message);
         }
     }
 

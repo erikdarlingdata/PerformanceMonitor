@@ -104,6 +104,7 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
         ["dag_link_db_states"] = Entry.Because(AvailabilityGroupsReason),
         ["resource_governor_stats"] = Entry.Because(DarlingOnlyResourceGovernorReason),
         ["agent_permission_snapshots"] = Entry.Because(DarlingOnlyAgentPermissionsReason),
+        ["agent_activity"] = Entry.Because(DarlingOnlyAgentPermissionsReason),
         ["fixed_drive_stats"] = Entry.Because(DarlingOnlyFixedDrivesReason),
         ["ssrs_execution_log"] = Entry.Because(DarlingOnlyReportServerReason),
     };

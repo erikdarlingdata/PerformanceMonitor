@@ -695,7 +695,9 @@ public sealed partial class DarlingCollectorRunner
             PerfmonCounterOverride = null,
             LongQuerySessionName = LongQuerySessionName(),
             /* #9895: the client-timeout read names this install's own session on every engine; the Azure per-database loop sets it again, to the same name. */
-            AlwaysOnSessionName = definition is AttentionCollector ? AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention) : null,
+            AlwaysOnSessionName = definition is AttentionCollector ? AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention)
+                : definition is AgentActivityCollector ? AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.AgentActivity)
+                : null,
             /* #9529: only query_snapshots reads it. Only this path holds plans: FetchRowsAsync, the on-demand live
                read, passes none, so it reuses nothing and fetches under the cap. */
             SnapshotPlanCache = _snapshotPlanCache,
@@ -731,6 +733,16 @@ public sealed partial class DarlingCollectorRunner
         if (definition is AgentPermissionSnapshotsCollector)
         {
             context.AgentIdentities = await AgentIdentityStore.ReadForServerAsync(_postgres, server.ServerId, CommandTimeoutSeconds, cancellationToken);
+        }
+
+        if (definition is AgentActivityCollector)
+        {
+            context.AgentLogins = await AgentIdentityStore.ReadLoginsForServerAsync(_postgres, server.ServerId, CommandTimeoutSeconds, cancellationToken);
+            if (context.AgentLogins.Count > 0)
+            {
+                await DarlingAgentActivitySession.EnsureAsync(
+                    server.ConnectionString, server.Config.DisplayName, context.AlwaysOnSessionName, context.AgentLogins, server.Target.IsAwsRds, _logger, cancellationToken);
+            }
         }
 
         /* Two accumulators, not one contiguous read-then-write pair: the enumeration and Azure paths now

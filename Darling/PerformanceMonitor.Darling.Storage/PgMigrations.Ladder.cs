@@ -1465,5 +1465,7 @@ END $$;";
         new Migration(AgentIdentityTables.Version, "agent-identities", AgentIdentityTables.MigrationSql),
         /* V420 (#14048): the investigation family CHECK also accepts security. Every family that V184's CHECK accepts still passes. */
         new Migration(InvestigationSecurityFamily.Version, "investigation-security-family", InvestigationSecurityFamily.MigrationSql),
+        /* V421 (#14086): collect.agent_activity, a new table, so a rollback reads nothing differently. */
+        new Migration(AgentActivityTable.Version, "agent-activity", AgentActivityTable.MigrationSql),
     };
 }

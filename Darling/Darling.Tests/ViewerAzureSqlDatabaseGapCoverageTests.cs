@@ -111,6 +111,7 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
         ["resource_governor_stats"] = Needs(ResourceGovernorReason),
         ["fixed_drive_stats"] = Needs(FixedDrivesReason),
         ["agent_permission_snapshots"] = Needs(AgentPermissionsReason),
+        ["agent_activity"] = Needs(AgentPermissionsReason),
         ["ssrs_execution_log"] = Needs(ReportServerReason),
     };
 
