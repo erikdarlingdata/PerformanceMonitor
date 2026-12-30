@@ -1444,6 +1444,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                            same per-replica key the firing's trigger opened. Trailing optional, so every other
                            FireAsync call site (and the tests that pin them) stays untouched. */
                         context: incident);
+                    _openAlertServers.Fired(AgReplicaDisconnectedMetric, key, serverId, serverName);
 
                     /* Stamped on DELIVERY, never on the decision: an alert suppressed by the master switch
                        must not consume the re-fire window (the #1659 discipline). #4795: nor one no channel
@@ -1458,18 +1459,22 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 {
                     /* Severity null → the shared AlertSeverity map renders the reconnect green/RESOLVED, the same
                        treatment "Server Restored" gets on the connect edge. */
-                    await FireAsync(
-                        Key(serverId), serverName, AgReplicaReconnectedMetric, replica.ConnectedStateDesc, "CONNECTED",
-                        detail: $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} is connected " +
-                            "to the primary again. It is still behind by whatever accumulated while it was gone. Watch the " +
-                            "send and redo queues until they drain before you count it as a failover target again." +
-                            (reconnectedUnseen ? AgAlertContexts.ReconnectTimeUnknownNote : ""),
-                        severity: null,
-                        shortMessage: $"{replica.ReplicaServerName} in AG {replica.AgName} reconnected",
-                        numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
-                        cancellationToken,
-                        /* Same incident identity as the firing, on both edges: the pair is one incident. */
-                        context: incident);
+                    foreach (var (firedId, firedName) in _openAlertServers.Take(AgReplicaDisconnectedMetric, key, serverId, serverName))
+                    {
+                        await FireAsync(
+                            Key(firedId), firedName, AgReplicaReconnectedMetric, replica.ConnectedStateDesc, "CONNECTED",
+                            detail: $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} is connected " +
+                                "to the primary again. It is still behind by whatever accumulated while it was gone. Watch the " +
+                                "send and redo queues until they drain before you count it as a failover target again." +
+                                (reconnectedUnseen ? AgAlertContexts.ReconnectTimeUnknownNote : ""),
+                            severity: null,
+                            shortMessage: $"{replica.ReplicaServerName} in AG {replica.AgName} reconnected",
+                            numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                            cancellationToken,
+                            /* Same incident identity as the firing, on both edges: the pair is one incident. */
+                            context: incident);
+                    }
+
                     _agOpenDisconnectIdentity.TryRemove(key, out _);
                     _lastAgDisconnectAlert.TryRemove(key, out _);
 
