@@ -140,7 +140,10 @@ public sealed class ProposalViewRow
 
     public required string Kind { get; init; }
 
-    public required string Server { get; init; }
+    public int? ServerId { get; init; }
+
+    /// <summary>The server's name. The tab adds the address when another server has that name (#14157).</summary>
+    public required string Server { get; set; }
 
     /// <summary>The short target line the service words for the tool (the session, its database and login time, the plan and query ids). It is
     /// built from the target after <c>mcp.dataDetail</c> has been applied, so a statement-class value never reaches it.</summary>
@@ -221,6 +224,7 @@ public sealed class ProposalViewRow
                         Kind = KindWords(Text(item, "tool"), Text(item, "kind")),
                         RequestId = Text(item, "request_id"),
                         BindingText = FactLines(item["binding"] as JsonObject),
+                        ServerId = item["server_id"] is JsonValue serverId && serverId.TryGetValue(out int sid) ? sid : null,
                         Server = Text(item, "server_name") ?? "",
                         Target = Text(item, "target_text")
                             ?? (item["target"] is JsonObject t ? string.Join(", ", t.Select(p => p.Key + "=" + (p.Value?.ToJsonString().Trim('"') ?? ""))) : ""),

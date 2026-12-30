@@ -203,20 +203,22 @@ export function revealActiveServer(container, activeParam, store) {
 /* The rows (group headers and server rows) for one /api/fleet payload, under the search term and the grouping choice. */
 function serverNodes(fleet, activeParam, store, own, flat) {
   const grouped = flat ? false : isSidebarGrouped();
+  /* Judged over every card of the store, so a search that leaves one of two same-named servers still tells which one it is. */
+  const labelled = distinctLabels((fleet.cards || []).map((c) => ({ card: c, label: c.display_name, address: c.server_name })));
+  const labels = new Map(labelled.map((o) => [o.card, o.label]));
   const model = sidebarRows(fleet.cards || [], fleet.tags || [], {
     term: searchTerm,
+    labelOf: (c) => labels.get(c),
     grouped,
     sortFn: favoritesFirst(byName),
     isFavorite: (c) => isFavorite(c.server_id),
     isCollapsed: isSidebarGroupCollapsed,
   });
   if (model.empty) return { empty: true, nodes: [] };
-  /* Judged over every card of the store, so a search that leaves one of two same-named servers still tells which one it is. */
-  const labelled = distinctLabels((fleet.cards || []).map((c) => ({ card: c, label: c.display_name, address: c.server_name })));
-  const shared = new Set(labelled.filter((o) => o.label !== o.card.display_name).map((o) => o.card));
+  const isShared = (c) => labels.get(c) !== c.display_name;
   return {
     empty: false,
-    nodes: model.rows.map((r) => (r.kind === "group" ? groupHeader(r) : serverItem(r.card, r.depth, activeParam, grouped, store, own, shared.has(r.card)))),
+    nodes: model.rows.map((r) => (r.kind === "group" ? groupHeader(r) : serverItem(r.card, r.depth, activeParam, grouped, store, own, isShared(r.card)))),
   };
 }
 

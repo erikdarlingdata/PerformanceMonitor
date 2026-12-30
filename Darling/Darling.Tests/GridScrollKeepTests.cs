@@ -158,6 +158,7 @@ public sealed class GridScrollKeepTests
         Assert.True(r.GetProperty("firstIsLatest").GetBoolean());
         Assert.True(r.GetProperty("activeIsB").GetBoolean());
         Assert.True(r.GetProperty("detailIsB").GetBoolean(), "the detail shows a different sweep from the highlighted row");
+        Assert.True(r.GetProperty("lateAnswerIsDropped").GetBoolean(), "the answer for an earlier pick replaced the picked sweep");
     }
 
     // #7393: FinOps builds the next page while the old one is on screen. The page on screen keeps its signal, reads and Escape key until it

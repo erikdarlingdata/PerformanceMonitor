@@ -207,7 +207,7 @@ public sealed class LiteSidebarAndCardButtonTests
                         var cards = servers.Select((server, i) =>
                         {
                             var card = new ServerSummaryItem { ServerId = i + 1, DisplayName = server.DisplayNameWithIntent, IsOnline = true };
-                            card.TakeNames(server);
+                            card.TakeNames(server.ServerName, server.PickerName);
                             return card;
                         }).ToList();
                         typeof(MainWindow).GetField("_overviewSummaries", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(main, cards);

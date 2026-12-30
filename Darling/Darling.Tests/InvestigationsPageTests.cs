@@ -402,6 +402,25 @@ public sealed class InvestigationsPageTests
         Assert.Equal(0, poll.GetProperty("scrolled").GetInt32());
     }
 
+    /// <summary>#14157: two servers with one display name are told apart by address in the cell, its sort and copy values and the pane heading.
+    /// "Opened as" shows only for the request whose stored name is not the display name.</summary>
+    [Fact]
+    public void ARequestOnAServerWhoseNameIsShared_ShowsTheAddress()
+    {
+        var shared = Run().GetProperty("sharedNames");
+        var labels = new[] { "Sales Reporting (sql-a.example.com)", "Sales Reporting (sql-b.example.com)", "Billing" };
+        Assert.Equal(labels, Strings(shared.GetProperty("texts")));
+        Assert.Equal(labels, Strings(shared.GetProperty("sorts")));
+        Assert.Equal(labels, Strings(shared.GetProperty("copies")));
+        Assert.Contains(labels[1], shared.GetProperty("one").GetString());
+        var panes = Strings(shared.GetProperty("panes"));
+        Assert.Equal(3, panes.Length);
+        for (var i = 0; i < panes.Length; i++) Assert.Contains(labels[i], panes[i]);
+        Assert.Contains("Opened as sql-a.example.com", panes[0]);
+        Assert.DoesNotContain("Opened as", panes[1]);
+        Assert.DoesNotContain("Opened as", panes[2]);
+    }
+
     [Fact]
     public void TheRequestId_IsReadFromTheHashQuery_AndBlankWhenThereIsNone()
     {

@@ -653,7 +653,7 @@ function redrawCards() {
      term typed, "showing 4 of 57" invites reading 4 as the fleet's problem count, which it is not — the other
      53 were not judged healthy, they were never looked at. The label has to mean what the grid holds. */
   const ancestors = tagAncestorNames(lastTags);
-  const searched = lastCards.filter((c) => cardMatches(c, fleetFilter, ancestors));
+  const searched = lastCards.filter((c) => cardMatches(c, fleetFilter, ancestors, lastLabels.get(c.server_id)));
   const matched = (attentionOnly ? searched.filter(cardNeedsAttention) : searched)
     .slice()
     .sort(favoritesFirst(SORTS[fleetSort] || SORTS.severity));

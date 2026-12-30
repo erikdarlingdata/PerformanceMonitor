@@ -65,7 +65,8 @@ public sealed class AgentChangesViewerTests
     public void TheConfirmStep_ShowsTheMessage_TheStateRead_AndTheExactStatement()
     {
         var state = System.Text.Json.Nodes.JsonNode.Parse("{\"forced_plan\":{\"plan_id\":42,\"forcing_type\":\"MANUAL\"}}");
-        var text = AgentChangesTab.ConfirmText(new PlanUndoAnswer(PlanUndoAnswer.Confirm, null, "Undo would unforce plan 42.", "EXEC [d].sys.sp_query_store_unforce_plan @query_id = 1, @plan_id = 42;", state));
+        var text = AgentChangesTab.ConfirmText(new PlanUndoAnswer(PlanUndoAnswer.Confirm, null, "Undo would unforce plan 42.", "EXEC [d].sys.sp_query_store_unforce_plan @query_id = 1, @plan_id = 42;", state), "Sales Reporting (sql-a.example.com)");
+        Assert.Contains("Sales Reporting (sql-a.example.com)", text, StringComparison.Ordinal);
         Assert.Contains("Undo would unforce plan 42.", text, StringComparison.Ordinal);
         Assert.Contains("plan 42 is forced (MANUAL)", text, StringComparison.Ordinal);
         Assert.Contains("EXEC [d].sys.sp_query_store_unforce_plan @query_id = 1, @plan_id = 42;", text, StringComparison.Ordinal);

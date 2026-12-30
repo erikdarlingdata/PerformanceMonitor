@@ -154,6 +154,25 @@ public sealed class FleetPageAttentionFilterTests
         Assert.Contains(" 1 matching server", single);
     }
 
+    /// <summary>#14157: a card's whole title, typed in the search box, finds that card alone, also when one server's name is another's name with
+    /// its address and the titles therefore carry the address twice.</summary>
+    [Fact]
+    public void ACardsWholeTitle_TypedInTheSearch_FindsThatCardAlone()
+    {
+        var cards = new[] { ("Prod", "host-a"), ("Prod", "host-b"), ("Prod (host-a)", "host-c") }
+            .Select((s, i) => new FleetServerCard { ServerId = i + 1, DisplayName = s.Item1, ServerName = s.Item2, Band = FleetHealthBand.Healthy, IsOnline = true })
+            .ToList();
+        if (!Drive(cards, "[]", out var drawn)) return;
+        var titles = Titles(drawn[0]);
+        Assert.Equal(3, titles.Distinct().Count());
+
+        var steps = JsonSerializer.Serialize(titles.Select(t => new { search = t }));
+        Assert.True(Drive(cards, steps, out var found));
+        Assert.Equal(titles, Enumerable.Range(1, 3).Select(i => Assert.Single(Titles(found[i]))));
+
+        static string[] Titles(JsonElement state) => state.GetProperty("titles").EnumerateArray().Select(t => t.GetString()!).ToArray();
+    }
+
     /// <summary>
     /// The colour follows the sentence, not the filter being on: servers listed is a warning, an all-clear is ok, and a search that matched nothing
     /// is neutral and does not claim the fleet is healthy. The notice is a live status region, so a screen reader hears it re-word.

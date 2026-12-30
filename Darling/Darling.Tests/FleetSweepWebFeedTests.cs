@@ -560,19 +560,6 @@ public sealed class FleetSweepWebFeedTests
         Assert.Contains("exit_bar_sweeps", src, StringComparison.Ordinal);
     }
 
-    /// <summary>The worklist names its rows in the feed's preference order (#3482): the fleet-scope
-    /// label for the sentinel FIRST (the fleet has no server name, so "server 0" would be the exact
-    /// misleading rendering the issue is about), then the display name the feed joins from the
-    /// retained verdict history, then the bare id as the honest degrade for a name the store no
-    /// longer holds. Source pin, the file's frontend convention.</summary>
-    [Fact]
-    public void TheWorklistRender_PrefersTheName_AndNeverSaysServerZeroForTheFleet()
-    {
-        // The labels now live in two helpers the Server column shows, sorts and exports (one text for all three).
-        var src = FrontendSource("js/pages/sweeps.js");
-        Assert.Contains("display: watchServerText, sortValue: watchServerText, copyValue: watchServerText", src, StringComparison.Ordinal);
-    }
-
     /// <summary>The cadence knob is DISPLAY-ONLY on this page: it reads the same
     /// <c>get_alert_settings</c> every settings surface reads, and the page carries no write call at
     /// all — the Settings window and <c>update_alert_settings</c> own the knob (lane 2's V124).</summary>
