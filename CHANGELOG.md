@@ -35,6 +35,7 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **Upgrading runs Darling store migration V418, and a rollback line is in `docs/darling/admin.md`** ([#13613])
 - **Upgrading runs Darling store migrations V419 and V421** ([#14039], [#14086])
 - **Upgrading runs Darling store migration V420, and a rollback line is in `docs/darling/admin.md`** ([#14048])
+- **Upgrading runs Darling store migration V422, and a rollback line is in `docs/darling/admin.md`** ([#14043])
 - **Upgrading moves the Lite database to schema version 99** ([#14048], [#14085], [#14137], [#14155])
 - **Stop the service yourself before an MSI upgrade from 3.16.0 or earlier when the store is large** ([#13894])
 - **The Severe Error alert now also covers severity 19** ([#14009])
@@ -54,6 +55,7 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **Mark the logins your AI agents use and see what they may do** ([#14039], [#14040], [#14085])
 - **Alerts about agent permissions** ([#14039], [#14048], [#14085])
 - **See what a marked agent login runs (Darling)** ([#14086])
+- **Get an alert when a SQL Server Agent alert fires (Darling)** ([#14043])
 - **Cloud metrics, events and state for SQL Server on Google Cloud, Azure SQL and Amazon RDS (Darling)** ([#13241], [#13243], [#13242])
 - **Google Cloud SQL and AlloyDB for PostgreSQL are supported** ([#13195], [#13213], [#13228], [#13239], [#13274])
 - **Azure HorizonDB clusters are supported** ([#13196])
@@ -127,7 +129,7 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **A failed read no longer leaves old figures on screen** ([#13501], [#13806], [#13846], [#13689])
 - **Rows stay when a read that only explains them fails** ([#13660])
 - **Availability groups that share a name are told apart** ([#13872], [#13882], [#13889], [#13907])
-- **Servers that share a display name are told apart** ([#14104], [#14110], [#14148], [#14156])
+- **Servers that share a display name are told apart** ([#14104], [#14110], [#14148], [#14156], [#14157])
 - **An availability group recovery closes the alert that was sent** ([#14114])
 - **Pile-up alerts for one statement in two databases** ([#13707], [#13710])
 - **A clear after a service restart closes what the alert opened before it** ([#13586])
@@ -10759,6 +10761,7 @@ Full entries: [docs/changelog/3.0.md](docs/changelog/3.0.md)
 [#14039]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14039
 [#14040]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14040
 [#14041]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14041
+[#14043]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14043
 [#14044]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14044
 [#14046]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14046
 [#14048]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14048
@@ -10789,4 +10792,5 @@ Full entries: [docs/changelog/3.0.md](docs/changelog/3.0.md)
 [#14148]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14148
 [#14155]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14155
 [#14156]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14156
+[#14157]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14157
 [#14161]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14161
