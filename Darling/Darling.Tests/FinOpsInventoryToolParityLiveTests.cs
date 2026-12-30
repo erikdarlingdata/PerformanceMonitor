@@ -180,6 +180,27 @@ public sealed class FinOpsInventoryToolParityLiveTests
         await InsertPropertiesAsync(c, id, Removed, now.AddHours(-8), "Standard Edition", "15.0.4000.1", 2, 4, 16384L, 1, 4, "Windows Server 2019", ct);
     }
 
+    /// <summary>#14157: a name two rows share cannot tell them apart, so each carries its connection key. A stopped server counts too.</summary>
+    [Fact]
+    public async Task Tool_TwoServersWithOneDisplayName_AnswerTheirConnectionKeys()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Cs), "Set DARLING_TEST_PG to run the live get_finops_inventory test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedAsync(Cs!, true, ct);
+        using (var c = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await c.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "SET search_path TO collect, config, public");
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET display_name = 'Sales Reporting' WHERE server_name IN ($1, $2)", Alpha, Beta);
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET display_name = 'Billing' WHERE server_name = $1", Gamma);
+        }
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var doc = JsonDocument.Parse(await DarlingMcpFinOpsInventoryTools.GetFinOpsInventory(postgres, "server_inventory", 50, cancellationToken: ct));
+        var names = doc.RootElement.GetProperty("servers").EnumerateArray().Select(s => s.GetProperty("server").GetString()).ToArray();
+        Assert.Equal(new[] { "Billing", Alpha, Beta }, names);
+    }
+
     [Fact]
     public async Task Tool_LeavesARemovedServerOutOfTheListAndTheTotal_UnlessIncludeRemoved()
     {
