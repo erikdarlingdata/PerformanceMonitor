@@ -18,8 +18,8 @@ vm.runInContext(
 );
 
 const fleet = [
-  { value: "sql2025", label: "SQL2025" },
-  { value: "sql2022", label: "SQL2022" },
+  { value: "sql2025", label: "SQL2025", name: "SQL2025" },
+  { value: "sql2022", label: "SQL2022", name: "SQL2022" },
 ];
 const seed = (id, variables, panelServer) => context.seedState(id, 24, variables, fleet, panelServer).server;
 const sv = (def) => [{ name: "server", dimension: "server", default: def }];
