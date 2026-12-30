@@ -26,6 +26,7 @@ namespace Darling.Tests;
 /// <c>initialize</c> returns, and holds every served write tool to a group, so a tool the arm starts serving that no group (and so no
 /// instructions text) covers fails here. The counts come from what the host served, not from the policy's helpers that write the text.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class DarlingMcpInstructionsChangeWindowToolsTests
 {
     private const string LegacyToken = "0123456789abcdef0123456789abcdef";

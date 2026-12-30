@@ -33,6 +33,7 @@ namespace Darling.Tests;
 /// PM_SERVED_TOOLS_CAPTURE set, the test writes the rows, the hashes and the pinned hashes in <see cref="ExpectedHashes"/>. The hashes are not
 /// asserted, because any description edit moves them.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class DarlingMcpServedToolsPerPolicyTests
 {
     private static readonly (string Name, DarlingMcpWritePolicy.Effective Policy, bool AgentMuteRules)[] Policies =

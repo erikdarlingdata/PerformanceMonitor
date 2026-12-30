@@ -32,6 +32,7 @@ namespace PerformanceMonitorLite.Tests;
 /// answer must be the one the shared rule gives. Lite has no server-admin setting, so the two values of that switch start
 /// the same host settings. No call reaches a tool body, so nothing reads or writes a store.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpGateParityLiteTests(McpGateParityLiteTests.Hosts hosts) : IClassFixture<McpGateParityLiteTests.Hosts>
 {
     /// <summary>One start: the service when the host accepted the configuration, and the client aimed at it.</summary>

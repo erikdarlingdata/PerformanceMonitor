@@ -59,6 +59,7 @@ namespace Darling.Tests;
 /// takes no parameters at all -- a static catalog description -- so it reproduces its #4198 size with no seeding.</para>
 /// </summary>
 [Collection("live-postgres")]
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpReadToolBudgetLiveTests
 {
     internal const string ServerName = "mcp-read-tool-budget";

@@ -989,6 +989,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, DateTime> _lastAgSyncBehindAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _agDatabaseSuspended = new(StringComparer.Ordinal);
 
+    private readonly OpenAlertServers _openAlertServers = new();
+
     /* #12342: distributed AG link alert state, keyed by the LINK (_dagLinkKeys), with no serverId, like the AG state above, so
        the authority can move between the global primary and the forwarder without re-baselining. */
     private readonly DagLinkKeys _dagLinkKeys = new();
