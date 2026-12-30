@@ -41,6 +41,6 @@ public sealed record RouteSecretAccess(
                 var saved = credentials.TrySaveCredential(key, "webhook", value);
                 return saved.Succeeded ? null : saved.Failure ?? "Windows Credential Manager refused it";
             },
-            key => credentials.DeleteCredential(key) || !credentials.CredentialExists(key));
+            key => credentials.TryDeleteCredential(key).Succeeded);
     }
 }
