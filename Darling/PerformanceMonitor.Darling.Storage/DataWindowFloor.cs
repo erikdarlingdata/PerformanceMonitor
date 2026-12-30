@@ -8,7 +8,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -122,6 +124,9 @@ public static class DataWindowFloor
         /// floored at the baseline window): the probe walks to the oldest row at or before the window's end instead.
         /// </summary>
         public int? RetentionDefaultDays { get; }
+
+        /// <summary>True when coverage starts at the server's oldest row, so the probe walks to it.</summary>
+        internal bool WalksToOldestRow => RetentionDefaultDays is null;
 
         /// <summary>The unqualified <c>collect.*</c> relation name.</summary>
         public string Relation { get; }
@@ -287,8 +292,10 @@ public static class DataWindowFloor
     /// <para>Each <see cref="Source.LowerBoundUtc"/> adds a naive UTC parameter after the scope's ($4 fleet, $5 otherwise).</para>
     /// <para><paramref name="perServer"/> (#7010) returns (server name, coverage start) rows, so a fleet panel reads once.</para>
     /// <para><paramref name="goodRunsOnly"/> (#13185) leaves failed runs out: they neither count a server nor start its coverage.</para>
+    /// <para><paramref name="firstLook"/> (#14090) ends each walk to the oldest row at a naive UTC parameter of its own, after the lower
+    /// bounds, and adds a last column: whether the answer is the one the open walk gives.</para>
     /// </summary>
-    public static string FloorSql(IReadOnlyList<Source> sources, Scope scope, bool perServer = false, bool goodRunsOnly = false)
+    public static string FloorSql(IReadOnlyList<Source> sources, Scope scope, bool perServer = false, bool goodRunsOnly = false, bool firstLook = false)
     {
         ArgumentNullException.ThrowIfNull(sources);
         if (sources.Count == 0)
@@ -307,8 +314,12 @@ public static class DataWindowFloor
         var schema = PgSchemaGenerator.CollectSchema;
         var goodRun = GoodRunClause(goodRunsOnly);
         var sql = new StringBuilder();
-        sql.Append(perServer ? "SELECT u.n, MIN(u.t)\nFROM\n(\n" : "SELECT MIN(u.t)\nFROM\n(\n");
+        /* u.q is the time a source's unread oldest row lies after: an answer at or before every one of them is the earliest. */
+        sql.Append(perServer ? "SELECT u.n, MIN(u.t)" : "SELECT MIN(u.t)")
+            .Append(firstLook ? ", COALESCE(MIN(u.t) <= MIN(u.q), MIN(u.q) IS NULL)" : string.Empty)
+            .Append("\nFROM\n(\n");
         var nextBoundParameter = scope == Scope.Fleet ? 4 : 5;
+        var nextLookParameter = nextBoundParameter + sources.Count(s => s.LowerBoundUtc is not null);
         for (var i = 0; i < sources.Count; i++)
         {
             var source = sources[i];
@@ -337,6 +348,8 @@ public static class DataWindowFloor
 
             string coverage;
             string? sparseEdge = null;
+            string? look = null;
+            string? lookWalk = null;
             if (source.RetentionDefaultDays is int days)
             {
                 /* The table's edge is the purge cutoff: the schedule's horizon is the purge's, as written (the
@@ -373,11 +386,31 @@ public static class DataWindowFloor
                     : runsInWindow is null
                         ? "s.created_date"
                         : $"CASE WHEN EXISTS (SELECT 1 {runsInWindow} AND c.rows_collected > 0) THEN $1 ELSE s.created_date END";
-                coverage = $"COALESCE((SELECT h.{time} FROM {schema}.{source.Relation} AS h WHERE h.server_id = s.server_id AND h.{time}{endBound}{walkLowerBound} ORDER BY h.{time} LIMIT 1), {fallback})";
+                if (firstLook)
+                {
+                    look = "$" + (nextLookParameter++).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    walkLowerBound += $" AND h.{time} <= {look}";
+                }
+
+                var walk = $"SELECT h.{time} FROM {schema}.{source.Relation} AS h WHERE h.server_id = s.server_id AND h.{time}{endBound}{walkLowerBound} ORDER BY h.{time} LIMIT 1";
+                lookWalk = firstLook ? walk : null;
+                coverage = $"COALESCE({(firstLook ? "e.t" : $"({walk})")}, {fallback})";
             }
 
             var oldestRow = source.RowsRelation is null ? string.Empty : ", o.t";
-            sql.Append(perServer ? "    SELECT s.server_name AS n, LEAST(" : "    SELECT LEAST(").Append(coverage).Append(", w.t").Append(oldestRow).Append(") AS t\n");
+            var start = $"LEAST({coverage}, w.t{oldestRow})";
+            sql.Append(perServer ? "    SELECT s.server_name AS n, " : "    SELECT ");
+            if (look is not null)
+            {
+                /* No row up to the look's end leaves the oldest row unread: after that end when the window holds a row, else unknown. */
+                var unread = $"e.t IS NULL AND {look} < $1";
+                sql.Append($"CASE WHEN {unread} THEN NULL ELSE {start} END AS t, CASE WHEN {unread} THEN CASE WHEN w.t IS NULL THEN '-infinity'::timestamp ELSE {look} END END AS q\n");
+            }
+            else
+            {
+                sql.Append(start).Append(firstLook ? " AS t, NULL::timestamp AS q\n" : " AS t\n");
+            }
+
             sql.Append("    FROM ").Append(schema).Append(".servers AS s\n");
             sql.Append("    LEFT JOIN LATERAL\n");
             sql.Append("    (\n");
@@ -416,6 +449,11 @@ public static class DataWindowFloor
             sql.Append("        ORDER BY f.").Append(time).Append('\n');
             sql.Append("        LIMIT 1\n");
             sql.Append("    ) AS w ON TRUE\n");
+            if (lookWalk is not null)
+            {
+                sql.Append("    LEFT JOIN LATERAL (").Append(lookWalk).Append(") AS e (t) ON TRUE\n");
+            }
+
             if (source.RowsRelation is { } rows)
             {
                 /* #12880: not bounded by the purge edge, so a row still there is never older than the start. One index descent per chunk. */
@@ -617,17 +655,10 @@ public static class DataWindowFloor
         ArgumentNullException.ThrowIfNull(postgres);
 
         var scoped = serverNames is { Count: > 0 };
-        await using var command = postgres.CreateCommand(FloorSql(sources, scoped ? Scope.ServerNames : Scope.Fleet, goodRunsOnly: goodRunsOnly));
-        command.CommandTimeout = commandTimeoutSeconds;
-        AddWindow(command, startUtc, endUtc);
-        if (scoped)
-        {
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = serverNames!.ToArray() });
-        }
-
-        AddLowerBounds(command, sources);
-
-        return CoverageWithin(await command.ExecuteScalarAsync(cancellationToken), endUtc);
+        var rows = await ReadStartsAsync(
+            postgres, sources, scoped ? Scope.ServerNames : Scope.Fleet, scoped ? serverNames!.ToArray() : null, startUtc, endUtc,
+            commandTimeoutSeconds, perServer: false, goodRunsOnly, cancellationToken);
+        return CoverageWithin(rows[0].Start, endUtc);
     }
 
     /// <summary>
@@ -641,16 +672,11 @@ public static class DataWindowFloor
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
-        await using var command = postgres.CreateCommand(FloorSql(sources, Scope.Fleet, perServer: true));
-        command.CommandTimeout = commandTimeoutSeconds;
-        AddWindow(command, startUtc, endUtc);
-        AddLowerBounds(command, sources);
-
         var floors = new Dictionary<string, DateTime?>(StringComparer.Ordinal);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        foreach (var (name, start) in await ReadStartsAsync(
+            postgres, sources, Scope.Fleet, null, startUtc, endUtc, commandTimeoutSeconds, perServer: true, goodRunsOnly: false, cancellationToken))
         {
-            floors[reader.GetString(0)] = CoverageWithin(reader.IsDBNull(1) ? null : reader.GetValue(1), endUtc);
+            floors[name!] = CoverageWithin(start, endUtc);
         }
 
         return floors;
@@ -701,14 +727,164 @@ public static class DataWindowFloor
         NpgsqlDataSource postgres, IReadOnlyList<Source> sources, int serverId, DateTime startUtc, DateTime endUtc,
         int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        await using var command = postgres.CreateCommand(FloorSql(sources, Scope.ServerId));
-        command.CommandTimeout = commandTimeoutSeconds;
-        AddWindow(command, startUtc, endUtc);
-        command.Parameters.AddWithValue(serverId);
-        AddLowerBounds(command, sources);
-
-        return CoverageWithin(await command.ExecuteScalarAsync(cancellationToken), endUtc);
+        var rows = await ReadStartsAsync(
+            postgres, sources, Scope.ServerId, serverId, startUtc, endUtc, commandTimeoutSeconds, perServer: false, goodRunsOnly: false, cancellationToken);
+        return CoverageWithin(rows[0].Start, endUtc);
     }
+
+    /// <summary>
+    /// #14090: runs <see cref="FloorSql"/>. An open walk to the oldest row makes the planner take every chunk, so a source that walks is
+    /// first read up to a bound just past its oldest chunk. The open walk runs only when that look does not prove the answer.
+    /// </summary>
+    private static async Task<List<(string? Name, object? Start)>> ReadStartsAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<Source> sources, Scope scope, object? servers, DateTime startUtc, DateTime endUtc,
+        int commandTimeoutSeconds, bool perServer, bool goodRunsOnly, CancellationToken cancellationToken)
+    {
+        var clock = Stopwatch.StartNew();
+        int SecondsLeft() => commandTimeoutSeconds <= 0 ? commandTimeoutSeconds : Math.Max(1, commandTimeoutSeconds - (int)clock.Elapsed.TotalSeconds);
+
+        if (await LookEndsAsync(postgres, sources, scope, servers, startUtc, endUtc, perServer, SecondsLeft, cancellationToken) is { } lookEnds)
+        {
+            var (rows, proven) = await RunAsync(lookEnds);
+            if (proven)
+            {
+                return rows;
+            }
+        }
+
+        return (await RunAsync(null)).Rows;
+
+        async Task<(List<(string? Name, object? Start)> Rows, bool Proven)> RunAsync(List<DateTime>? ends)
+        {
+            await using var command = postgres.CreateCommand(FloorSql(sources, scope, perServer, goodRunsOnly, firstLook: ends is not null));
+            command.CommandTimeout = SecondsLeft();
+            AddWindow(command, startUtc, endUtc);
+            if (servers is not null)
+            {
+                command.Parameters.AddWithValue(servers);
+            }
+
+            AddLowerBounds(command, sources);
+            foreach (var end in ends ?? [])
+            {
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            }
+
+            var rows = new List<(string? Name, object? Start)>();
+            var proven = true;
+            var at = perServer ? 1 : 0;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                rows.Add((perServer ? reader.GetString(0) : null, reader.IsDBNull(at) ? null : reader.GetValue(at)));
+                proven &= ends is null || reader.GetBoolean(at + 1);
+            }
+
+            return (rows, proven);
+        }
+    }
+
+    /* The stores seen with TimescaleDB, so the catalog is asked for once per data source. */
+    private static readonly ConditionalWeakTable<NpgsqlDataSource, object> s_chunkedStores = new();
+
+    /// <summary>
+    /// Where the first look at each walking source ends, in source order: past its oldest chunk, and a day past the servers' first
+    /// collection and the source's own lower bound. Null when no look would leave out a chunk before the window.
+    /// </summary>
+    private static async Task<List<DateTime>?> LookEndsAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<Source> sources, Scope scope, object? servers, DateTime startUtc, DateTime endUtc,
+        bool perServer, Func<int> secondsLeft, CancellationToken cancellationToken)
+    {
+        var walks = sources.Where(s => s.WalksToOldestRow).ToArray();
+        if (walks.Length == 0)
+        {
+            return null;
+        }
+
+        if (!s_chunkedStores.TryGetValue(postgres, out _))
+        {
+            await using var ask = postgres.CreateCommand("SELECT to_regclass('_timescaledb_catalog.dimension_slice') IS NOT NULL");
+            ask.CommandTimeout = secondsLeft();
+            if (await ask.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                return null;
+            }
+
+            s_chunkedStores.AddOrUpdate(postgres, postgres.GetType());
+        }
+
+        await using var command = postgres.CreateCommand(LookEndSql(scope, perServer));
+        command.CommandTimeout = secondsLeft();
+        command.Parameters.AddWithValue(walks.Select(s => s.Relation).ToArray());
+        if (servers is not null)
+        {
+            command.Parameters.AddWithValue(servers);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
+        {
+            return null;
+        }
+
+        var added = reader.GetDateTime(0).AddDays(1);
+        var chunkEnds = reader.GetFieldValue<DateTime?[]>(1);
+        var ends = new List<DateTime>(walks.Length);
+        var bounded = false;
+        for (var i = 0; i < walks.Length; i++)
+        {
+            var end = endUtc;
+            if (chunkEnds[i] is { } chunkEnd)
+            {
+                var look = chunkEnd.AddMicroseconds(-1);
+                look = added > look ? added : look;
+                look = walks[i].LowerBoundUtc is { } lower && lower.AddDays(1) > look ? lower.AddDays(1) : look;
+                if (look < startUtc)
+                {
+                    end = look;
+                    bounded = true;
+                }
+            }
+
+            ends.Add(end);
+        }
+
+        return bounded ? ends : null;
+    }
+
+    /// <summary>
+    /// #14090: $1 the walking relations, $2 the scope's servers when given. The first collection (the last server's when each server gets
+    /// an answer) and the end of each relation's oldest chunk, null for one with no chunk. A rollup's chunks belong to its materialization.
+    /// </summary>
+    internal static string LookEndSql(Scope scope, bool perServer) =>
+        $@"SELECT {(perServer ? "MAX" : "MIN")}(s.created_date), ARRAY
+(
+    SELECT
+    (
+        SELECT 'epoch'::timestamp + ds.range_end * interval '1 microsecond'
+        FROM _timescaledb_catalog.dimension AS d
+        JOIN _timescaledb_catalog.dimension_slice AS ds ON ds.dimension_id = d.id
+        WHERE d.interval_length IS NOT NULL
+        AND   d.hypertable_id = COALESCE
+        (
+            (SELECT a.mat_hypertable_id FROM _timescaledb_catalog.continuous_agg AS a WHERE a.user_view_schema = '{PgSchemaGenerator.CollectSchema}' AND a.user_view_name = r.name),
+            (SELECT t.id FROM _timescaledb_catalog.hypertable AS t WHERE t.schema_name = '{PgSchemaGenerator.CollectSchema}' AND t.table_name = r.name)
+        )
+        ORDER BY ds.range_end
+        LIMIT 1
+    )
+    FROM unnest($1::text[]) WITH ORDINALITY AS r (name, n)
+    ORDER BY r.n
+)
+FROM {PgSchemaGenerator.CollectSchema}.servers AS s"
+        + scope switch
+        {
+            Scope.ServerNames => "
+WHERE s.server_name = ANY($2)",
+            Scope.ServerId => "
+WHERE s.server_id = $2",
+            _ => string.Empty,
+        };
 
     /// <summary>#13303: one part of a panel whose collector asks a provider that keeps a history, so its first run that read the part reaches back.</summary>
     /// <param name="Panel">The name the answer is filed under, one look for each.</param>
