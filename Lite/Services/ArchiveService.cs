@@ -246,6 +246,7 @@ public class ArchiveService
                                           and rebuilt, so they are not kept.
          notification_routes            : user choice (#5750), PK route_id; the destinations are in Credential Manager,
                                           keyed by route id, so restoring the rows verbatim keeps them wired.
+         notification_route_key_leftovers : names of Credential Manager keys still to be deleted (#14137), PK key_name.
          investigation_requests / _request_alerts / _reports / _report_corrections / _journal / investigation_notes /
          agent_environment_profiles : Level 1 investigations (#5820). The requests are what the route limits count
                                           and the journal holds the once keys, so an empty pair would reopen and
@@ -275,6 +276,7 @@ public class ArchiveService
         "server_tags",
         "server_tag_map",
         "notification_routes",
+        "notification_route_key_leftovers",
         "query_tags",
         "query_tag_assignments",
         "query_tag_rules",

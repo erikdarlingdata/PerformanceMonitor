@@ -319,7 +319,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
     [
         "config_mute_rules", "dismissed_archive_alerts", "config_edge_trigger_watermarks",
         "config_incident_occurrences", "config_alert_persistence_state", "config_database_state_expected",
-        "collector_state", "analysis_muted", "server_tags", "server_tag_map", "notification_routes",
+        "collector_state", "analysis_muted", "server_tags", "server_tag_map", "notification_routes", "notification_route_key_leftovers",
         "investigation_requests", "investigation_request_alerts", "investigation_reports", "investigation_journal",
         "investigation_notes", "agent_environment_profiles",
         "agent_identities", "agent_permission_changes", "agent_alert_marks"
@@ -339,6 +339,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         ["server_tags"] = 1,
         ["server_tag_map"] = 1,
         ["notification_routes"] = 1,
+        ["notification_route_key_leftovers"] = 1,
         ["investigation_requests"] = 1,
         ["investigation_request_alerts"] = 1,
         ["investigation_reports"] = 1,
@@ -366,6 +367,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         "INSERT INTO server_tags (id, name, parent_id, sort_order, colour) VALUES (7, 'Prod', NULL, 3, '#ff0000')",
         "INSERT INTO server_tag_map (server_id, tag_id) VALUES (1, 7)",
         "INSERT INTO notification_routes (route_id, metric_match, scope_tag_id, teams_set, smtp_recipients, enabled) VALUES (3, '*', 7, true, 'ops@example.test', true)",
+        "INSERT INTO notification_route_key_leftovers (key_name, route_id) VALUES ('NotificationRoute_3_Teams_g1', 3)",
         .. InvestigationSeed
     ]);
 
@@ -388,6 +390,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM server_tags WHERE id = 7 AND name = 'Prod' AND sort_order = 3 AND colour = '#ff0000'"));
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM server_tag_map WHERE server_id = 1 AND tag_id = 7"));
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM notification_routes WHERE route_id = 3 AND metric_match = '*' AND scope_tag_id = 7 AND teams_set AND smtp_recipients = 'ops@example.test'"));
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM notification_route_key_leftovers WHERE key_name = 'NotificationRoute_3_Teams_g1' AND route_id = 3"));
     }
 
     private void AssertNoRestoreMarkerOrPreserveDirectory()

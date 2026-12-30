@@ -136,6 +136,38 @@ public sealed class NotificationRouteStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task AV97Database_GainsTheLeftoversTable_AndKeepsItsRoutes()
+    {
+        var dbPath = Path.Combine(_tempDir, "v97.duckdb");
+        using (var first = new DuckDbInitializer(dbPath))
+        {
+            await first.InitializeAsync();
+        }
+
+        using (var conn = new DuckDBConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync();
+            await ExecAsync(conn, "INSERT INTO notification_routes (route_id, metric_match, teams_set, teams_secret_gen) VALUES (1, 'High CPU', true, 'g1')");
+            await ExecAsync(conn, "DROP TABLE notification_route_key_leftovers");
+            await ExecAsync(conn, "DELETE FROM schema_version");
+            await ExecAsync(conn, "INSERT INTO schema_version (version) VALUES (97)");
+        }
+
+        using (var upgraded = new DuckDbInitializer(dbPath))
+        {
+            await upgraded.InitializeAsync();
+        }
+
+        using (var conn = new DuckDBConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync();
+            Assert.Equal((long)DuckDbInitializer.CurrentSchemaVersion, Convert.ToInt64(await ScalarAsync(conn, "SELECT MAX(version) FROM schema_version")));
+            Assert.Equal(0L, Convert.ToInt64(await ScalarAsync(conn, "SELECT COUNT(*) FROM notification_route_key_leftovers")));
+            Assert.Equal(1L, Convert.ToInt64(await ScalarAsync(conn, "SELECT COUNT(*) FROM notification_routes WHERE teams_secret_gen = 'g1'")));
+        }
+    }
+
+    [Fact]
     public async Task TheTableItself_RefusesBothScopes_AndAFleetWideStar_AndTheStoreRefusesThemFirst()
     {
         using var conn = new DuckDBConnection($"Data Source={_dbPath}");
