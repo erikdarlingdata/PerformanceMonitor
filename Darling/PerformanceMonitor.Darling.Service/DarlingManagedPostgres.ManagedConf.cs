@@ -260,7 +260,7 @@ public sealed partial class DarlingManagedPostgres
         string binDirectory, string dataDirectory, CancellationToken cancellationToken)
     {
         var postgresExe = Path.Combine(binDirectory, "postgres.exe");
-        var (exitCode, output) = await RunToolAsync(
+        var (exitCode, output) = await RunBootstrapToolAsync(
             postgresExe, $"-C shared_buffers -D \"{dataDirectory}\"", s_confValidateTimeout, cancellationToken);
         return (exitCode == 0, output);
     }

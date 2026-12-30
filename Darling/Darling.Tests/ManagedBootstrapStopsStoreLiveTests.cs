@@ -43,9 +43,13 @@ public sealed class ManagedBootstrapStopsStoreLiveTests
     [Fact]
     public Task AHealthyBootstrap_KeepsTheStoreRunning_UntilTheServiceStops_Gated() => RunAsync(cancel: false, healthy: true);
 
+    /* #14080: another program holds a DLL of the bundled PostgreSQL when the service starts, and lets it go. */
+    [Fact]
+    public Task AHeldRuntimeFile_IsWaitedOut_AndTheStoreComesUp_Gated() => RunAsync(cancel: false, healthy: true, holdRuntimeFile: true);
+
     private static Task RunAsync(bool cancel) => RunAsync(cancel, healthy: false);
 
-    private static async Task RunAsync(bool cancel, bool healthy)
+    private static async Task RunAsync(bool cancel, bool healthy, bool holdRuntimeFile = false)
     {
         var runtimeRoot = Environment.GetEnvironmentVariable("DARLING_TEST_PGRUNTIME");
         Assert.SkipWhen(string.IsNullOrWhiteSpace(runtimeRoot), RuntimeGateMessage);
@@ -59,8 +63,23 @@ public sealed class ManagedBootstrapStopsStoreLiveTests
         var configPath = Path.Combine(root, "darling.json");
         var previousConfig = Environment.GetEnvironmentVariable("DARLING_CONFIG");
         DarlingManagedPostgres? cluster = null;
+        FileStream? held = null;
+        var sawHeldFile = false;
         try
         {
+            if (holdRuntimeFile)
+            {
+                /* A copy, because other test classes run the shared runtime at the same time. */
+                var copy = Path.Combine(root, "runtime");
+                foreach (var part in new[] { "bin", "lib", "share" })
+                {
+                    CopyDirectory(Path.Combine(runtimeRoot!, "pgsql", part), Path.Combine(copy, "pgsql", part));
+                }
+
+                runtimeRoot = copy;
+                held = new FileStream(Path.Combine(copy, "pgsql", "bin", "libpq.dll"), FileMode.Open, FileAccess.Read, FileShare.None);
+            }
+
             await File.WriteAllTextAsync(
                 configPath,
                 "{ \"postgres\": { \"managed\": true, \"port\": " + port + ", \"dataDirectory\": \""
@@ -77,6 +96,16 @@ public sealed class ManagedBootstrapStopsStoreLiveTests
             {
                 if (healthy)
                 {
+                    if (message.StartsWith("Managed Postgres bootstrap failed, retrying", StringComparison.Ordinal))
+                    {
+                        sawHeldFile |= message.Contains("STATUS_SHARING_VIOLATION", StringComparison.Ordinal);
+                        held?.Dispose();
+                    }
+                    else if (message.StartsWith("Managed Postgres bootstrap failed", StringComparison.Ordinal))
+                    {
+                        storeReady.TrySetException(new InvalidOperationException(message));
+                    }
+
                     /* Logged by the collection loop once the store's migrations ran. */
                     if (message.StartsWith("Postgres store ready", StringComparison.Ordinal))
                     {
@@ -116,6 +145,7 @@ public sealed class ManagedBootstrapStopsStoreLiveTests
             if (healthy)
             {
                 await storeReady.Task.WaitAsync(TimeSpan.FromMinutes(5), TestContext.Current.CancellationToken);
+                Assert.Equal(holdRuntimeFile, sawHeldFile);
                 Assert.NotNull(cluster);
                 Assert.True(cluster!.StartedByThisProcess, "the healthy bootstrap did not leave the started store owned by this process");
                 Assert.True(File.Exists(Path.Combine(dataDirectory, "postmaster.pid")), "the store was stopped while the service was healthy");
@@ -143,6 +173,7 @@ public sealed class ManagedBootstrapStopsStoreLiveTests
         finally
         {
             Environment.SetEnvironmentVariable("DARLING_CONFIG", previousConfig);
+            held?.Dispose();
             if (cluster is not null)
             {
                 await cluster.StopIfStartedByThisProcessAsync();
@@ -155,6 +186,20 @@ public sealed class ManagedBootstrapStopsStoreLiveTests
             catch (IOException)
             {
             }
+        }
+    }
+
+    private static void CopyDirectory(string source, string target)
+    {
+        Directory.CreateDirectory(target);
+        foreach (var directory in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
+        {
+            Directory.CreateDirectory(Path.Combine(target, Path.GetRelativePath(source, directory)));
+        }
+
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            File.Copy(file, Path.Combine(target, Path.GetRelativePath(source, file)));
         }
     }
 

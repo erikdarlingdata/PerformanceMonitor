@@ -11,8 +11,8 @@ using System;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// <c>pg_ctl start</c> failed and left no postmaster (#14080). <see cref="MayPass"/> is false when the bundled programs cannot
-/// load or a runtime update is unfinished, which no later start repairs.
+/// A bundled PostgreSQL program failed on the way to a running store (#14080). <see cref="MayPass"/> is false when the bundled
+/// programs cannot load or a runtime update is unfinished, which no later start repairs.
 /// </summary>
 internal sealed class ManagedStoreStartException(string message, bool mayPass) : InvalidOperationException(message)
 {
