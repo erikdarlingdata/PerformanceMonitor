@@ -23,11 +23,11 @@ export const APPLY_ALL_CONFIRM = "Reset EVERY server to the fleet-wide default s
 export const RESET_CONFIRM = "Replace the current values with the built-in default frequencies and retention, and clear every run time?";
 export const RESET_SERVER_CONFIRM = "Remove this server's schedule overrides and run times, so it follows the all-servers schedule?";
 
-/* The text each server has in the pickers, by server_name. A server that left the list keeps the last one it had. */
+/* The text each server has in the pickers, by its writeName. A server that left the list keeps the last one it had. */
 const labels = new Map();
 const labelOf = (server) => labels.get(server) || server;
 
-/* The chosen server (its server_name) and scope, the filters, and the edits not yet saved. Module scope, so the 60 s redraw keeps them.
+/* The chosen server (its writeName) and scope, the filters, and the edits not yet saved. Module scope, so the 60 s redraw keeps them.
    A draft belongs to its `server`: `server` changes only when the draft is empty (#13423). */
 const states = { server: "", draft: new Map(), writing: 0, stale: false };
 const schedules = { server: "", find: "", disabledOnly: false, draft: new Map(), writing: 0, stale: false };
@@ -61,9 +61,10 @@ function serverToDraw(state, servers, fallback) {
   return state.server !== "" && stays ? state.server : fallback;
 }
 
-/* The picker's servers as [server_name, text], with the one drawn even when the list lacks it. */
+/* The picker's servers as [name, text], with the one drawn even when the list lacks it. */
 const pickerOptions = (servers, server) =>
-  (server === "" || servers.names.includes(server) ? servers.names : [server, ...servers.names]).map((n) => [n, labelOf(n)]);
+  distinctLabels((server === "" || servers.names.includes(server) ? servers.names : [server, ...servers.names])
+    .map((n) => ({ value: n, label: labelOf(n) }))).map((o) => [o.value, o.label]);
 
 /* Says why the server drawn may not be in the list, or null. */
 function serverListStrip(servers, server) {
@@ -120,14 +121,21 @@ async function redraw(state, repaint) {
   if (state.message && state.message.isError) showRefusal(state.shown);
 }
 
-/* `names` holds each server's server_name, in the order of the texts `labels` has for them. */
+/* The name a write resolves to `server`: its server_name, or its display name when another server shows that server_name as its own
+   (a write refuses a name that fits two servers). */
+function writeName(server, list) {
+  const taken = (name) => list.some((s) => s !== server && [s.server_name, s.display_name].some((n) => String(n || "").toLowerCase() === String(name || "").toLowerCase()));
+  return server.server_name && !(taken(server.server_name) && server.display_name && !taken(server.display_name)) ? server.server_name : server.display_name;
+}
+
+/* `names` holds each server's writeName, in the order of the texts `labels` has for them. */
 async function serverNames() {
   const res = await readTool("list_servers", {});
   if (res.kind !== "data") {
     return { error: res.kind === "error" ? res.message : null, expired: res.kind === "auth" ? res : null, failed: res.kind !== "empty", names: [] };
   }
   const list = Array.isArray(res.data) ? res.data : res.data.servers || [];
-  const options = distinctLabels(list.map((s) => ({ value: s.server_name || s.display_name, label: s.display_name || s.server_name })).filter((o) => o.value));
+  const options = distinctLabels(list.map((s) => ({ value: writeName(s, list), label: s.display_name || s.server_name, address: s.server_name })).filter((o) => o.value));
   for (const o of options) labels.set(o.value, o.label);
   return { names: options.sort((a, b) => a.label.localeCompare(b.label)).map((o) => o.value) };
 }

@@ -601,8 +601,10 @@ function savedServerScope(variables, fleet) {
   if (!wanted) return "All";
   const names = [];
   for (const want of wanted) {
-    const o = (fleet || []).find((x) => x.value === want || x.label === want);
-    if (o && !names.includes(o.value)) names.push(o.value);
+    /* A display name that two servers share is both of them. */
+    const stored = (fleet || []).filter((x) => x.value === want);
+    const found = stored.length ? stored : (fleet || []).filter((x) => x.name === want);
+    for (const o of found) if (!names.includes(o.value)) names.push(o.value);
   }
   return names.length ? names : "All";
 }
@@ -643,7 +645,7 @@ function panelFilterName(panels) {
 function panelFilterServer(panels, fleet) {
   const name = panelFilterName(panels);
   if (name === null) return null;
-  const o = (fleet || []).find((x) => String(x.value).toLowerCase() === name || String(x.label).toLowerCase() === name);
+  const o = (fleet || []).find((x) => String(x.value).toLowerCase() === name || String(x.name).toLowerCase() === name);
   return o ? { value: o.value, label: o.label } : null;
 }
 
@@ -1271,7 +1273,7 @@ function backToViews() {
 function fleetOptions(fleetRes) {
   if (!fleetRes || fleetRes.kind !== "data" || !fleetRes.data) return [];
   return distinctLabels(orderServers(fleetRes.data.cards || [])
-    .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name }))
+    .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name, name: c.display_name }))
     .filter((o) => o.value));
 }
 
