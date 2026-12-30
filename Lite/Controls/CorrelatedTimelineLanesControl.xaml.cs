@@ -507,8 +507,30 @@ public partial class CorrelatedTimelineLanesControl : UserControl
         var watched = await Task.Run(async () => collectorName is null
             ? await LiteBlockingLaneDataStart.JudgeAsync(_dataService!, _serverId, startUtc, endUtc, zone, overRows: false)
             : await _dataService!.JudgeWatchedRangeAsync(_serverId, collectorName, startUtc, endUtc, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss")));
+        var sentence = watched?.Sentence;
+        if (sentence is null && collectorName is null && !cancel.IsCancellationRequested)
+            sentence = await BlockingLaneLossSentenceAsync(EmptySentence(chart), startUtc, endUtc, zone);
         if (!cancel.IsCancellationRequested)
-            ShowUnwatchedLane(chart, watched?.Sentence);
+            ShowUnwatchedLane(chart, sentence);
+    }
+
+    /// <summary>The empty blocking lane's sentence when either capture session it draws lost events, else null. A failed read is logged and gives null (#14176).</summary>
+    private async Task<string?> BlockingLaneLossSentenceAsync(string ownText, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone)
+    {
+        try
+        {
+            var loss = await Task.Run(async () => RingBufferLossAnswer.Combine(
+                await _dataService!.GetLossRunsInWindowAsync(_serverId, "blocked_process_report", startUtc, endUtc),
+                await _dataService!.GetLossRunsInWindowAsync(_serverId, "deadlocks", startUtc, endUtc)));
+            return loss is { } window
+                ? RingBufferLossAnswer.EmptyText(ownText, window, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"))
+                : null;
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Warn("CorrelatedLanes", $"The blocking lane's lost-events read failed: {ex.Message}");
+            return null;
+        }
     }
 
     internal void UpdateBlockingLane(List<(double Time, double Value)> blockingData,
@@ -895,7 +917,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     /// <summary>The sentence an empty lane shows, the one the other charts use.</summary>
     private string EmptySentence(ScottPlot.WPF.WpfPlot chart) => $"No {LaneName(chart)} data in this window";
 
-    /// <summary>The empty lanes whose range was not watched, with the whole sentence each one shows (#13021).</summary>
+    /// <summary>The empty lanes whose range was not watched or lost events, with the whole sentence each one shows (#13021).</summary>
     private readonly Dictionary<ScottPlot.WPF.WpfPlot, (ScottPlot.Plottables.Annotation Note, string Sentence)> _unwatchedLanes = [];
 
     /// <summary>Puts <paramref name="unwatched"/> in place of the lane's empty sentence. Null keeps the empty sentence (#13021).</summary>
@@ -905,7 +927,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             return;
 
         note.LabelFontSize = UnwatchedFontSize;
-        _unwatchedLanes[chart] = (note, unwatched);
+        _unwatchedLanes[chart] = (note, CollectorWords.InWords(unwatched));
         WrapUnwatchedLane(chart);
     }
 

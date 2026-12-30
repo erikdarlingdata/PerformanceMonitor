@@ -101,6 +101,80 @@ CROSS JOIN LATERAL
     }
 }
 
+/// <summary>#14176: the newest run's note of the ring-buffer collectors. The fleet aggregate keeps only the partial-database-failure note, so a
+/// loss or a cut-off buffer that bands WARNING on the server's own tab is read here, for the rows that would else band HEALTHY.</summary>
+public static class CollectorNewestNotes
+{
+    private static readonly HashSet<string> RingBufferCollectors = new(StringComparer.Ordinal)
+    {
+        AttentionCollector.Instance.Name, BlockedProcessReportCollector.Instance.Name, DeadlocksCollector.Instance.Name,
+        LongQueryCompletionsCollector.Instance.Name, SystemHealthEventsCollector.Instance.Name,
+    };
+
+    /// <summary>One row per requested pair whose newest run succeeded with a note. $1 server ids and $2 collector names (parallel arrays),
+    /// $3 the window start (naive UTC). A keyed index walk per pair, with LIMIT 1.</summary>
+    public const string NewestNoteSql = @"
+SELECT p.server_id,
+       p.collector_name,
+       n.error_message
+FROM unnest($1::integer[], $2::text[]) AS p(server_id, collector_name)
+CROSS JOIN LATERAL
+(
+    SELECT v.status,
+           v.error_message
+    FROM v_collection_log v
+    WHERE v.server_id = p.server_id
+    AND   v.collector_name = p.collector_name
+    AND   v.collection_time >= $3
+    ORDER BY v.collection_time DESC, v.log_id DESC
+    LIMIT 1
+) n
+WHERE n.status = 'SUCCESS'
+AND   n.error_message IS NOT NULL";
+
+    /// <summary>Whether the newest note could change this row's band.</summary>
+    public static bool CouldChangeBand(string collectorName, string healthStatus) =>
+        healthStatus == CollectorHealthClassifier.Healthy && RingBufferCollectors.Contains(collectorName);
+
+    /// <summary>The note of each pair. Without a pair the store is not touched.</summary>
+    public static async Task<Dictionary<(int ServerId, string CollectorName), string>> ReadAsync(
+        Func<NpgsqlCommand> createCommand,
+        IReadOnlyList<(int ServerId, string CollectorName)> pairs,
+        DateTime windowStart,
+        int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(createCommand);
+        ArgumentNullException.ThrowIfNull(pairs);
+        var notes = new Dictionary<(int ServerId, string CollectorName), string>();
+        if (pairs.Count == 0)
+        {
+            return notes;
+        }
+
+        var serverIds = new int[pairs.Count];
+        var collectors = new string[pairs.Count];
+        for (var i = 0; i < pairs.Count; i++)
+        {
+            (serverIds[i], collectors[i]) = pairs[i];
+        }
+
+        await using var command = createCommand();
+        command.CommandText = NewestNoteSql;
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = collectors });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified) });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            notes[(reader.GetInt32(0), reader.GetString(1))] = reader.GetString(2);
+        }
+
+        return notes;
+    }
+}
+
 /// <summary>#13938: the two follow-ups of a fleet health read, the streaks (<see cref="CollectorTrailingRuns"/>) and the quiet runs
 /// (<see cref="CollectorObservedQuietRuns"/>), in one trip. Neither needs the other's answer.</summary>
 public static class CollectorNewestRuns

@@ -1118,6 +1118,22 @@ LIMIT 1";
         }
 
         SetObservedQuietRuns(byServer, quietGaps);
+
+        var notes = await CollectorNewestNotes.ReadAsync(
+            connection.CreateCommand,
+            [.. byServer.SelectMany(s => s.Value
+                .Where(r => CollectorNewestNotes.CouldChangeBand(r.CollectorName, r.HealthStatus)).Select(r => (s.Key, r.CollectorName)))],
+            windowStart, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        foreach (var (serverId, serverRows) in byServer)
+        {
+            foreach (var r in serverRows)
+            {
+                if (notes.TryGetValue((serverId, r.CollectorName), out var note))
+                {
+                    r.LatestRunNote = note;
+                }
+            }
+        }
     }
 
     /// <summary>Maps one row of <see cref="FleetCollectionHealthByServerSql"/> or its composed twin (ordinals 0-13) to a

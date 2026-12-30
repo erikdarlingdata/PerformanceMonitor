@@ -2497,6 +2497,18 @@ FROM (
         }
 
         SetObservedQuietRuns(rows, quietGaps);
+
+        var notes = await CollectorNewestNotes.ReadAsync(
+            () => postgres.CreateCommand(),
+            [.. rows.Where(r => CollectorNewestNotes.CouldChangeBand(r.Health.CollectorName, r.Health.HealthStatus)).Select(r => (r.ServerId, r.Health.CollectorName))],
+            windowStart, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        foreach (var (serverId, h) in rows)
+        {
+            if (notes.TryGetValue((serverId, h.CollectorName), out var note))
+            {
+                h.LatestRunNote = note;
+            }
+        }
     }
 
     /// <summary>#7242: sets the exact quiet-run counts on rows that need them. The aggregate's elapsed/cadence estimate

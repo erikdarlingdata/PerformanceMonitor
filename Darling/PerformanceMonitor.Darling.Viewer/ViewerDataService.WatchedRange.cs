@@ -91,14 +91,28 @@ public sealed partial class ViewerDataService
     /// A failed read is logged and gives null.
     /// </summary>
     internal async Task<string?> LossSentenceAsync(
-        int serverId, string collectorName, string ownText, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime)
+        int serverId, string collectorName, string ownText, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
+        await LossAsync(serverId, collectorName, startUtc, endUtc) is { } window ? RingBufferLossAnswer.EmptyText(ownText, window, formatTime) : null;
+
+    /// <summary>
+    /// <see cref="LossSentenceAsync"/> for the empty Overview Blocking lane, which draws both capture sessions: one sentence for the losses
+    /// of the two (#14176).
+    /// </summary>
+    internal async Task<string?> BlockingLaneLossSentenceAsync(
+        int serverId, string ownText, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
+        RingBufferLossAnswer.Combine(
+            await LossAsync(serverId, "blocked_process_report", startUtc, endUtc),
+            await LossAsync(serverId, "deadlocks", startUtc, endUtc)) is { } window
+            ? RingBufferLossAnswer.EmptyText(ownText, window, formatTime)
+            : null;
+
+    private async Task<RingBufferLossNote.LossWindow?> LossAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
     {
         var cancel = ViewerReadScope.Effective(default);
         try
         {
-            var loss = await CollectorLossReader.ReadAsync(
+            return await CollectorLossReader.ReadAsync(
                 _dataSource, serverId, collectorName, startUtc, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancel);
-            return loss is { } window ? RingBufferLossAnswer.EmptyText(ownText, window, formatTime) : null;
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancel.IsCancellationRequested))
         {
