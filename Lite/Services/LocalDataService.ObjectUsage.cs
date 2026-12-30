@@ -109,8 +109,8 @@ LIMIT 1";
     /// <para>Texts repeat in every snapshot, so <c>texts</c> reads each statement's distinct texts once and <c>wanted</c>
     /// tests each. A query id is wanted when any of its texts mentions the name (#11909). Query Store can reuse an id for another
     /// statement, so each text of an id is a row of its own (#14155).</para>
-    /// <para>Only the snapshots of ids with several texts are read with their text, as a hash: with one text, every snapshot of the
-    /// id counts for it, even one with a NULL text.</para>
+    /// <para>Only ids with several texts have their snapshots split by a text hash. With one text, every snapshot of the id counts for it,
+    /// even one with a NULL text.</para>
     /// <para>The newest snapshot per interval is a hash aggregate, not a window function (window sorts cost more CPU in a
     /// long-lived process, #11909), grouped as in <see cref="ObjectUsageExecutionsSql"/>.</para>
     /// </summary>
