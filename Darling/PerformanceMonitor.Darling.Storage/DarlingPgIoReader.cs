@@ -124,7 +124,7 @@ public static class DarlingPgIoReader
 
     /// <summary>
     /// Sums positive differences per interval: the counters are cumulative, so last-minus-first goes negative after
-    /// <c>pg_stat_reset_shared('io')</c> or a restart.
+    /// <c>pg_stat_reset_shared('io')</c> or a restart. A step onto another node counts 0 (<see cref="PostmasterRestart.OtherNodeByStatsResetSql"/>).
     /// <para>Untracked counters return 0, so a caller MUST read <c>write_counters_tracked</c> to tell "no writes" from "not measured".
     /// PostgreSQL uses NULL there, but <c>GREATEST(NULL, 0)</c> returns 0 and the outer <c>coalesce</c> flattens it.</para>
     /// <para>Aurora PostgreSQL 16 reports <c>writes = 0</c>, which reads as tracked (#8092), so <see cref="GetPgIoPageAsync"/> gates the
@@ -143,26 +143,27 @@ public static class DarlingPgIoReader
 
     internal const string ByReadsSql = "\nORDER BY coalesce(SUM(d_reads), 0) DESC, coalesce(SUM(d_hits), 0) DESC\nLIMIT $4";
 
-    private const string PgIoBodySql = """
-        WITH differenced AS (
+    private const string PgIoBodySql = $"""
+        WITH steps AS (
             SELECT
                 backend_type,
                 object_type,
                 context,
                 stats_reset,
-                GREATEST(reads      - LAG(reads)      OVER series, 0) AS d_reads,
-                GREATEST(read_time_ms   - LAG(read_time_ms)   OVER series, 0) AS d_read_time_ms,
-                GREATEST(hits       - LAG(hits)       OVER series, 0) AS d_hits,
-                GREATEST(extends    - LAG(extends)    OVER series, 0) AS d_extends,
-                GREATEST(extend_time_ms - LAG(extend_time_ms) OVER series, 0) AS d_extend_time_ms,
-                GREATEST(evictions  - LAG(evictions)  OVER series, 0) AS d_evictions,
-                GREATEST(reuses     - LAG(reuses)     OVER series, 0) AS d_reuses,
-                GREATEST(writes     - LAG(writes)     OVER series, 0) AS d_writes,
-                GREATEST(write_time_ms  - LAG(write_time_ms)  OVER series, 0) AS d_write_time_ms,
+                {PostmasterRestart.OtherNodeByStatsResetSql} AS other_node,
+                reads - LAG(reads) OVER series AS d_reads,
+                read_time_ms - LAG(read_time_ms) OVER series AS d_read_time_ms,
+                hits - LAG(hits) OVER series AS d_hits,
+                extends - LAG(extends) OVER series AS d_extends,
+                extend_time_ms - LAG(extend_time_ms) OVER series AS d_extend_time_ms,
+                evictions - LAG(evictions) OVER series AS d_evictions,
+                reuses - LAG(reuses) OVER series AS d_reuses,
+                writes - LAG(writes) OVER series AS d_writes,
+                write_time_ms - LAG(write_time_ms) OVER series AS d_write_time_ms,
                 op_bytes,
-                GREATEST(read_bytes   - LAG(read_bytes)   OVER series, 0) AS d_read_bytes,
-                GREATEST(write_bytes  - LAG(write_bytes)  OVER series, 0) AS d_write_bytes,
-                GREATEST(extend_bytes - LAG(extend_bytes) OVER series, 0) AS d_extend_bytes,
+                read_bytes - LAG(read_bytes) OVER series AS d_read_bytes,
+                write_bytes - LAG(write_bytes) OVER series AS d_write_bytes,
+                extend_bytes - LAG(extend_bytes) OVER series AS d_extend_bytes,
                 /* Whether this combination tracks writes AT ALL, as opposed to having written nothing.
                    Aurora reports NULL or 0 here across the board, so the C# gate on the registry's engine
                    kind settles it there; a self-managed target reports numbers. */
@@ -180,6 +181,25 @@ public static class DarlingPgIoReader
                 PARTITION BY backend_type, object_type, context
                 ORDER BY collection_time
             )
+        ),
+        /* The step onto another node compares two servers' counters, so it counts nothing. */
+        differenced AS (
+            SELECT
+                backend_type, object_type, context, stats_reset, op_bytes,
+                writes_tracked, byte_counters_tracked, write_bytes_tracked, extend_bytes_tracked,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_reads, 0) END AS d_reads,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_read_time_ms, 0) END AS d_read_time_ms,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_hits, 0) END AS d_hits,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_extends, 0) END AS d_extends,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_extend_time_ms, 0) END AS d_extend_time_ms,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_evictions, 0) END AS d_evictions,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_reuses, 0) END AS d_reuses,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_writes, 0) END AS d_writes,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_write_time_ms, 0) END AS d_write_time_ms,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_read_bytes, 0) END AS d_read_bytes,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_write_bytes, 0) END AS d_write_bytes,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_extend_bytes, 0) END AS d_extend_bytes
+            FROM steps
         )
         SELECT
             backend_type,

@@ -88,6 +88,43 @@ public sealed class WebScheduleEditorsBehaviourTests
         Assert.Equal("{\"server_name\":\"SRV1\",\"database_name\":\"Sales\",\"reset\":true}", sent[1].GetProperty("body").GetRawText());
     }
 
+    /// <summary>#14104: two servers with one display name are two choices on both tabs, and a save goes to the picked one.</summary>
+    [Fact]
+    public void TwoServersWithOneDisplayName_AreTwoChoices_AndASaveGoesToThePickedOne()
+    {
+        var page = Run("samename");
+
+        foreach (var tab in new[] { "states", "schedules" })
+        {
+            var options = page.GetProperty(tab).EnumerateArray().Where(static o => o.GetProperty("value").GetString() != "").ToArray();
+            Assert.Equal(["sql-a", "sql-b"], options.Select(static o => o.GetProperty("value").GetString()!).Order());
+            Assert.Equal(2, options.Select(static o => o.GetProperty("text").GetString()).Distinct().Count());
+            Assert.All(options, static o => Assert.Contains("Orders", o.GetProperty("text").GetString(), StringComparison.Ordinal));
+        }
+
+        Assert.Equal(["sql-b", "sql-b"], page.GetProperty("sent").EnumerateArray().Select(static s => s.GetProperty("body").GetProperty("server_name").GetString()!));
+
+        var picked = page.GetProperty("states").EnumerateArray().Single(static o => o.GetProperty("value").GetString() == "sql-b").GetProperty("text").GetString()!;
+        Assert.Contains(page.GetProperty("left").EnumerateArray(), o => o.GetProperty("value").GetString() == "sql-b" && o.GetProperty("text").GetString() == picked);
+        Assert.Contains(Texts(page.GetProperty("leftStrips")), s => s.Contains(picked, StringComparison.Ordinal));
+        Assert.Equal(2, page.GetProperty("replaced").EnumerateArray().Select(static o => o.GetProperty("text").GetString()).Distinct().Count());
+    }
+
+    /// <summary>#14104: a write refuses a name that is one server's address and another's display name, so a save sends the name only the picked one has.</summary>
+    [Fact]
+    public void AServerWhoseAddressIsAnothersDisplayName_IsSavedUnderItsOwnDisplayName() =>
+        Assert.Equal(["Prod"], Run("takenname").GetProperty("sent").EnumerateArray().Select(static s => s.GetProperty("body").GetProperty("server_name").GetString()!));
+
+    /// <summary>#14104: a server list that could not be read because the session ended is not drawn as a list with no servers.</summary>
+    [Fact]
+    public void DatabaseStates_AnExpiredSession_IsNotDrawnAsNoServers()
+    {
+        var page = Run("expired");
+
+        Assert.NotEqual("", page.GetProperty("noServers").GetString());
+        Assert.NotEqual(page.GetProperty("noServers").GetString(), page.GetProperty("expired").GetString());
+    }
+
     [Fact]
     public void DatabaseStates_ADatabaseWithNoExpectedState_ShowsNoState_AndCanGetItsCurrentOne()
     {

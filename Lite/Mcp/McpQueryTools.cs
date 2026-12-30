@@ -2219,7 +2219,7 @@ public sealed class McpQueryTools
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
 
-    private static void AddNoticeKeys(System.Text.Json.Nodes.JsonObject node, McpWindowNotice notice)
+    internal static void AddNoticeKeys(System.Text.Json.Nodes.JsonObject node, McpWindowNotice notice)
     {
         node["effective_start"] = notice.EffectiveStart;
         node["window_truncated"] = notice.WindowTruncated;

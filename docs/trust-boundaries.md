@@ -80,6 +80,8 @@ A named token has the role `reader`, `operator` or `agent`. An unknown role is `
 
 In Darling, `get_agent_permissions` and `get_agent_permission_changes` are reads behind no flag. Any token that can read can call them, and so can a tokenless loopback client. They show the names of the marked logins and users, their grants, and the databases, schemas and objects those grants name. A login's `sid` is shown too. They show no password. Marking an identity still needs `allowServerAdmin`.
 
+In Lite, the same two reads, `list_agent_identities` and `suggest_agent_identities` are behind no flag. Marking and unmarking an identity over MCP needs `mcp_allow_writes`.
+
 The web Agent Identities tab shows the same data to every seat that is not limited to server tags. A seat limited to server tags is refused.
 
 `get_agent_activity` is a read behind no flag, so any token that can read and any tokenless loopback client can read the captured statements. The web tab refuses a seat limited to server tags.

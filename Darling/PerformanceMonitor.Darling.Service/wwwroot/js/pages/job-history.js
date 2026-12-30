@@ -24,7 +24,7 @@
 import { VIZ } from "../panels.js";
 import { pageRangePicker, windowOfSpec } from "../page-range.js";
 import { relativeSpec } from "../time-range.js";
-import { orderServers } from "../server-order.js";
+import { distinctLabels, orderServers } from "../server-order.js";
 import { el, mount, clear, onPageLeave, loadingStrip, emptyStrip, noticeStrip, errorStrip, readErrorStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, claimBlockedBy, plainEmptyStrip, localTime, makeActivatable, clampText } from "../util.js";
 
 /** The default range, in hours. The range itself is the shared time range picker's (#5562). */
@@ -145,7 +145,7 @@ function select(label, options, value, onPick) {
 }
 
 function serverOptions() {
-  const opts = [{ value: "", label: "All servers" }, ...knownServers.map((r) => ({ value: r.server_name, label: r.display_name || r.server_name }))];
+  const opts = [{ value: "", label: "All servers" }, ...distinctLabels(knownServers.map((r) => ({ value: r.server_name, label: r.display_name || r.server_name })))];
   if (state.server && !opts.some((o) => o.value === state.server)) opts.push({ value: state.server, label: state.server });
   return opts;
 }

@@ -165,7 +165,7 @@ public sealed class DarlingMcpAgentIdentityTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "list_agent_identities"), Description(
-        "Lists the principals marked as agent identities: id, name, kind, sid, server (null is every server), who marked it, when, and the note.")]
+        "Lists the principals marked as agent identities: id, name, kind, sid, server (null is every server), scope (fleet is every server, server is a registered one, removed_server is one the service no longer has), who marked it, when, and the note.")]
     public static Task<string> ListAgentIdentities(StoreOwnerSource ownerSource, CancellationToken cancellationToken = default) =>
         ListAsync(ownerSource?.Read(), cancellationToken);
 
@@ -191,6 +191,7 @@ public sealed class DarlingMcpAgentIdentityTools
                     ["sid"] = m.Identity.Sid is { } sid ? "0x" + Convert.ToHexString(sid) : null,
                     ["server_id"] = m.ServerId,
                     ["server_name"] = m.ServerId is { } id ? servers.GetValueOrDefault(id) : null,
+                    ["scope"] = m.ServerId is not { } marked ? "fleet" : servers.ContainsKey(marked) ? "server" : "removed_server",
                     ["marked_by"] = m.MarkedBy,
                     ["marked_at"] = m.MarkedAtUtc.ToString("o"),
                     ["note"] = m.Note,

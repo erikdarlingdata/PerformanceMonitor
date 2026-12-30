@@ -60,6 +60,9 @@ public sealed class WebServerActionsBehaviourTests
     public void TheAgentIdentitiesTab_ShowsWhatIsUnknown_AndReadsThePickedServer()
     {
         var page = Run("agentIdentities");
+        var serverTexts = page.GetProperty("serverTexts").EnumerateArray().Select(static t => t.GetString()!).ToArray();
+        Assert.Contains("sql-a", serverTexts[1], StringComparison.Ordinal);
+        Assert.Contains("sql-b", serverTexts[2], StringComparison.Ordinal);
         var identities = page.GetProperty("drawn").GetProperty("identities");
         Assert.Equal("server permissions (earlier grants shown), hr (never read)", identities[0].GetProperty("unread").GetString());
         Assert.Equal("database role db_owner in database app", identities[0].GetProperty("administrative").GetString());

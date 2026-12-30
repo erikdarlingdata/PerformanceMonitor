@@ -672,7 +672,7 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
             CollectionIdGenerator.Next(), DateTime.SpecifyKind(at, DateTimeKind.Unspecified), ServerId, ServerName, login, program, database ?? "");
 
     [Fact]
-    public Task TheTools_MarkListAndUnmark_AndAUserNeedsItsSid() => RunAsync(async (store, _, ct) =>
+    public Task TheTools_MarkListAndUnmark_AndAUserNeedsItsSid() => RunAsync(async (store, connection, ct) =>
     {
         var refused = JsonNode.Parse(await DarlingMcpAgentIdentityTools.MarkAsync(store, "svc", AgentIdentity.UserWithoutLogin, null, null, null, "test", ct))!;
         Assert.Equal("invalid", (string?)refused["code"]);
@@ -684,6 +684,15 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         var id = (long)marked["identity_id"]!;
         Assert.Equal("unmarked", (string?)JsonNode.Parse(await DarlingMcpAgentIdentityTools.UnmarkAsync(store, id, ct))!["status"]);
         Assert.Equal("not_found", (string?)JsonNode.Parse(await DarlingMcpAgentIdentityTools.UnmarkAsync(store, id, ct))!["code"]);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, $2)", ServerId, ServerName);
+        await AgentIdentityStore.MarkAsync(store, null, "fleet_agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        await AgentIdentityStore.MarkAsync(store, ServerId, "server_agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        await AgentIdentityStore.MarkAsync(store, ServerId + 1, "removed_agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        Assert.Equal([("fleet_agent", "fleet"), ("removed_agent", "removed_server"), ("server_agent", "server")],
+            JsonNode.Parse(await DarlingMcpAgentIdentityTools.ListAsync(store, ct))!["identities"]!.AsArray()
+                .Select(static i => ((string?)i!["principal_name"], (string?)i!["scope"])));
     });
 
     /// <summary>#14101: the undo of a repeated mark puts the earlier sid and note back, in the same scope. Only a new mark's undo removes it.</summary>
@@ -803,6 +812,7 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.Equal(DarlingSelfAlertEvaluator.AgentEscalationMetric, (string?)Assert.Single(page["alerts"]!.AsArray())!["metric_name"]);
         Assert.Equal(2, page["changes"]!.AsArray().Count);
         Assert.Single(page["identities"]!.AsArray());
+        Assert.Contains(page["servers"]!.AsArray(), static s => (int)s!["server_id"]! == ServerId && (string?)s["address"] == ServerName);
         var elsewhere = await DarlingWebEndpoints.AgentIdentitiesBodyAsync(store, ServerId + 1, start.AddDays(2), ct);
         Assert.Equal((0, 0), (elsewhere["alerts"]!.AsArray().Count, elsewhere["changes"]!.AsArray().Count));
     });

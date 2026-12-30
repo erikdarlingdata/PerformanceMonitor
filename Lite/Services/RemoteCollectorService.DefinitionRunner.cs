@@ -364,6 +364,11 @@ public partial class RemoteCollectorService
             SnapshotPlanCache = _snapshotPlanCache,
         };
 
+        if (definition is AgentPermissionSnapshotsCollector)
+        {
+            context.AgentIdentities = await new PerformanceMonitorLite.Database.AgentIdentityStore(_duckDb).ReadForServerAsync(serverId);
+        }
+
         /* Two accumulators, not one contiguous read-then-write pair: the enumeration and Azure paths now
            FLUSH each database's rows before reading the next (#1556), so SQL and storage slices interleave.
            The telemetry slot's SqlMs / StorageMs stay the #1180 fetch/store split — now sums of
@@ -1912,6 +1917,12 @@ public partial class RemoteCollectorService
             {
                 return 0;
             }
+        }
+
+        /* #14085: only the identities whose grant set changed, or whose newest capture is a day old, are stored, with their change rows. */
+        if ((object)rows is List<AgentPermissionSnapshotsCollector.Row> grantRows)
+        {
+            return PerformanceMonitorLite.Database.AgentPermissionGate.Store(duckConnection, grantRows, serverId, serverName, collectionTime, context);
         }
 
         var rowsWritten = 0;

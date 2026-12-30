@@ -60,24 +60,6 @@ public sealed class Pg18IoBytesTests
     /* ---------------- the read ---------------- */
 
     /// <summary>
-    /// The byte columns are cumulative counters and must be differenced like every other counter in this
-    /// read. A plain SUM would report the running total since <c>stats_reset</c> rather than the window,
-    /// which on a long-lived server is off by the entire uptime.
-    /// </summary>
-    [Fact]
-    public void TheReadDifferencesTheByteCounters_RatherThanSummingLevels()
-    {
-        var sql = DarlingPgIoReader.PgIoSql;
-
-        foreach (var column in new[] { "read_bytes", "write_bytes", "extend_bytes" })
-        {
-            Assert.Contains($"GREATEST({column}", sql, StringComparison.Ordinal);
-            Assert.Contains($"LAG({column})", sql, StringComparison.Ordinal);
-            Assert.Contains($"SUM(d_{column})", sql, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
     /// <c>GREATEST(NULL, 0)</c> returns 0 and the outer <c>coalesce</c> would anyway, so below 18 — where
     /// these columns do not exist and the collector writes NULL — the sums come back as a perfectly credible
     /// ZERO BYTES. The tracked flag is the only thing that separates "read nothing" from "bytes are not

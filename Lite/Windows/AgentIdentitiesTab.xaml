@@ -1,0 +1,106 @@
+<UserControl x:Class="PerformanceMonitorLite.Windows.AgentIdentitiesTab"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- #14085: what each marked agent identity holds, the grants that appeared or vanished, the three agent alerts, and logins to mark. -->
+    <Grid Margin="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*" MinHeight="80"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="1.5*" MinHeight="80"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*" MinHeight="80"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*" MinHeight="80"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*" MinHeight="80"/>
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
+            <TextBlock Text="Server" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <ComboBox x:Name="ServerPicker" Width="220" DisplayMemberPath="ServerName" SelectionChanged="ServerPicker_SelectionChanged"
+                      AutomationProperties.Name="Server"/>
+            <Button Content="Refresh" Click="Refresh_Click" Padding="12,2" Margin="8,0,0,0"/>
+            <Button x:Name="UnmarkButton" Content="Unmark..." Click="Unmark_Click" Padding="12,2" Margin="8,0,0,0" IsEnabled="False"
+                    ToolTip="Removes the mark of the identity selected in the Identities list."/>
+            <TextBlock x:Name="StatusText" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource ForegroundDimBrush}"/>
+            <TextBlock x:Name="CutText" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource ForegroundDimBrush}"/>
+        </StackPanel>
+        <TextBlock Grid.Row="1" Text="Identities" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
+        <DataGrid Grid.Row="2" x:Name="IdentitiesGrid" SelectionChanged="IdentitiesGrid_SelectionChanged" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single"
+                  HeadersVisibility="Column" GridLinesVisibility="Horizontal" AutomationProperties.Name="Agent identities">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
+                <DataGridTextColumn Header="Identity" Binding="{Binding Identity}" Width="150"/>
+                <DataGridTextColumn Header="Identity ID" Binding="{Binding IdentityId}" Width="150"/>
+                <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="110"/>
+                <DataGridTextColumn Header="Marked on" Binding="{Binding MarkedOn}" Width="100"/>
+                <DataGridTextColumn Header="State" Binding="{Binding State}" Width="130"/>
+                <DataGridTextColumn Header="Captured" Binding="{Binding CapturedDisplay}" Width="160" SortMemberPath="CapturedAtUtc"/>
+                <DataGridTextColumn Header="Grants" Binding="{Binding Grants}" ElementStyle="{StaticResource NumericCell}" Width="70"/>
+                <DataGridTextColumn Header="Administrative" Binding="{Binding Administrative}" Width="*"/>
+                <DataGridTextColumn Header="Could not read" Binding="{Binding Unread}" Width="*"/>
+                <DataGridTextColumn Header="Note" Binding="{Binding Note}" Width="*"/>
+            </DataGrid.Columns>
+        </DataGrid>
+        <TextBlock Grid.Row="3" Text="Current Grants" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" Margin="0,8,0,4"/>
+        <DataGrid Grid.Row="4" x:Name="GrantsGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single"
+                  HeadersVisibility="Column" GridLinesVisibility="Horizontal" AutomationProperties.Name="Current grants">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
+                <DataGridTextColumn Header="Identity" Binding="{Binding Identity}" Width="150"/>
+                <DataGridTextColumn Header="Identity ID" Binding="{Binding IdentityId}" Width="150"/>
+                <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="140"/>
+                <DataGridTextColumn Header="Grant" Binding="{Binding Grant}" Width="*"/>
+                <DataGridTextColumn Header="Administrative" Binding="{Binding Administrative}" Width="110"/>
+            </DataGrid.Columns>
+        </DataGrid>
+        <TextBlock Grid.Row="5" Text="Changes in the Last 30 Days" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" Margin="0,8,0,4"/>
+        <DataGrid Grid.Row="6" x:Name="ChangesGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single"
+                  HeadersVisibility="Column" GridLinesVisibility="Horizontal" AutomationProperties.Name="Grant changes">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Seen" Binding="{Binding SeenDisplay}" Width="160" SortMemberPath="SeenAtUtc"/>
+                <DataGridTextColumn Header="Previous capture" Binding="{Binding PreviousDisplay}" Width="160" SortMemberPath="PreviousAtUtc"/>
+                <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
+                <DataGridTextColumn Header="Identity" Binding="{Binding Identity}" Width="150"/>
+                <DataGridTextColumn Header="Identity ID" Binding="{Binding IdentityId}" Width="150"/>
+                <DataGridTextColumn Header="Change" Binding="{Binding Change}" Width="90"/>
+                <DataGridTextColumn Header="Grant" Binding="{Binding Grant}" Width="*"/>
+                <DataGridTextColumn Header="Administrative" Binding="{Binding Administrative}" Width="110"/>
+            </DataGrid.Columns>
+        </DataGrid>
+        <TextBlock Grid.Row="7" Text="Alerts in the Last 30 Days, Without Dismissed Ones" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" Margin="0,8,0,4"/>
+        <DataGrid Grid.Row="8" x:Name="AlertsGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single"
+                  HeadersVisibility="Column" GridLinesVisibility="Horizontal" AutomationProperties.Name="Agent identity alerts">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="When" Binding="{Binding WhenDisplay}" Width="160" SortMemberPath="AlertAtUtc"/>
+                <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
+                <DataGridTextColumn Header="Alert" Binding="{Binding Alert}" Width="200"/>
+                <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="*"/>
+                <DataGridTextColumn Header="Delivery" Binding="{Binding Delivery}" Width="80"/>
+            </DataGrid.Columns>
+        </DataGrid>
+        <StackPanel Grid.Row="9" Orientation="Horizontal" Margin="0,8,0,4">
+            <TextBlock Text="Suggested Logins, Sampled in the Last 7 Days" FontWeight="Bold" VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}"/>
+            <TextBlock Text="Kind" VerticalAlignment="Center" Margin="12,0,8,0" Foreground="{DynamicResource ForegroundBrush}"/>
+            <ComboBox x:Name="KindPicker" Width="140" SelectionChanged="KindPicker_SelectionChanged" AutomationProperties.Name="Identity kind"/>
+            <StackPanel x:Name="SidPanel" Orientation="Horizontal" Visibility="Collapsed">
+                <TextBlock Text="Sid" VerticalAlignment="Center" Margin="12,0,8,0" Foreground="{DynamicResource ForegroundBrush}"/>
+                <TextBox x:Name="SidBox" Width="260" VerticalContentAlignment="Center" AutomationProperties.Name="Contained user sid"
+                         ToolTip="The user's sid from sys.database_principals in its database, as 0x and hexadecimal digits."/>
+            </StackPanel>
+            <Button x:Name="MarkButton" Content="Mark as Agent" Click="Mark_Click" Padding="12,2" Margin="12,0,0,0" IsEnabled="False"
+                    ToolTip="Marks the selected suggestion as an agent identity on this server. If an application also signs in with it, its activity cannot be told apart from the agent's."/>
+        </StackPanel>
+        <DataGrid Grid.Row="10" x:Name="SuggestionsGrid" SelectionChanged="SuggestionsGrid_SelectionChanged" AutoGenerateColumns="False" IsReadOnly="True"
+                  CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                  AutomationProperties.Name="Suggested logins">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Login" Binding="{Binding Login}" Width="200"/>
+                <DataGridTextColumn Header="Program" Binding="{Binding Program}" Width="*"/>
+                <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="160"/>
+                <DataGridTextColumn Header="Last seen" Binding="{Binding LastSeenDisplay}" Width="160" SortMemberPath="LastSeenAtUtc"/>
+            </DataGrid.Columns>
+        </DataGrid>
+    </Grid>
+</UserControl>

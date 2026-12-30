@@ -23,7 +23,8 @@ namespace PerformanceMonitorLite.Services;
 /// <param name="ThresholdValue">The alert's "expected" column.</param>
 /// <param name="DetailText">The operator-facing explanation.</param>
 /// <param name="IsResolution">True for the reconnect notice, which renders green rather than as a page.</param>
-/// <param name="Context">Facts for database-scoped alerts (#2109), null for replica alerts and resolutions.</param>
+/// <param name="Context">The key that gives each subject its own cooldown and incident (#14102), and the facts of a
+/// database-scoped alert (#2109).</param>
 /// <param name="RefireStampKey">Non-null when delivery opens a re-fire window (#2426). <see cref="AgAlertEvaluator.NoteSent"/>
 /// stamps it unless every channel failed, so a silenced server never consumes a window.</param>
 /// <param name="RetryKey">Non-null when an undelivered alert is retried (#4795), null on resolutions.
@@ -61,6 +62,9 @@ public readonly record struct AgAlert(
 public sealed class AgAlertEvaluator
 {
     private const char KeySeparator = '\u001f';
+
+    private const string DataMovementResumedMetric = "AG Data Movement Resumed";
+    private const string SyncRecoveredMetric = "AG Sync Recovered";
 
     private readonly Dictionary<string, string> _replicaRole = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _replicaConnectedState = new(StringComparer.Ordinal);
@@ -162,7 +166,7 @@ public sealed class AgAlertEvaluator
             {
                 standing = await _history.GetStandingAsync(
                     serverId.ToString(CultureInfo.InvariantCulture), AgAlertPolicy.SyncFellBehindMetric,
-                    new[] { "AG Sync Recovered" }, null, _startUtc);
+                    new[] { SyncRecoveredMetric }, null, _startUtc);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -359,6 +363,9 @@ public sealed class AgAlertEvaluator
                         "serving the workload, check the WSFC cluster log for the failover reason, and verify that " +
                         "backups, index maintenance and integrity checks run against the new primary.",
                         IsResolution: false,
+                        Context: Keyed(
+                            new AlertContext(), serverId, AgAlertPolicy.FailoverMetric,
+                            AgAlertContexts.FailoverSubject(replica.AgName)),
                         RetryKey: failoverRetryKey));
                 }
             }
@@ -494,11 +501,12 @@ public sealed class AgAlertEvaluator
         }
 
         var now = _utcNow();
-        var measuredCaughtUp = new List<string>();
+        var measuredCaughtUp = new List<(string Key, AgDatabaseReading Database, string Subject)>();
 
         foreach (var database in databases)
         {
             var key = DatabaseKey(serverId, database.AgName, database.DatabaseName, database.ReplicaServerName);
+            var subject = AgAlertContexts.DatabaseSubject(database.AgName, database.DatabaseName, database.ReplicaServerName);
 
             if (database.IsSuspended is bool suspended)
             {
@@ -549,27 +557,30 @@ public sealed class AgAlertEvaluator
                         "fills. This is a primary-side outage risk, not just a secondary-side one. Fix the " +
                         $"underlying cause, then resume it with ALTER DATABASE [{database.DatabaseName.Replace("]", "]]")}] SET HADR RESUME.",
                         IsResolution: false,
-                        Context: AgAlertContexts.ForDatabase(
-                            database.DatabaseName, database.AgName, database.ReplicaServerName,
-                            ("Suspend Reason", suspendReason)),
+                        Context: Keyed(
+                            AgAlertContexts.ForDatabase(
+                                database.DatabaseName, database.AgName, database.ReplicaServerName,
+                                ("Suspend Reason", suspendReason)),
+                            serverId, AgAlertPolicy.DatabaseSuspendedMetric, subject),
                         RetryKey: suspendedRetryKey));
                 }
                 else if (decision == AgSuspensionDecision.Resumed)
                 {
                     alerts.Add(new AgAlert(
-                        "AG Data Movement Resumed",
+                        DataMovementResumedMetric,
                         "resumed",
                         "SYNCHRONIZING",
                         $"Availability Group '{database.AgName}': data movement for {database.DatabaseName} on " +
                         $"replica {database.ReplicaServerName} has resumed.",
-                        IsResolution: true));
+                        IsResolution: true,
+                        Context: Keyed(new AlertContext(), serverId, DataMovementResumedMetric, subject)));
                 }
             }
 
             var judgement = AgAlertPolicy.JudgeSync(database, lagThresholdSeconds, redoThresholdKb, out var behindReason);
             if (judgement == AgSyncJudgement.CaughtUp)
             {
-                measuredCaughtUp.Add(key);
+                measuredCaughtUp.Add((key, database, subject));
             }
             else if (judgement == AgSyncJudgement.Behind)
             {
@@ -621,25 +632,28 @@ public sealed class AgAlertEvaluator
                         "not how much data is queued behind it, so on a quiet group a large value can simply mean " +
                         "nothing has been written recently.",
                         IsResolution: false,
-                        Context: AgAlertContexts.ForDatabase(
-                            database.DatabaseName, database.AgName, database.ReplicaServerName),
+                        Context: Keyed(
+                            AgAlertContexts.ForDatabase(database.DatabaseName, database.AgName, database.ReplicaServerName),
+                            serverId, AgAlertPolicy.SyncFellBehindMetric, subject),
                         RetryKey: syncRetryKey));
                 }
             }
         }
 
-        foreach (var key in measuredCaughtUp)
+        foreach (var (key, database, subject) in measuredCaughtUp)
         {
             _lastSyncBehindAlert.Remove(key);
             _retries.Clear(RetryKeyFor(key, AgAlertPolicy.SyncFellBehindMetric));
             if (_activeSyncBehind.Remove(key))
             {
                 alerts.Add(new AgAlert(
-                    "AG Sync Recovered",
+                    SyncRecoveredMetric,
                     "caught up",
                     "caught up",
-                    $"{DescribeDatabaseKey(key)} has caught up with the primary.",
-                    IsResolution: true));
+                    $"Database {database.DatabaseName} in AG {database.AgName} on replica {database.ReplicaServerName} " +
+                    "has caught up with the primary.",
+                    IsResolution: true,
+                    Context: Keyed(new AlertContext(), serverId, SyncRecoveredMetric, subject)));
             }
         }
 
@@ -779,11 +793,10 @@ public sealed class AgAlertEvaluator
     private static string DatabaseKey(int serverId, string agName, string databaseName, string replicaServerName) =>
         ServerPrefix(serverId) + agName + KeySeparator + databaseName + KeySeparator + replicaServerName;
 
-    private static string DescribeDatabaseKey(string key)
+    /// <summary>Gives an alert its own cooldown and incident per subject (#14102). The server id only feeds the key's hash.</summary>
+    internal static AlertContext Keyed(AlertContext context, int serverId, string metric, string subject)
     {
-        var parts = key.Split(KeySeparator);
-        return parts.Length == 4
-            ? $"Database {parts[2]} in AG {parts[1]} on replica {parts[3]}"
-            : key;
+        AlertContextBuilders.KeyBySubject(context, serverId.ToString(CultureInfo.InvariantCulture), metric, subject);
+        return context;
     }
 }

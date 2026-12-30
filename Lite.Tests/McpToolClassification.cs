@@ -24,7 +24,7 @@ internal static class McpToolClassification
     internal static readonly IReadOnlySet<string> ReadOnlyTools = new HashSet<string>(StringComparer.Ordinal)
     {
         "analyze_plan_xml", "analyze_procedure_plan", "analyze_query_plan", "analyze_query_store_plan",
-        "analyze_server", "analyze_window", "audit_config", "compare_analysis", "find_database", "find_hotspots", "find_tools", "get_active_queries", "get_alert_history",
+        "analyze_server", "analyze_window", "audit_config", "compare_analysis", "find_database", "find_hotspots", "find_tools", "get_active_queries", "get_agent_permission_changes", "get_agent_permissions", "get_alert_history",
         "get_alert_settings", "get_analysis_facts", "get_analysis_findings", "get_blocked_process_reports",
         "get_blocked_process_xml", "get_blocking_stats", "get_blocking_trend", "get_client_timeouts", "get_collection_health",
         "get_collection_log", "get_collector_schedules", "get_cpu_by_database", "get_cpu_scheduler_pressure", "get_cpu_utilization", "get_current_waits_trend",
@@ -45,7 +45,7 @@ internal static class McpToolClassification
         "get_server_properties", "get_server_summary", "get_session_stats", "get_slow_mcp_calls", "get_spinlock_stats", "get_store_health",
         "get_table_index_sizes", "get_tempdb_trend", "get_tool_guide", "get_top_procedures_by_cpu",
         "get_top_queries_by_cpu", "get_trace_flag_changes", "get_trace_flags", "get_wait_stats", "get_wait_trend",
-        "get_wait_types", "get_waiting_tasks", "list_investigation_requests", "list_query_tag_rules", "list_query_tags", "list_servers",
-        "test_query_tag_rule",
+        "get_wait_types", "get_waiting_tasks", "list_agent_identities", "list_investigation_requests", "list_query_tag_rules", "list_query_tags", "list_servers",
+        "suggest_agent_identities", "test_query_tag_rule",
     };
 }
