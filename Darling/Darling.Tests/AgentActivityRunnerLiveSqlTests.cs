@@ -393,11 +393,68 @@ public sealed class AgentActivityRunnerLiveSqlTests
     }
 
     /// <summary>#14164: after an interruption the files hold more events than one run reads, and the last one is the only one of its identity.</summary>
-    [Fact]
-    public async Task AnEmptyRead_IsNoAllClear_UntilTheRunsHaveReadTheWholeBacklog()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEmptyRead_IsNoAllClear_UntilTheRunsHaveReadTheWholeBacklog(bool isOtherMarked)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var live = await Live.StartAsync(ct);
+        var (late, replica, _) = await StartCappedAsync(live);
+        if (isOtherMarked)
+        {
+            await live.RegisterAsync(Higher, "ELSEWHERE");
+            await live.MarkAsync(Higher, "elsewhere_agent_" + live.Suffix);
+        }
+
+        await live.RunAndLogAsync(Lower, replica);
+        var behind = await ReadToolAsync(live, late, null);
+        Assert.Equal(0L, await live.StoredAsync("late"));
+        Assert.Equal("unavailable", (string?)behind["status"]);
+        Assert.Contains("was not read", (string?)behind["message"], StringComparison.Ordinal);
+
+        /* #14167: a run with no login to read reads no file, so it is no catch-up. */
+        await live.StoreAsync($"DELETE FROM config.agent_identities WHERE server_id = {Lower}");
+        await live.RunAndLogAsync(Lower, replica);
+        await live.MarkAsync(Lower, live.Login);
+        await live.MarkAsync(Lower, "late_agent_" + live.Suffix);
+        Assert.Equal("unavailable", (string?)(await ReadToolAsync(live, late, null))["status"]);
+
+        await live.RunAndLogAsync(Lower, replica);
+        Assert.Equal(1, (int?)(await ReadToolAsync(live, late, null))["count"]);
+        Assert.Equal("empty", (string?)(await ReadToolAsync(live, late, "43"))["status"]);
+    }
+
+    /// <summary>#14167: the file at the saved position is gone, and the next one holds unread events that are no newer than the newest stored one.</summary>
+    [Fact]
+    public async Task AReadAfterARollover_StoresWhatIsNotStored_AndNothingTwice()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        var (late, replica, time) = await StartCappedAsync(live);
+        await live.RunAndLogAsync(Lower, replica);
+        Assert.Equal((1L, 0L), (await live.StoredAsync("early0"), await live.StoredAsync("late")));
+
+        replica.RollOver("other_0_2.xel");
+        replica.AddBatch(live.Login, "early0_" + live.Suffix, time);
+        replica.AddBatch("late_agent_" + live.Suffix, "late_" + live.Suffix, time);
+        replica.AddBatch("late_agent_" + live.Suffix, "older_" + live.Suffix, time.AddMinutes(-1));
+        Assert.Equal("unavailable", (string?)(await ReadToolAsync(live, late, null))["status"]);
+
+        await live.RunAndLogAsync(Lower, replica);
+        Assert.Equal((1L, 1L, 1L), (await live.StoredAsync("early0"), await live.StoredAsync("late"), await live.StoredAsync("older")));
+        Assert.Equal("empty", (string?)(await ReadToolAsync(live, late, "43"))["status"]);
+
+        await live.RunAndLogAsync(Lower, replica);
+        Assert.Equal((1L, 1L, 1L), (await live.StoredAsync("early0"), await live.StoredAsync("late"), await live.StoredAsync("older")));
+    }
+
+    private static async Task<JsonNode> ReadToolAsync(Live live, long? identity, string? tag) => JsonNode.Parse(await DarlingMcpAgentActivityTools.GetAgentActivity(
+        live.Store, $"agent-activity-{Lower}", identity, null, 24, null, tag, 50, null, TestContext.Current.CancellationToken))!;
+
+    /// <summary>A server watched until three hours ago, whose files hold one event more than a run reads. The last one is the only one of its identity.</summary>
+    private static async Task<(long Late, OtherReplica Replica, DateTime Time)> StartCappedAsync(Live live)
+    {
         await live.StoreAsync($@"
 INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, engine_kind, sql_engine_edition)
 VALUES ({Lower}, 'agent-activity-{Lower}', 'agent-activity-{Lower}', true, 'sqlserver', 3);
@@ -414,18 +471,7 @@ FROM generate_series((now() AT TIME ZONE 'UTC') - interval '26 hours', (now() AT
         }
 
         replica.AddBatch("late_agent_" + live.Suffix, "late_" + live.Suffix, time);
-        async Task<JsonNode> ReadAsync(long? identity, string? tag) => JsonNode.Parse(await DarlingMcpAgentActivityTools.GetAgentActivity(
-            live.Store, $"agent-activity-{Lower}", identity, null, 24, null, tag, 50, null, ct))!;
-
-        await live.RunAndLogAsync(Lower, replica);
-        var behind = await ReadAsync(late, null);
-        Assert.Equal(0L, await live.StoredAsync("late"));
-        Assert.Equal("unavailable", (string?)behind["status"]);
-        Assert.Contains("was not read", (string?)behind["message"], StringComparison.Ordinal);
-
-        await live.RunAndLogAsync(Lower, replica);
-        Assert.Equal(1, (int?)(await ReadAsync(late, null))["count"]);
-        Assert.Equal("empty", (string?)(await ReadAsync(late, "43"))["status"]);
+        return (late, replica, time);
     }
 
     /// <summary>#14144: the logins are the same on both replicas, and the other one's files still need their record after the mark goes.</summary>
@@ -830,7 +876,8 @@ WHEN (NEW.state_key = '{AgentActivityCollector.ReplicasStateKey}'
     /// <summary>The other replica of a listener: it reports its own name, and has no session and no files but the batches a test adds.</summary>
     private sealed class OtherReplica : ITargetProvider
     {
-        private readonly List<string> _events = [];
+        private readonly List<(string Data, string File, long Offset)> _events = [];
+        private string _eventFile = "other_0_1.xel";
 
         public string Name { get; init; } = "OTHER_REPLICA";
 
@@ -843,12 +890,19 @@ WHEN (NEW.state_key = '{AgentActivityCollector.ReplicasStateKey}'
         /// <summary>Runs once, inside the next read of the session's files.</summary>
         public Func<Task>? DuringNextFileRead { get; set; }
 
-        public void AddBatch(string login, string text, DateTime timeUtc) => _events.Add($@"
+        /// <summary>Removes every file with its events, and starts <paramref name="file"/>.</summary>
+        public void RollOver(string file)
+        {
+            _events.Clear();
+            (_eventFile, CurrentFile) = (file, file);
+        }
+
+        public void AddBatch(string login, string text, DateTime timeUtc) => _events.Add(($@"
 <event name=""{AgentActivityXeSession.BatchEvent}"" timestamp=""{timeUtc.ToString("yyyy-MM-ddTHH:mm:ss.fff", CultureInfo.InvariantCulture)}Z"">
 <data name=""batch_text""><value>{text}</value></data>
 <action name=""session_server_principal_name""><value>{login}</value></action>
 <action name=""session_id""><value>50</value></action>
-</event>");
+</event>", _eventFile, _events.Count));
 
         public CollectorTargetEngine Engine => CollectorTargetEngine.SqlServer;
 
@@ -944,11 +998,12 @@ WHEN (NEW.state_key = '{AgentActivityCollector.ReplicasStateKey}'
                     rows.Columns.Add("event_data", typeof(string));
                     rows.Columns.Add("is_resumed", typeof(bool));
                     object? Value(string name) => Query!.Parameters.Single(p => p.Name == name).Value;
-                    var bookmark = Value("@bookmark_offset") as long?;
-                    var unread = replica._events.Select(static (e, i) => (Data: e, Offset: (long)i)).Where(e => bookmark is null || e.Offset > bookmark);
-                    foreach (var (data, offset) in unread.Take(Convert.ToInt32(Value("@max_events"), CultureInfo.InvariantCulture)))
+                    var isResumed = Value("@bookmark_file") is string bookmarkFile && bookmarkFile == replica._eventFile;
+                    var bookmark = isResumed ? Value("@bookmark_offset") as long? : null;
+                    var unread = replica._events.Where(e => bookmark is null || e.Offset > bookmark);
+                    foreach (var (data, eventFile, offset) in unread.Take(Convert.ToInt32(Value("@max_events"), CultureInfo.InvariantCulture)))
                     {
-                        rows.Rows.Add("other_0_1.xel", offset, data, bookmark is not null);
+                        rows.Rows.Add(eventFile, offset, data, isResumed);
                     }
                 }
 

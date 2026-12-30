@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Collectors;
 /// <param name="NewestEvent">The UTC time of the newest event of this instance that the registration stored.</param>
 /// <param name="Periods">Which marked logins were in force in which of its files, oldest first.</param>
 /// <param name="Left">The events that the reads passed and left to other registrations, null for none (#14164).</param>
-/// <param name="RereadTo">The position a second read has to pass, null when none is under way. Events before it can be stored already.</param>
+/// <param name="RereadTo">The position a second read, or one that could not resume, has to pass. Null when none is under way. Events before it can be stored already.</param>
 /// <param name="HasMore">The last read stopped at its cap, so the files hold events that no read has reached (#14164).</param>
 public sealed record AgentActivityReplica(
     string Instance, string? Bookmark, DateTime? NewestEvent, IReadOnlyList<AgentLoginPeriod> Periods,
