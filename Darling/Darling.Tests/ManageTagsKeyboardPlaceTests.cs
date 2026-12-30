@@ -110,6 +110,8 @@ public sealed class ManageTagsKeyboardPlaceTests
         window.CheckAllButton.Focus();
         window.CheckAllButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         await Idle(window);
+        /* Focus() raises no event on a control that still has the keyboard, so the window's focused element would stay null (#14193). */
+        Keyboard.ClearFocus();
         FocusManager.SetFocusedElement(window, null);
         save.SetResult();
         await Idle(window);
