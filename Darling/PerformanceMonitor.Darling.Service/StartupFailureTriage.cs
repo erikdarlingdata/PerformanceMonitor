@@ -136,6 +136,16 @@ internal static class StartupFailureTriage
             }
         }
 
+        /* pg_ctl returns one exit code for a held file and for a bad setting, so its start failure says itself
+           whether a later start can succeed (#14080). */
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is ManagedStoreStartException start)
+            {
+                return start.MayPass;
+            }
+        }
+
         /* Three file-system verdicts that are NOT transient at any of the three sites, checked ahead of
            the transport pass because each either IS an IOException or ARRIVES WRAPPING one, so the
            IOException arm below would otherwise swallow all three. A config that is not there, a

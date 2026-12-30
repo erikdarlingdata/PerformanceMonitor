@@ -76,7 +76,7 @@ public sealed class ManagedStartRecoveryTests
 
         host.KillPostmaster();
 
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => start.WaitAsync(TimeSpan.FromSeconds(30)));
+        var failure = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => start.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.StartsWith("pg_ctl start failed", failure.Message, StringComparison.Ordinal);
         Assert.False(host.Pg.StartedByThisProcess);
 
@@ -111,10 +111,11 @@ public sealed class ManagedStartRecoveryTests
     {
         using var host = new Host();
 
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
+        var failure = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => host.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
 
         Assert.StartsWith("pg_ctl start failed", failure.Message, StringComparison.Ordinal);
         Assert.False(host.Pg.StartedByThisProcess);
+        Assert.True(StartupFailureTriage.IsRetryable(failure), "#14080: one failed pg_ctl start must not end collection for the life of the service");
     }
 
     // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.

@@ -204,6 +204,7 @@ public class StartupFailureTriageTests
     {
         Assert.False(StartupFailureTriage.IsRetryable(new ArgumentException("Keyword not supported: 'host'")));
         Assert.False(StartupFailureTriage.IsRetryable(new InvalidOperationException("nonsense")));
+        Assert.False(StartupFailureTriage.IsRetryable(new ManagedStoreStartException("pg_ctl cannot load", mayPass: false)));
         Assert.False(StartupFailureTriage.IsRetryable(null));
     }
 

@@ -1783,7 +1783,8 @@ public sealed partial class DarlingManagedPostgres
                 message += interrupted;
             }
 
-            throw new InvalidOperationException(message);
+            throw new ManagedStoreStartException(
+                message, mayPass: interrupted is null && !DarlingToolExitCode.IsLoaderStatus(exitCode));
         }
 
         _logger.LogInformation("Managed Postgres started");
