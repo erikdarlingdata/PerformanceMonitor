@@ -55,7 +55,7 @@ public partial class LocalDataService
 SELECT
     database_name,
     query_id,
-    any_value(query_text),
+    query_text,
     hash(query_text)
 FROM v_query_store_stats
 WHERE server_id = $1
@@ -67,7 +67,7 @@ AND   collection_time < $4
 GROUP BY
     database_name,
     query_id,
-    hash(query_text)
+    query_text
 ORDER BY
     MAX(last_execution_time) DESC NULLS LAST";
 

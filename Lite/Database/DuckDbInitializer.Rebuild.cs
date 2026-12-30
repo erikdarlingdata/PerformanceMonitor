@@ -260,6 +260,12 @@ public partial class DuckDbInitializer
                             {
                                 if (!IsPlainIdentifier(table)) throw new InvalidDataException($"Not a table name: {table}");
                                 await PreservedTableRestore.RestoreTableAsync(connection, table, parquet);
+                                if (table == ObjectUsageDaySums.CatalogTable)
+                                {
+                                    /* A copy taken before v99 has no text_hash (#14155). */
+                                    ObjectUsageDaySums.FillTextHashes(connection);
+                                }
+
                                 restored++;
                             }
                             catch (Exception ex)

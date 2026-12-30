@@ -109,8 +109,8 @@ LIMIT 1";
     /// <para>Texts repeat in every snapshot, so <c>texts</c> reads each statement's distinct texts once and <c>wanted</c>
     /// tests each. A query id is wanted when any of its texts mentions the name (#11909). Query Store can reuse an id for another
     /// statement, so each text of an id is a row of its own (#14155).</para>
-    /// <para>Only ids with several texts have their snapshots split by a text hash. With one text, every snapshot of the id counts for it,
-    /// even one with a NULL text.</para>
+    /// <para>Only ids with several texts have their executions split by a text hash. With one text, every snapshot of the id counts for it,
+    /// even one with a NULL text. The text itself is the group key of <c>texts</c>: DuckDB can spill a key to disk, not an aggregate's strings.</para>
     /// <para>The newest snapshot per interval is a hash aggregate, not a window function (window sorts cost more CPU in a
     /// long-lived process, #11909), grouped as in <see cref="ObjectUsageExecutionsSql"/>.</para>
     /// </summary>
@@ -121,7 +121,7 @@ WITH texts AS
         database_name,
         query_id,
         hash(query_text) AS text_hash,
-        any_value(query_text) AS query_text
+        query_text
     FROM v_query_store_stats
     WHERE server_id = $1
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
@@ -129,7 +129,7 @@ WITH texts AS
     GROUP BY
         database_name,
         query_id,
-        hash(query_text)/*SUMS_TEXTS*/
+        query_text/*SUMS_TEXTS*/
 ),
 wanted AS
 (
@@ -162,37 +162,11 @@ deduped AS
     SELECT
         s.database_name,
         s.query_id,
-        CAST(NULL AS UBIGINT) AS text_key,
+        /* arg_max skips a NULL hash: an interval counts for the newest text it was stored with, and one with no text at all for none by
+           name, because placing it by time needs a sort of every snapshot. */
         arg_max
         (
-            struct_pack(execution_count := s.execution_count, last_execution_time := s.last_execution_time),
-            (s.collection_time, COALESCE(s.execution_count, -1))
-        ) AS newest
-    FROM v_query_store_stats AS s
-    JOIN wanted AS w
-      ON  w.database_name = s.database_name
-      AND w.query_id IS NOT DISTINCT FROM s.query_id
-      AND w.text_count <= 1
-    WHERE s.server_id = $1
-    AND   COALESCE(s.interval_start_time_utc, s.collection_time) >= $3
-    AND   s.collection_time >= $3 - INTERVAL '1 day'/*RESIDUAL*/
-    GROUP BY
-        s.database_name,
-        s.query_id,
-        s.plan_id,
-        s.runtime_stats_interval_id,
-        s.first_execution_time,
-        s.execution_type_desc,
-        s.replica_role
-    UNION ALL
-    /* arg_max skips a NULL hash: an interval counts for the newest text it was stored with, and one with no text at all for none by
-       name, because placing it by time needs a sort of every snapshot. */
-    SELECT
-        s.database_name,
-        s.query_id,
-        arg_max
-        (
-            CASE WHEN s.query_text IS NOT NULL THEN hash(s.query_text) END,
+            CASE WHEN w.text_count > 1 AND s.query_text IS NOT NULL THEN hash(s.query_text) END,
             (s.collection_time, COALESCE(s.execution_count, -1))
         ) AS text_key,
         arg_max
@@ -204,7 +178,6 @@ deduped AS
     JOIN wanted AS w
       ON  w.database_name = s.database_name
       AND w.query_id IS NOT DISTINCT FROM s.query_id
-      AND w.text_count > 1
     WHERE s.server_id = $1
     AND   COALESCE(s.interval_start_time_utc, s.collection_time) >= $3
     AND   s.collection_time >= $3 - INTERVAL '1 day'/*RESIDUAL*/
