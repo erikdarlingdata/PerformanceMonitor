@@ -90,7 +90,9 @@ public partial class AgentIdentitiesTab : UserControl
         CutText.Text = read.CutText;
         EmptyState.Show(IdentitiesGrid, read.Permissions.Identities.Count == 0,
             read.Permissions.MarkCount > 0 ? "No marked identity applies to a SQL Server that Darling reads." : "No agent identity is marked.");
-        EmptyState.Show(GrantsGrid, grants.Count == 0, "No grant is stored.");
+        /* An identity past the cut can hold grants, so a cut list speaks only for the ones it shows. */
+        EmptyState.Show(GrantsGrid, grants.Count == 0,
+            read.Permissions.IdentityCount > read.Permissions.Identities.Count ? "No grant is stored for the identities shown." : "No grant is stored.");
         EmptyState.Show(ChangesGrid, read.Changes.Count == 0, read.ChangesEmptyText);
         EmptyState.Show(AlertsGrid, read.Alerts.Count == 0, "No agent identity alert in the last 30 days, not counting dismissed ones.");
     }

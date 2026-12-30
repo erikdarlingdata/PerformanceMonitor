@@ -136,16 +136,17 @@ public sealed class DarlingMcpAgentPermissionTools
                 postgres, server?.Id, identity_id, start, windowEnd, cursor, limit + 1, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (rows.Count == 0)
             {
+                var deleted = start < retainedFrom
+                    ? $" Changes are kept for 365 days, so a change from before {McpHelpers.FormatUtcInstant(retainedFrom)} may be deleted."
+                    : null;
                 var coverage = await DarlingAgentPermissionReader.ReadCoverageAsync(postgres, server?.Id, identity_id, McpCommandDeadlines.ReadSeconds, cancellationToken);
                 if (!coverage.Captured)
                 {
-                    return await NothingCapturedAsync(postgres, coverage.MarkCount, server, identity_id, cancellationToken);
+                    return await NothingCapturedAsync(postgres, coverage.MarkCount, server, identity_id, cancellationToken, deleted);
                 }
 
                 var none = $"No agent grant change{(cursor is null ? "" : " older than before")} is stored{On(server)}{ForIdentity(identity_id)} in the {hours_back} hours ending {McpHelpers.FormatUtcInstant(windowEnd)}.";
-                return start < retainedFrom
-                    ? McpHelpers.Status("unavailable", $"{none} Changes are kept for 365 days, so one from before {McpHelpers.FormatUtcInstant(retainedFrom)} may be deleted.")
-                    : McpHelpers.Status("empty", none);
+                return McpHelpers.Status(deleted is null ? "empty" : "unavailable", none + deleted);
             }
 
             var page = rows.Take(limit).ToList();
@@ -254,23 +255,26 @@ public sealed class DarlingMcpAgentPermissionTools
 
     private static string On((int Id, string Name)? server) => server is { } s ? $" on {s.Name}" : "";
 
-    /// <summary>The answer when no capture is stored for the scope: the engine's gap first, then no mark, then a capture that is missing.</summary>
-    private static async Task<string> NothingCapturedAsync(NpgsqlDataSource postgres, long markCount, (int Id, string Name)? server, long? identityId, CancellationToken cancellationToken)
+    /// <summary>The answer when no capture is stored for the scope: the engine's gap first, then no mark, then a capture that is missing.
+    /// <paramref name="deleted"/> says that rows of the window may be deleted, so having no mark is then no proof that nothing changed.</summary>
+    private static async Task<string> NothingCapturedAsync(
+        NpgsqlDataSource postgres, long markCount, (int Id, string Name)? server, long? identityId, CancellationToken cancellationToken, string? deleted = null)
     {
         if (server is { } s && await DarlingEngineCapability.NotCollectedStatusAsync(postgres, s.Id, s.Name, Collector, cancellationToken) is { } notCollected)
         {
             return notCollected;
         }
 
+        var noMark = deleted is null ? "empty" : "unavailable";
         if (markCount == 0 && identityId is { } id)
         {
-            return McpHelpers.Status("empty", $"No agent identity with identity_id {id} is marked{On(server)}. get_agent_permissions shows the ids.");
+            return McpHelpers.Status(noMark, $"No agent identity with identity_id {id} is marked{On(server)}. get_agent_permissions shows the ids.{deleted}");
         }
 
         return markCount == 0
-            ? McpHelpers.Status("empty", $"No agent identity is marked{On(server)}. An operator marks one with mark_agent_identity, which is served when mcp.allowServerAdmin is on.")
+            ? McpHelpers.Status(noMark, $"No agent identity is marked{On(server)}. An operator marks one with mark_agent_identity, which is served when mcp.allowServerAdmin is on.{deleted}")
             : McpHelpers.Status("unavailable",
                 $"{CountText.Plural(markCount, "agent identity mark")} {(markCount == 1 ? "applies" : "apply")}{On(server)}{ForIdentity(identityId)} and no capture is stored. "
-                + $"The {Collector} collector runs every hour, so a new mark has its first capture within the hour. After that, check the collector with get_collection_health.");
+                + $"The {Collector} collector runs every hour, so a new mark has its first capture within the hour. After that, check the collector with get_collection_health.{deleted}");
     }
 }

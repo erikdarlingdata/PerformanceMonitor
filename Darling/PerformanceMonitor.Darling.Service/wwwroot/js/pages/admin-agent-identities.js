@@ -10,7 +10,7 @@
    agent alerts. GET /api/agent-identities[?server_id=] answers all of it. The page changes nothing. */
 
 import { VIZ } from "../panels.js";
-import { el, mount, captionStrip, noticeStrip, apiGet } from "../util.js";
+import { el, mount, captionStrip, loadingStrip, noticeStrip, apiGet } from "../util.js";
 
 export function agentIdentityRows(data) {
   return (data.identities || []).map((i) => ({
@@ -72,11 +72,20 @@ export function agentIdentityAlertRows(data) {
   }));
 }
 
+function identitiesCut(data) {
+  return data.identity_count > (data.identities || []).length;
+}
+
+/** Why the grant list has no rows. An identity past the cut can hold grants, so a cut list speaks only for the ones it shows. */
+export function agentGrantsEmptyText(data) {
+  return identitiesCut(data) ? "No grant is stored for the identities shown." : "No grant is stored.";
+}
+
 /** What the lists leave out, or null when they are whole. */
 export function agentIdentityCutText(data) {
   const identities = data.identities || [];
   const cut = [];
-  if (data.identity_count > identities.length) cut.push("the first " + identities.length + " of " + data.identity_count + " identities");
+  if (identitiesCut(data)) cut.push("the first " + identities.length + " of " + data.identity_count + " identities");
   if (identities.some((i) => i.grants_truncated)) cut.push("only part of the grants");
   if (data.changes_truncated) cut.push("the newest " + data.changes.length + " changes");
   if (data.alerts_truncated) cut.push("the newest " + data.alerts.length + " alerts");
@@ -93,11 +102,21 @@ export function agentChangesEmptyText(data) {
 
 let serverId = "";
 
-function serverPicker(servers, ctx) {
+function pageCaption() {
+  return captionStrip("Logins and users marked as AI agents, and what each one holds. An operator marks one with the MCP tool mark_agent_identity.");
+}
+
+/** A pick takes the last server's tables off the page, so a slow read leaves none under the new name. */
+function serverPicker(servers, body, ctx) {
   const select = el("select", { "aria-label": "Server" }, [el("option", { value: "", text: "All servers" })].concat(servers.map((s) => el("option", { value: String(s.server_id), text: s.server_name }))));
   select.value = serverId;
-  select.addEventListener("change", () => { serverId = select.value; return ctx.repaint(); });
-  return el("div", { class: "row-actions" }, [el("label", {}, [el("span", { text: "Server " }), select])]);
+  const picker = el("div", { class: "row-actions" }, [el("label", {}, [el("span", { text: "Server " }), select])]);
+  select.addEventListener("change", () => {
+    serverId = select.value;
+    mount(body, [pageCaption(), picker, loadingStrip("Loading agent identities")]);
+    return ctx.repaint();
+  });
+  return picker;
 }
 
 /** Build the tab. `ctx` carries admin.js's own helpers: { failure, isCurrent(generation), repaint() }. */
@@ -124,8 +143,8 @@ export async function buildAgentIdentities(body, generation, ctx) {
   const identityId = { key: "identity_id", label: "Identity ID" };
   const administrative = { key: "administrative", label: "Administrative" };
   mount(body, [
-    captionStrip("Logins and users marked as AI agents, and what each one holds. An operator marks one with the MCP tool mark_agent_identity."),
-    serverPicker(servers, ctx),
+    pageCaption(),
+    serverPicker(servers, body, ctx),
     cut ? noticeStrip(cut) : null,
     ...table("Identities", "identities", agentIdentityRows(data), [
       server, identity, identityId, { key: "kind", label: "Kind" }, { key: "marked_on", label: "Marked on" }, { key: "state", label: "State" },
@@ -135,7 +154,7 @@ export async function buildAgentIdentities(body, generation, ctx) {
     ...table("Current Grants", "grants", agentGrantRows(data), [
       server, identity, identityId, { key: "database", label: "Database" }, { key: "grant", label: "Grant", wrap: true }, administrative,
       { key: "captured", label: "Captured", format: "time" },
-    ], "No grant is stored."),
+    ], agentGrantsEmptyText(data)),
     ...table("Changes", "changes", agentGrantChangeRows(data), [
       { key: "seen", label: "Seen", format: "time" }, { key: "after", label: "Previous capture", format: "time" }, server, identity, identityId,
       { key: "change", label: "Change" }, { key: "grant", label: "Grant", wrap: true }, administrative,
