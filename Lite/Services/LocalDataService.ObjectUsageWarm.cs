@@ -33,18 +33,21 @@ public partial class LocalDataService
     internal Func<Task>? WarmSliceReadForTests { get; init; }
 
     /// <summary>
-    /// The statement texts of one server over the window, one per (database, query), newest first (#9885), the text
-    /// <see cref="ObjectUsageStatementsSql"/> reads for the same query. $1 server_id, $2 the window start (naive UTC).
+    /// The statement texts one server collected in one slice of the window, one per (database, query), newest first (#9885).
+    /// $1 server_id, $2 the window start, $3 the slice's first <c>collection_time</c>, $4 its end, not included. All naive UTC.
     /// </summary>
     internal const string ObjectUsageWarmTextsSql = @"
 SELECT
+    database_name,
+    query_id,
     MAX(query_text)
 FROM v_query_store_stats
 WHERE server_id = $1
 AND   database_name IS NOT NULL
 AND   query_text IS NOT NULL
 AND   COALESCE(interval_start_time_utc, collection_time) >= $2
-AND   collection_time >= $2 - INTERVAL '1 day'
+AND   collection_time >= $3
+AND   collection_time < $4
 GROUP BY
     database_name,
     query_id
@@ -53,8 +56,9 @@ ORDER BY
 
     /// <summary>
     /// Parses one server's Query Store statement texts into the object usage parse cache before the first <c>get_object_usage</c>
-    /// needs them (#9885). Texts are read under the store's read lock and parsed after release, so a long parse never holds a writer
-    /// back. It stops at <paramref name="budget"/> or on <paramref name="cancellationToken"/>, keeping what is parsed.
+    /// needs them (#9885). It reads slices of <c>collection_time</c>, newest first, and parses each slice's texts after its read lock
+    /// is released, so a waiting writer gets in between two slices (#14146). A query found in a newer slice is not read again from an
+    /// older one. <paramref name="budget"/> and <see cref="ObjectUsageWarmMaxChars"/> end the reading too, and what is parsed is kept.
     /// <see cref="QueryTextScanCache"/> is thread-safe, so a concurrent reader at worst parses a text twice. Tests pass
     /// <paramref name="scanCache"/> to count parses.
     /// </summary>
@@ -63,55 +67,94 @@ ORDER BY
     {
         var cache = scanCache ?? ObjectUsageScanCache;
         var started = Stopwatch.GetTimestamp();
-        var texts = new List<string>();
+        var scansBefore = cache.Scans;
+        var seen = new HashSet<(string Database, long? QueryId)>();
         long chars = 0;
         var charCap = false;
+        var budgetEnded = false;
 
-        using (var connection = await OpenConnectionAsync(timer: null, cancellationToken))
-        using (var command = connection.CreateCommand())
+        var window = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
+        /* A row is collected up to a day before the interval start it reports. */
+        var oldest = window.AddDays(-1);
+        /* The newest slice is open at the top: a server's clock can run ahead of this machine's. */
+        var until = DateTime.SpecifyKind(DateTime.MaxValue.Date, DateTimeKind.Unspecified);
+        var from = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) - ObjectUsageWarmSlice;
+        while (true)
         {
-            command.CommandText = ObjectUsageWarmTextsSql;
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
-            using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            if (from < oldest)
             {
-                var text = reader.GetString(0);
-                if (string.IsNullOrWhiteSpace(text))
-                {
-                    continue;
-                }
+                from = oldest;
+            }
 
-                if (chars + text.Length > ObjectUsageWarmMaxChars)
+            var texts = new List<string>();
+            using (var connection = await OpenConnectionAsync(timer: null, cancellationToken))
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = ObjectUsageWarmTextsSql;
+                command.Parameters.Add(new DuckDBParameter { Value = serverId });
+                command.Parameters.Add(new DuckDBParameter { Value = window });
+                command.Parameters.Add(new DuckDBParameter { Value = from });
+                command.Parameters.Add(new DuckDBParameter { Value = until });
+                using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
                 {
-                    charCap = true;
+                    (string, long?) query = (reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetInt64(1));
+                    if (seen.Contains(query))
+                    {
+                        continue;
+                    }
+
+                    var text = reader.GetString(2);
+                    if (string.IsNullOrWhiteSpace(text))
+                    {
+                        continue;
+                    }
+
+                    if (chars + text.Length > ObjectUsageWarmMaxChars)
+                    {
+                        charCap = true;
+                        break;
+                    }
+
+                    chars += text.Length;
+                    seen.Add(query);
+                    texts.Add(text);
+                }
+            }
+
+            if (WarmSliceReadForTests is { } sliceRead)
+            {
+                await sliceRead();
+            }
+
+            foreach (var text in texts)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (Stopwatch.GetElapsedTime(started) >= budget)
+                {
+                    budgetEnded = true;
                     break;
                 }
 
-                chars += text.Length;
-                texts.Add(text);
+                cache.GetOrScan(text);
             }
-        }
 
-        if (WarmSliceReadForTests is { } sliceRead)
-        {
-            await sliceRead();
-        }
+            if (budgetEnded || charCap || from <= oldest)
+            {
+                break;
+            }
 
-        var scansBefore = cache.Scans;
-        var budgetEnded = false;
-        foreach (var text in texts)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
             if (Stopwatch.GetElapsedTime(started) >= budget)
             {
                 budgetEnded = true;
                 break;
             }
 
-            cache.GetOrScan(text);
+            until = from;
+            from = until - ObjectUsageWarmSlice;
+            await _duckDb.YieldToPollingWriterAsync(cancellationToken);
         }
 
-        return new ObjectUsageWarmResult(texts.Count, cache.Scans - scansBefore, Stopwatch.GetElapsedTime(started), budgetEnded, charCap);
+        return new ObjectUsageWarmResult(seen.Count, cache.Scans - scansBefore, Stopwatch.GetElapsedTime(started), budgetEnded, charCap);
     }
 }
