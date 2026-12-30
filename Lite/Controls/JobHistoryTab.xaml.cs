@@ -627,6 +627,7 @@ public partial class JobHistoryTab : UserControl
             PopulateCategoryFilter(rows);
         });
 
+    /// <summary>Brings the Server filter up to date with a read, and gives the read's rows the names it shows (#14148).</summary>
     private void PopulateServerFilter(List<JobHistoryRow> rows)
     {
         /* #5703: the choices only grow (JobHistoryFilterChoices.MergeServers): those already on offer, every configured server (a read that
@@ -653,6 +654,14 @@ public partial class JobHistoryTab : UserControl
 
         /* The item keeps the plain name in DataContext, because the next read merges by it. */
         var labels = JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke());
+
+        /* A row whose own name is not the choice's name keeps its own. */
+        var labelOf = servers.Zip(labels).ToDictionary(p => p.First, p => p.Second);
+        foreach (var row in rows)
+        {
+            if (labelOf.TryGetValue(new JobHistoryFilterChoices.ServerChoice(row.ServerId, row.ServerName), out var label)) row.ServerLabel = label;
+        }
+
         var newIds = servers.Select(s => s.ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
         if (newIds.SequenceEqual(existingIds) && labels.SequenceEqual(ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Content))) return;
 

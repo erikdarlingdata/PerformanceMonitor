@@ -152,6 +152,7 @@ public partial class AlertsHistoryTab : UserControl
     /// rows the grid shows. Split out of the load so a test can drive it with rows (#5542 L6).</summary>
     internal int ShowAlerts(List<AlertHistoryRow> alerts)
     {
+        PopulateServerFilter(alerts); // first: it names the rows that the grid then sorts and filters
         _serversSeen.UnionWith(alerts.Select(a => a.ServerId));
         foreach (var row in alerts)
         {
@@ -218,7 +219,6 @@ public partial class AlertsHistoryTab : UserControl
             _lastRefreshed = DateTime.UtcNow;
             UpdateStaleDataIndicator();
 
-            PopulateServerFilter(alerts);
             ClearFailure(fromAction: false);
         }
         catch (Exception ex)
@@ -310,7 +310,7 @@ public partial class AlertsHistoryTab : UserControl
     }
 
     /// <summary>
-    /// Brings the Server filter combo up to date after a read (#7211). The list only grows
+    /// Brings the Server filter combo up to date after a read (#7211), and gives the rows the names it shows (#14148). The list only grows
     /// (<see cref="JobHistoryFilterChoices.MergeServers"/>, #5703), so a narrowed read never removes a choice.
     /// A pick that cannot be found falls back to "All Servers" rather than leaving the combo blank.
     /// </summary>
@@ -334,6 +334,14 @@ public partial class AlertsHistoryTab : UserControl
 
         /* The item keeps the plain name in DataContext, because the next read merges by it. */
         var labels = JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke());
+
+        /* A row whose own name is not the choice's name keeps its own. */
+        var labelOf = servers.Zip(labels).ToDictionary(p => p.First, p => p.Second);
+        foreach (var row in alerts)
+        {
+            if (labelOf.TryGetValue(new JobHistoryFilterChoices.ServerChoice(row.ServerId, row.ServerName), out var label)) row.ServerLabel = label;
+        }
+
         var newIds = servers.Select(s => s.ServerId.ToString()).ToList();
         var existingIds = offered.Select(o => o.ServerId.ToString()).ToList();
         if (newIds.SequenceEqual(existingIds) && ServerFilterComboBox.SelectedIndex >= 0

@@ -66,7 +66,7 @@ public partial class CollectorScheduleEditorWindow : Window
         _serverId = server.Id;
         _isEditingDefault = false;
 
-        Title = $"Collector Schedules: {server.DisplayName}";
+        Title = $"Collector Schedules: {server.PickerName}";
         HeaderText.Text = Title;
         SubHeaderText.Text = "This server's custom schedule.";
 
