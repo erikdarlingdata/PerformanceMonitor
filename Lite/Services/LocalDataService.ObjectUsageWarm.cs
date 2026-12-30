@@ -23,7 +23,14 @@ public partial class LocalDataService
 {
     /// <summary>The most statement text characters one warm reads for a server (about 64 MB held), newest statements first, so a store with
     /// more text than that keeps the rest for the first reader instead of holding it all in memory here (#9885).</summary>
-    internal const long ObjectUsageWarmMaxChars = 32_000_000;
+    internal long ObjectUsageWarmMaxChars { get; init; } = 32_000_000;
+
+    /// <summary>The span of <c>collection_time</c> one warm statement reads under the read lock (#14146). Every statement opens each
+    /// archive file, so a shorter slice costs more in total.</summary>
+    internal static readonly TimeSpan ObjectUsageWarmSlice = TimeSpan.FromDays(7);
+
+    /// <summary>Test seam (#14146): runs after a slice's read lock is released and before its texts are parsed. Production leaves it null.</summary>
+    internal Func<Task>? WarmSliceReadForTests { get; init; }
 
     /// <summary>
     /// The statement texts of one server over the window, one per (database, query), newest first (#9885), the text
@@ -84,6 +91,11 @@ ORDER BY
                 chars += text.Length;
                 texts.Add(text);
             }
+        }
+
+        if (WarmSliceReadForTests is { } sliceRead)
+        {
+            await sliceRead();
         }
 
         var scansBefore = cache.Scans;
