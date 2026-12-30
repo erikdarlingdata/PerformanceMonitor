@@ -446,6 +446,36 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         Assert.Equal("No grant is stored for the identities shown.", model.GrantsEmptyText);
     }
 
+    [Fact]
+    public async Task AWindowThatEndsBeforeTheFirstCapture_IsUnavailable_UnlessTheMarkIsOlderThanTheWindow()
+    {
+        async Task<JsonElement> ReadAsync(int endDaysAgo, string? id = null) => Parse(await McpAgentPermissionTools.GetAgentPermissionChanges(
+            _data, _servers, "alpha", id, 24, _now.AddDays(-endDaysAgo).ToString("o", CultureInfo.InvariantCulture)));
+
+        var identity = await MarkAsync("agent", _alpha);
+        var first = _now.Date.AddDays(-1);
+        Capture(identity, first, Login);
+        foreach (var id in new[] { null, identity.IdentityId.ToString(CultureInfo.InvariantCulture) })
+        {
+            var before = await ReadAsync(7, id);
+            Assert.Equal("unavailable", Text(before, "status"));
+            Assert.Contains(first.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), Text(before, "message"), StringComparison.Ordinal);
+            Assert.Equal("empty", Text(await ReadAsync(0, id), "status"));
+        }
+
+        /* An old mark whose early captures are purged. */
+        using (var connection = _db.CreateConnection())
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"UPDATE agent_identities SET marked_at = TIMESTAMP '{_now.AddDays(-200):yyyy-MM-dd HH:mm:ss}'";
+            command.ExecuteNonQuery();
+        }
+
+        Assert.Equal("empty", Text(await ReadAsync(100), "status"));
+        Assert.Equal("unavailable", Text(await ReadAsync(201), "status"));
+    }
+
     private AgentIdentitiesViewModel Model() =>
         new(_store, () => AgentIdentityServers.CoveredAsync(_servers, _data), () => AgentIdentityServers.Names(_servers));
 

@@ -30,6 +30,10 @@ public sealed record AgentIdentityPermissions(
 /// <summary>The marks and captures of a scope. The totals, and <see cref="Captured"/>, also cover what the limits left out.</summary>
 public sealed record AgentPermissionsRead(int MarkCount, int IdentityCount, bool Captured, IReadOnlyList<AgentIdentityPermissions> Identities);
 
+/// <summary>The marks of a scope, its first known capture (null when no capture is stored), and since when it is watched, which also counts
+/// the mark time of an identity that has a capture.</summary>
+internal sealed record AgentCaptureCoverage(int MarkCount, DateTime? FirstCaptureUtc, DateTime? WatchedFromUtc);
+
 /// <summary>The last change of a page. Many changes share one capture time, so the time alone cannot say where the next page starts.</summary>
 public sealed record AgentChangeCursor(DateTime CaptureTimeUtc, long ChangeId);
 
@@ -77,16 +81,47 @@ internal sealed partial class AgentIdentityStore
             return new AgentPermissionsRead(CountMarks(marks, serverId, null), pairs.Count, captured, CutGrants(identities, grantLimit));
         });
 
-    /// <summary>How many marks apply to a scope, and whether a capture is stored for it. A named identity's captures outlive its mark.</summary>
-    internal Task<(int MarkCount, bool Captured)> ReadCoverageAsync(IReadOnlyList<AgentIdentityServer> servers, int? serverId, long? identityId) =>
+    /// <summary>The scope's marks and since when it is watched, for a read that found no change in it. A named identity's captures outlive its mark.</summary>
+    internal Task<AgentCaptureCoverage> ReadCoverageAsync(IReadOnlyList<AgentIdentityServer> servers, int? serverId, long? identityId) =>
         WithReadLockAsync(async connection =>
         {
             var marks = await ReadMarksAsync(connection, MarkColumns);
-            var captured = identityId is { } id
-                ? await AnyAsync(connection, $"identity_id = {IdList([id])}" + (serverId is { } s ? $" AND server_id = {IdList([s])}" : ""))
-                : await AnyCaptureAsync(connection, Pairs(marks, servers));
-            return (CountMarks(marks, serverId, identityId), captured);
+            var pairs = identityId is null ? Pairs(marks, servers) : [];
+            var where = identityId is { } id
+                ? $"identity_id = {IdList([id])}" + (serverId is { } s ? $" AND server_id = {IdList([s])}" : "")
+                : PairFilter(pairs);
+            var markedAt = marks.ToDictionary(static m => m.Identity.IdentityId, static m => m.MarkedAtUtc);
+            DateTime? first = null;
+            DateTime? watched = null;
+            using var command = Command(connection, WatchedSql(where));
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                var seen = Utc(reader.GetDateTime(1));
+                var from = markedAt.TryGetValue(reader.GetInt64(0), out var marked) && marked < seen ? marked : seen;
+                first = first < seen ? first : seen;
+                watched = watched < from ? watched : from;
+            }
+
+            return new AgentCaptureCoverage(CountMarks(marks, serverId, identityId), first, watched);
         });
+
+    /* #14112: a scope is watched from the earliest of its first stored capture, its first change row and its mark time. The captures have
+       the shortest retention, so the first one stored alone would call an old window unwatched after a purge. */
+    private static string WatchedSql(string where) => $@"
+SELECT seen.identity_id, min(seen.seen_at)
+FROM
+(
+    SELECT server_id, identity_id, collection_time AS seen_at, true AS captured
+    FROM v_agent_permission_snapshots
+    WHERE {where}
+    UNION ALL
+    SELECT server_id, identity_id, coalesce(previous_capture_time, capture_time), false
+    FROM agent_permission_changes
+    WHERE {where}
+) AS seen
+GROUP BY seen.server_id, seen.identity_id
+HAVING bool_or(seen.captured)";
 
     /// <summary>
     /// The grant changes captured after <paramref name="startUtc"/> and up to <paramref name="endUtc"/>, newest first. With
@@ -190,13 +225,14 @@ LIMIT {limit.ToString(CultureInfo.InvariantCulture)}", Unspecified(startUtc), Un
     private static int CountMarks(List<MarkedAgentIdentity> marks, int? serverId, long? identityId) => marks.Count(m =>
         (serverId is null || m.ServerId is null || m.ServerId == serverId) && (identityId is null || m.Identity.IdentityId == identityId));
 
-    private static async Task<bool> AnyCaptureAsync(DuckDB.NET.Data.DuckDBConnection connection, List<Pair> pairs) => pairs.Count > 0
-        && await AnyAsync(connection, string.Join(" OR ", pairs.GroupBy(static p => p.Server.ServerId).Select(static g =>
-            $"(server_id = {IdList([g.Key])} AND identity_id IN ({IdList(g.Select(static p => p.Mark.Identity.IdentityId))}))")));
+    private static string PairFilter(List<Pair> pairs) => pairs.Count == 0
+        ? "false"
+        : string.Join(" OR ", pairs.GroupBy(static p => p.Server.ServerId).Select(static g =>
+            $"(server_id = {IdList([g.Key])} AND identity_id IN ({IdList(g.Select(static p => p.Mark.Identity.IdentityId))}))"));
 
-    private static async Task<bool> AnyAsync(DuckDB.NET.Data.DuckDBConnection connection, string where)
+    private static async Task<bool> AnyCaptureAsync(DuckDB.NET.Data.DuckDBConnection connection, List<Pair> pairs)
     {
-        using var command = Command(connection, $"SELECT 1 FROM v_agent_permission_snapshots WHERE {where} LIMIT 1");
+        using var command = Command(connection, $"SELECT 1 FROM v_agent_permission_snapshots WHERE {PairFilter(pairs)} LIMIT 1");
         return await command.ExecuteScalarAsync() is not null;
     }
 

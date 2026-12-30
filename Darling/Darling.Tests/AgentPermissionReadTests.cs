@@ -139,6 +139,25 @@ VALUES ($1, $2, $3, $4, $5, 'agent', 'login', 'h', 'login_enabled', '', '', '', 
             Assert.Equal("empty", (string?)(await ChangesAsync(store, ct, identity))["status"]);
         }
     });
+
+    [Fact]
+    public Task AWindowThatEndsBeforeTheFirstCapture_IsUnavailable_UnlessTheMarkIsOlderThanTheWindow() => RunAsync(async (store, connection, ct) =>
+    {
+        var id = (await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
+        await AddCaptureAsync(connection, ct, id);
+        foreach (var identity in new long?[] { null, id })
+        {
+            var before = await ChangesAsync(store, ct, identity, hours: 24, asOfDays: -7);
+            Assert.Equal("unavailable", (string?)before["status"]);
+            Assert.Contains(Seen.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), (string?)before["message"], StringComparison.Ordinal);
+            Assert.Equal("empty", (string?)(await ChangesAsync(store, ct, identity, hours: 24))["status"]);
+        }
+
+        /* An old mark whose early captures are purged. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config.agent_identities SET marked_at = now() - interval '200 days'");
+        Assert.Equal("empty", (string?)(await ChangesAsync(store, ct, hours: 24, asOfDays: -60))["status"]);
+        Assert.Equal("unavailable", (string?)(await ChangesAsync(store, ct, hours: 24, asOfDays: -161))["status"]);
+    });
 }
 
 /// <summary>#14040: the Viewer's Agent Identities tab.</summary>
