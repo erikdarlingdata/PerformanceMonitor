@@ -650,11 +650,13 @@ public partial class JobHistoryTab : UserControl
 
         /* The item keeps the plain name in DataContext, because the next read merges by it. */
         var labels = JobHistoryFilterChoices.ServerLabels(servers, RegisteredServers?.Invoke());
-        var labelById = servers.Zip(labels).ToDictionary(p => p.First.ServerId, p => p.Second);
+
+        /* A row whose own name is not the choice's name keeps its own. */
+        var labelOf = servers.Zip(labels).ToDictionary(p => p.First, p => p.Second);
         var relabelled = false;
         foreach (var row in rows)
         {
-            var label = labelById.GetValueOrDefault(row.ServerId, row.ServerName);
+            var label = labelOf.GetValueOrDefault(new JobHistoryFilterChoices.ServerChoice(row.ServerId, row.ServerName), row.ServerName);
             relabelled |= label != row.ServerLabel;
             row.ServerLabel = label;
         }

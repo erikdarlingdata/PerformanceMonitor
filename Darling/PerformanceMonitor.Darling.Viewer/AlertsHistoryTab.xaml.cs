@@ -204,10 +204,12 @@ public partial class AlertsHistoryTab : UserControl
         }
 
         var (servers, labels) = ServerChoices(alerts);
-        var labelById = servers.Zip(labels).ToDictionary(p => p.First.ServerId, p => p.Second);
+
+        /* A row whose own name is not the choice's name keeps its own. */
+        var labelOf = servers.Zip(labels).ToDictionary(p => p.First, p => p.Second);
         foreach (var row in alerts)
         {
-            row.ServerLabel = labelById.GetValueOrDefault(row.ServerId, row.ServerName);
+            row.ServerLabel = labelOf.GetValueOrDefault(new JobHistoryFilterChoices.ServerChoice(row.ServerId, row.ServerName), row.ServerName);
         }
 
         if (_filterManager != null)
