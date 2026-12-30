@@ -76,8 +76,9 @@ public partial class AgentChangesTab : UserControl
             if (!_changesOrder.IsNewest(load))
                 return;
             _enabled = read.Enabled;
-            ChangesGrid.ItemsSource = read.Changes.Select(c => new AgentChangeViewRow(c)).ToList();
-            RefusalsGrid.ItemsSource = AgentRefusalViewRow.From(read.Refusals);
+            var names = _dataService.SharedNames;
+            ChangesGrid.ItemsSource = read.Changes.Select(c => new AgentChangeViewRow(c, names)).ToList();
+            RefusalsGrid.ItemsSource = AgentRefusalViewRow.From(read.Refusals, names);
             EmptyState.Show(ChangesGrid, read.Changes.Count == 0, "No agent has changed anything.");
             EmptyState.Show(RefusalsGrid, read.Refusals.Count == 0, "No agent change was refused.");
             ShowSwitch();
@@ -107,9 +108,14 @@ public partial class AgentChangesTab : UserControl
             if (!_proposalsOrder.IsNewest(load))
                 return;
             if (rows is null)
+            {
                 Status?.Invoke("The service has not listed the proposals yet. Reload the tab to read them again.");
-            else
-                ProposalsGrid.ItemsSource = rows;
+                return;
+            }
+
+            foreach (var row in rows)
+                row.Server = _dataService.SharedNames.LabelOf(row.ServerId, row.Server);
+            ProposalsGrid.ItemsSource = rows;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -228,10 +234,10 @@ public partial class AgentChangesTab : UserControl
         : !selected.CanUndo ? "This change cannot be undone (it failed, is not a kind that has an undo, or is older than 365 days)."
         : null;
 
-    /// <summary>The words of a plan undo's confirm step: what the service read, the exact statement, and the question.</summary>
-    internal static string ConfirmText(PerformanceMonitor.Darling.Storage.PlanUndoAnswer answer) =>
+    /// <summary>The words of a plan undo's confirm step: what the service read, the exact statement, and the question with the server's label.</summary>
+    internal static string ConfirmText(PerformanceMonitor.Darling.Storage.PlanUndoAnswer answer, string server) =>
         answer.Message + Environment.NewLine + Environment.NewLine + StateText(answer.State) + Environment.NewLine + Environment.NewLine
-        + (answer.Statement ?? "") + Environment.NewLine + Environment.NewLine + "Run this statement on the monitored server?";
+        + (answer.Statement ?? "") + Environment.NewLine + Environment.NewLine + "Run this statement on " + server + "?";
 
     /// <summary>The state the service read, in a line: the plan forced now, or that none is.</summary>
     internal static string StateText(System.Text.Json.Nodes.JsonNode? state)
@@ -257,7 +263,7 @@ public partial class AgentChangesTab : UserControl
         {
             if (selected!.Row.IsPlanChange)
             {
-                await UndoPlanChangeAsync(selected.CalledId);
+                await UndoPlanChangeAsync(selected.CalledId, selected.Server);
                 return;
             }
 
@@ -272,7 +278,7 @@ public partial class AgentChangesTab : UserControl
     }
 
     /// <summary>The first command reads the server and answers the statement; the second runs only after the person confirms it.</summary>
-    private async Task UndoPlanChangeAsync(long calledId)
+    private async Task UndoPlanChangeAsync(long calledId, string server)
     {
         Status?.Invoke("Asking the service to read the server...");
         var shown = await _dataService!.UndoPlanChangeAsync(calledId, _login, confirm: false, statement: null);
@@ -288,7 +294,7 @@ public partial class AgentChangesTab : UserControl
             return;
         }
 
-        var ask = MessageBox.Show(Window.GetWindow(this), ConfirmText(shown), "Undo plan change", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+        var ask = MessageBox.Show(Window.GetWindow(this), ConfirmText(shown, server), "Undo plan change", MessageBoxButton.OKCancel, MessageBoxImage.Question);
         if (ask != MessageBoxResult.OK)
         {
             Status?.Invoke("Not undone.");

@@ -1498,6 +1498,31 @@ try {
       await mountPage("feedback");
       return { text: main.textContent };
     },
+    /* #14157: servers 1 and 2 share a display name: the headings of the Feedback tab and the cases the Practice tab offers. */
+    feedbackSharedNames: async () => {
+      state.canEdit = true;
+      const on = (id, server_id, server_name) => ({ request_id: id, server_id, server_name, family: "Blocking", first_metric: "Blocking Detected",
+        opened_at_utc: "2026-10-14T10:00:00Z", reported_at_utc: "2026-10-14T10:12:00Z", agent_id: "agent:a", report_verdict: "real", root_cause: "a job",
+        summary: null, corrections: [], feedback: [{ verdict: "right", corrected_verdict: null, missed_step: null, comment: null, author: "dana", mine: false, recorded_at_utc: "2026-10-14T11:00:00Z" }] });
+      const requests = [on("r1", 1, "Sales Reporting"), on("r2", 2, "Sales Reporting"), on("r3", 3, "Billing")];
+      const servers = [
+        { server_id: 1, server_name: "sql-a.example.com", display_name: "Sales Reporting" },
+        { server_id: 2, server_name: "sql-b.example.com", display_name: "Sales Reporting" },
+        { server_id: 3, server_name: "sql-c.example.com", display_name: "Billing" },
+      ];
+      state.listReply = () => ({ status: 200, body: { server_count: 3, servers } });
+      state.responder = (method, url) => {
+        const path = url.split("?")[0];
+        if (method === "GET" && path === "/api/investigation-feedback") return { status: 200, body: { hours_back: 720, can_record: true, requests_returned: 3, truncated: false, families: [], requests } };
+        if (method === "GET" && path === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
+        return { status: 404, body: { error: "no such request " + url } };
+      };
+      await mountPage("feedback");
+      const headings = all(main, (n) => n.tag === "h4").map((n) => n.textContent);
+      await mountPage("practice");
+      const cases = all(byAttr(main, "data-practice-case")[0], (n) => n.tag === "option").map((n) => n.textContent);
+      return { headings, cases: cases.slice(1) };
+    },
     /* #6265: a seat that can edit but holds no sign-in (a dashboard with no web token) sees the Pending Notes and Practice Scores lists,
        the sign-in sentence, and none of the write forms or the Approve and Reject buttons. */
     signedout: async (tab) => {

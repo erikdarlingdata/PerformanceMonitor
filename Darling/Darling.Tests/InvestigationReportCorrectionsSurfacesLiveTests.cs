@@ -213,6 +213,7 @@ public sealed class InvestigationReportCorrectionsSurfacesLiveTests
 
             var (rows, _) = await new InvestigationFeedbackStore(c.Owner, 30).ListReportedAsync(DateTime.UtcNow.AddDays(-1), null, 50, c.Ct);
             var body = DarlingWebEndpoints.FeedbackListBody(rows, false, [], 24, false);
+            Assert.Equal(ServerId, (int?)body["requests"]![0]!["server_id"]);
             var listed = body["requests"]![0]!["corrections"]!.AsArray();
             Assert.Equal([FirstCorrection, SecondCorrection], listed.Select(x => x!["text"]!.GetValue<string>()).ToArray());
             Assert.All(listed, x => Assert.NotNull(x!["corrected_at_utc"]));

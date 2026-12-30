@@ -64,6 +64,26 @@ export function distinctLabels(options) {
   return withAddresses(withAddresses(options));
 }
 
+/**
+ * For a list that names a server per row (#14157): a function (key, name) that gives what the row shows. `rows` is every fleet card or
+ * list_servers row, `key` the row's server_id or connection key. Only a name another server has too gets the address. A row whose server is
+ * not in `rows`, or that carries another name than `rows` does, keeps its name.
+ */
+export function sharedNames(rows) {
+  const all = (rows || []).map((r) => ({ id: r.server_id, value: r.server_name, label: r.display_name || r.server_name }));
+  const known = new Map();
+  distinctLabels(all).forEach((o, i) => {
+    for (const key of [o.id, o.value]) if (key != null) known.set(key, { name: all[i].label, label: o.label });
+  });
+  const labelOf = (key, name) => {
+    const server = known.get(key);
+    return server && server.name === name ? server.label : name;
+  };
+  /* For a row that acts on a server, such as a mute rule: the label of today, also after a rename. */
+  labelOf.current = (key, savedName) => (known.has(key) ? known.get(key).label : savedName);
+  return labelOf;
+}
+
 function withAddresses(options) {
   const count = new Map();
   for (const o of options) count.set(o.label, (count.get(o.label) || 0) + 1);

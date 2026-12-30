@@ -11,15 +11,16 @@
    GET /api/agent-activity answers the Activity section (#14086): what each marked login ran. The page changes nothing. */
 
 import { VIZ } from "../panels.js";
-import { distinctLabels } from "../server-order.js";
+import { distinctLabels, sharedNames } from "../server-order.js";
 import { el, mount, captionStrip, loadingStrip, noticeStrip, apiGet } from "../util.js";
 import { plainText } from "../plain-text.js";
 
 const KIND_WORDS = { login: "Login", user_without_login: "User without login", contained_user: "Contained user" };
 
-export function agentIdentityRows(data) {
+/* The row functions take `nameOf`, the sharedNames function of the answer's own servers. */
+export function agentIdentityRows(data, nameOf) {
   return (data.identities || []).map((i) => ({
-    server: i.server_name,
+    server: nameOf(i.server_id, i.server_name),
     identity: i.principal_name,
     identity_id: i.identity_id,
     kind: KIND_WORDS[i.kind] || i.kind,
@@ -42,9 +43,9 @@ function unreadText(identity) {
     (more > 0 ? " and " + more + " more" : "");
 }
 
-export function agentGrantRows(data) {
+export function agentGrantRows(data, nameOf) {
   return (data.identities || []).flatMap((i) => (i.grants || []).map((g) => ({
-    server: i.server_name,
+    server: nameOf(i.server_id, i.server_name),
     identity: i.principal_name,
     identity_id: i.identity_id,
     database: g.database_name || null,
@@ -54,11 +55,11 @@ export function agentGrantRows(data) {
   })));
 }
 
-export function agentGrantChangeRows(data) {
+export function agentGrantChangeRows(data, nameOf) {
   return (data.changes || []).map((c) => ({
     seen: c.capture_time,
     after: c.previous_capture_time,
-    server: c.server_name,
+    server: nameOf(c.server_id, c.server_name),
     identity: c.principal_name,
     identity_id: c.identity_id,
     change: c.change === "appeared" ? "Appeared" : "Vanished",
@@ -67,10 +68,10 @@ export function agentGrantChangeRows(data) {
   }));
 }
 
-export function agentIdentityAlertRows(data) {
+export function agentIdentityAlertRows(data, nameOf) {
   return (data.alerts || []).map((a) => ({
     when: a.alert_time,
-    server: a.server_name,
+    server: nameOf(a.server_id, a.server_name),
     alert: a.metric_name,
     detail: a.detail,
     delivery: a.muted ? "Muted" : a.sent ? "Sent" : "Not sent",
@@ -112,10 +113,10 @@ export function agentChangesEmptyText(data, picked) {
   return none + ((data.identities || []).some((i) => !i.capture_time) ? " An identity with no capture yet is not covered." : "");
 }
 
-export function agentActivityRows(events) {
+export function agentActivityRows(events, nameOf) {
   return events.map((e) => ({
     when: e.event_time,
-    server: e.server_name,
+    server: nameOf(e.server_id, e.server_name),
     identity: e.principal_name,
     identity_id: e.identity_id,
     database: e.database_name,
@@ -147,7 +148,7 @@ function activityAnswer(res, marked) {
 }
 
 /** The Activity section. A pick of another identity starts a new read, and an answer to an older read is dropped. */
-function activitySection(data, generation, ctx) {
+function activitySection(data, nameOf, generation, ctx) {
   const names = new Map((data.identities || []).map((i) => [String(i.identity_id), i.principal_name]));
   if (names.has(identityFilter)) identityPick = { name: names.get(identityFilter), serverId };
   /* A cut or changed list can lack the picked identity (#14086). Only another server's whole list shows that it does not apply. */
@@ -183,7 +184,7 @@ function activitySection(data, generation, ctx) {
     mount(section, [
       ...head,
       answer.window_truncated && answer.truncation_note ? noticeStrip(answer.truncation_note) : null,
-      VIZ.table({ activity: agentActivityRows(events) }, {
+      VIZ.table({ activity: agentActivityRows(events, nameOf) }, {
         id: "agent-identities-activity", rowsKey: "activity", emptyText: answer.message || "No agent activity is stored.",
         columns: [
           { key: "when", label: "Time", format: "time" }, { key: "server", label: "Server" }, { key: "identity", label: "Identity" },
@@ -252,7 +253,8 @@ export async function buildAgentIdentities(body, generation, ctx) {
 
   const picked = serverId ? serverLabels(servers).find((o) => String(o.value) === serverId).label : null;
   const cut = agentIdentityCutText(data);
-  const activity = activitySection(data, generation, ctx);
+  const nameOf = sharedNames(servers.map((s) => ({ server_id: s.server_id, server_name: s.address, display_name: s.server_name })));
+  const activity = activitySection(data, nameOf, generation, ctx);
   const table = (title, key, rows, columns, emptyText) => [
     el("h3", { text: title }),
     VIZ.table({ [key]: rows }, { id: "agent-identities-" + key, rowsKey: key, columns, emptyText }),
@@ -265,20 +267,20 @@ export async function buildAgentIdentities(body, generation, ctx) {
     pageCaption(),
     serverPicker(servers, body, ctx),
     cut ? noticeStrip(cut) : null,
-    ...table("Identities", "identities", agentIdentityRows(data), [
+    ...table("Identities", "identities", agentIdentityRows(data, nameOf), [
       server, identity, identityId, { key: "kind", label: "Kind" }, { key: "marked_on", label: "Scope" }, { key: "state", label: "State" },
       { key: "captured", label: "Captured", format: "time" }, { key: "grants", label: "Grants" }, { ...administrative, wrap: true },
       { key: "unread", label: "Could not read", wrap: true }, { key: "note", label: "Note", wrap: true },
     ], data.mark_count > 0 ? "No marked identity applies to a SQL Server that Darling reads." : noMarkText(picked)),
-    ...table("Current Grants", "grants", agentGrantRows(data), [
+    ...table("Current Grants", "grants", agentGrantRows(data, nameOf), [
       server, identity, identityId, { key: "database", label: "Database" }, { key: "grant", label: "Grant", wrap: true }, administrative,
       { key: "captured", label: "Captured", format: "time" },
     ], agentGrantsEmptyText(data)),
-    ...table("Changes in the Last " + data.days + " Days", "changes", agentGrantChangeRows(data), [
+    ...table("Changes in the Last " + data.days + " Days", "changes", agentGrantChangeRows(data, nameOf), [
       { key: "seen", label: "Seen", format: "time" }, { key: "after", label: "Previous capture", format: "time" }, server, identity, identityId,
       { key: "change", label: "Change" }, { key: "grant", label: "Grant", wrap: true }, administrative,
     ], agentChangesEmptyText(data, picked)),
-    ...table("Alerts in the Last " + data.days + " Days, Without Dismissed Ones", "alerts", agentIdentityAlertRows(data), [
+    ...table("Alerts in the Last " + data.days + " Days, Without Dismissed Ones", "alerts", agentIdentityAlertRows(data, nameOf), [
       { key: "when", label: "When", format: "time" }, server, { key: "alert", label: "Alert" }, { key: "detail", label: "Detail", wrap: true },
       { key: "delivery", label: "Delivery" },
     ], "No agent identity alert in the last " + data.days + " days, not counting dismissed ones."),

@@ -11,6 +11,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -20,7 +21,10 @@ public sealed record AgentIdentitiesRead(
     IReadOnlyList<AgentIdentityServer> Servers, AgentPermissionsRead Permissions, IReadOnlyList<AgentPermissionChangeRow> Changes, IReadOnlyList<AgentAlertRow> Alerts,
     IReadOnlyList<AgentActivityRow> Activity, AgentActivityFilter ActivityFilter)
 {
-    public IReadOnlyList<AgentActivityViewRow> ActivityRows => Activity.Select(static a => new AgentActivityViewRow(a)).ToList();
+    /// <summary>What the lists' Server columns show for a name two servers share (#14157).</summary>
+    public SharedServerNames Names { get; } = SharedServerNames.Of(Servers.Select(static s => (s.ServerId, s.ServerName, s.Address)));
+
+    public IReadOnlyList<AgentActivityViewRow> ActivityRows => Activity.Select(a => new AgentActivityViewRow(a, Names)).ToList();
 
     /// <summary>Names the picked server, or none for all servers: a mark on another server is no part of that answer (#14135).</summary>
     public static string NoMarkText(string? pickedServer) =>
@@ -81,9 +85,9 @@ public sealed partial class ViewerDataService
     }
 }
 
-public sealed class AgentIdentityViewRow(AgentIdentityPermissions row)
+public sealed class AgentIdentityViewRow(AgentIdentityPermissions row, SharedServerNames names)
 {
-    public string Server => row.ServerName;
+    public string Server => names.LabelOf(row.ServerId, row.ServerName);
     public string Identity => row.Identity.PrincipalName;
     public long IdentityId => row.Identity.IdentityId;
     public string Kind => KindLabel(row.Identity.Kind);
@@ -110,9 +114,9 @@ public sealed class AgentIdentityViewRow(AgentIdentityPermissions row)
     };
 }
 
-public sealed class AgentGrantViewRow(AgentIdentityPermissions row, AgentGrant grant)
+public sealed class AgentGrantViewRow(AgentIdentityPermissions row, AgentGrant grant, SharedServerNames names)
 {
-    public string Server => row.ServerName;
+    public string Server => names.LabelOf(row.ServerId, row.ServerName);
     public string Identity => row.Identity.PrincipalName;
     public long IdentityId => row.Identity.IdentityId;
     public string Database => grant.DatabaseName;
@@ -122,13 +126,13 @@ public sealed class AgentGrantViewRow(AgentIdentityPermissions row, AgentGrant g
     internal static string Time(DateTime? utc) => utc is { } t ? ViewerTimeHelper.FormatFleetWide(t, "yyyy-MM-dd HH:mm") : "";
 }
 
-public sealed class AgentGrantChangeViewRow(AgentPermissionChangeRow row)
+public sealed class AgentGrantChangeViewRow(AgentPermissionChangeRow row, SharedServerNames names)
 {
     public DateTime SeenAtUtc => row.CaptureTimeUtc;
     public string SeenDisplay => AgentGrantViewRow.Time(row.CaptureTimeUtc);
     public DateTime? PreviousAtUtc => row.PreviousCaptureTimeUtc;
     public string PreviousDisplay => AgentGrantViewRow.Time(row.PreviousCaptureTimeUtc);
-    public string Server => row.ServerName;
+    public string Server => names.LabelOf(row.ServerId, row.ServerName);
     public string Identity => row.PrincipalName;
     public long IdentityId => row.IdentityId;
     public string Change => row.Change.Appeared ? "Appeared" : "Vanished";
@@ -136,11 +140,11 @@ public sealed class AgentGrantChangeViewRow(AgentPermissionChangeRow row)
     public string Administrative => row.Change.Grant.IsAdministrative ? "Yes" : "";
 }
 
-public sealed class AgentActivityViewRow(AgentActivityRow row)
+public sealed class AgentActivityViewRow(AgentActivityRow row, SharedServerNames names)
 {
     public DateTime EventAtUtc => row.EventTimeUtc;
     public string WhenDisplay => AgentGrantViewRow.Time(row.EventTimeUtc);
-    public string Server => row.ServerName;
+    public string Server => names.LabelOf(row.ServerId, row.ServerName);
     public string Identity => row.PrincipalName ?? "";
     public long IdentityId => row.IdentityId;
     public string Database => row.DatabaseName ?? "";
@@ -153,11 +157,11 @@ public sealed class AgentActivityViewRow(AgentActivityRow row)
     public string TextLine => string.Join(' ', Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 }
 
-public sealed class AgentIdentityAlertViewRow(AgentAlertRow row)
+public sealed class AgentIdentityAlertViewRow(AgentAlertRow row, SharedServerNames names)
 {
     public DateTime AlertAtUtc => row.AlertTimeUtc;
     public string WhenDisplay => AgentGrantViewRow.Time(row.AlertTimeUtc);
-    public string Server => row.ServerName;
+    public string Server => names.LabelOf(row.ServerId, row.ServerName);
     public string Alert => row.MetricName;
     public string Detail => row.DetailText ?? "";
     public string Delivery => row.Muted ? "Muted" : row.Sent ? "Sent" : "Not sent";

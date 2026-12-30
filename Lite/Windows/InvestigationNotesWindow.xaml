@@ -42,8 +42,14 @@
                                         ElementStyle="{StaticResource DataGridCellText}"/>
                     <DataGridTextColumn Header="Expires" Binding="{Binding ExpiresDisplay}" SortMemberPath="ExpiresLocal" Width="130"
                                         ElementStyle="{StaticResource DataGridCellText}"/>
-                    <DataGridTextColumn Header="Server" Binding="{Binding ServerDisplay}" Width="130"
-                                        ElementStyle="{StaticResource DataGridCellText}"/>
+                    <DataGridTextColumn Header="Server" Binding="{Binding ServerDisplay}" Width="130">
+                        <!-- A shared name carries its address, which can be wider than the column. -->
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
+                                <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
                     <DataGridTextColumn Header="Metric" Binding="{Binding MetricDisplay}" Width="110"
                                         ElementStyle="{StaticResource DataGridCellText}"/>
                     <DataGridTextColumn Header="Family" Binding="{Binding FamilyDisplay}" Width="90"

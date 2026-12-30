@@ -45,7 +45,8 @@ public sealed record ServerInventoryDto(
     DateTime? LastCollectedUtc,
     int? UtcOffsetMinutes = null,
     string? TimeZoneId = null,
-    string? VirtualMachineType = null);
+    string? VirtualMachineType = null,
+    string? ConnectionKey = null);
 
 /// <summary>
 /// The FinOps Server Inventory reads: the COLLECTED <c>server_properties</c> table joined to the <c>servers</c> registry, with the
@@ -804,7 +805,8 @@ SELECT
     /* #7176: the zone id and offset that turn sqlserver_start_time (server-local) into UTC. Appended LAST so no existing reader ordinal moves. */
     sp.utc_offset_minutes,
     sp.time_zone_id,
-    sp.virtual_machine_type
+    sp.virtual_machine_type,
+    s.server_name AS connection_key
 FROM (
     SELECT DISTINCT ON (server_id)
         server_id, edition, product_version, product_level, product_update_level,
@@ -866,7 +868,8 @@ ORDER BY s.is_enabled DESC, server_name";
                 LastCollectedUtc: reader.IsDBNull(19) ? null : reader.GetDateTime(19),
                 UtcOffsetMinutes: reader.IsDBNull(20) ? null : reader.GetInt32(20),
                 TimeZoneId: reader.IsDBNull(21) ? null : reader.GetString(21),
-                VirtualMachineType: reader.IsDBNull(22) ? null : reader.GetString(22)));
+                VirtualMachineType: reader.IsDBNull(22) ? null : reader.GetString(22),
+                ConnectionKey: reader.GetString(23)));
         }
         return items;
     }
