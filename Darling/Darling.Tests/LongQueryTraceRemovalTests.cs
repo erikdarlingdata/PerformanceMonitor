@@ -247,8 +247,7 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         Assert.DoesNotContain(AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.Attention), rig.Names);
     }
 
-    /* #9895: the drop that reaches the server is the guarded one, so a server that never had the session is not a failure, and the
-       own name is the only one the builder takes. */
+    /* A server-scoped session lives on one replica, and through a listener the intent picks the replica (#14086). */
     [Fact]
     public async Task Removal_DropsTheAttentionSession_OverTheRegistrationsOwnIntent_AsItWasCreated()
     {
@@ -274,6 +273,8 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         Assert.Equal(Microsoft.Data.SqlClient.ApplicationIntent.ReadOnly, new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(Assert.Single(opened)).ApplicationIntent);
     }
 
+    /* #9895: the drop that reaches the server is the guarded one, so a server that never had the session is not a failure, and the
+       own name is the only one the builder takes. */
     [Fact]
     public void TheAttentionDropOnRemoval_IsGuardedByExistence_AndTakesAnOwnNameOnly()
     {
