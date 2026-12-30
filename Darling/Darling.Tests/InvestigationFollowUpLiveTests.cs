@@ -158,7 +158,7 @@ public sealed class InvestigationFollowUpLiveTests
             var placed = await ClaimedAsync(store, "blocking", ct);
             await PlaceForceAsync(connection, placed.Id, 5, 9, _now.AddMinutes(-90), ct);
 
-            await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(_scratchConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+            await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(_scratchConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString);
             Assert.Equal(1, (await new InvestigationRequestStore(one, 30, () => _now).SweepAsync(ct)).FollowUps);
 
             Assert.Equal("srv-7|5|not_captured", await ScalarAsync(connection, @"

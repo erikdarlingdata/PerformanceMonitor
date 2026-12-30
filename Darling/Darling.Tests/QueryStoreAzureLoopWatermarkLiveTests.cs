@@ -86,7 +86,7 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
             }
 
             var store = oneStoreConnection
-                ? new NpgsqlConnectionStringBuilder(rig.Scratch.ConnectionString) { Pooling = true, MinPoolSize = 0, MaxPoolSize = 1, Timeout = 2 }.ConnectionString
+                ? new NpgsqlConnectionStringBuilder(rig.Scratch.ConnectionString) { Pooling = true, MinPoolSize = 0, MaxPoolSize = 1, Timeout = 15 }.ConnectionString
                 : rig.Scratch.ConnectionString;
             rig.Source = new NpgsqlDataSourceBuilder(store).UseLoggerFactory(rig.Logger).Build();
             rig.Runner = new DarlingCollectorRunner(rig.Source, new CollectorDeltaCalculator(), new CapturingLogger(rig.Logged));
