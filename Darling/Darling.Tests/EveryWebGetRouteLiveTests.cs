@@ -50,6 +50,9 @@ public sealed class EveryWebGetRouteLiveTests
     private const string ReadPrefix = "/api/read/";
     private const long SweepId = 900_001;
     private const int FewestRoutes = 200;
+
+    /* This host has no store owner login, and the token list answers 404 without one. */
+    private const string TokensRoute = "/api/mcp-tokens";
     private static readonly TimeSpan s_callLimit = TimeSpan.FromSeconds(30);
     private static readonly Regex s_errorStatus = new("\"status\"\\s*:\\s*\"error\"", RegexOptions.CultureInvariant);
     private static readonly Regex s_routePart = new("\\{[^}]+\\}", RegexOptions.CultureInvariant);
@@ -66,6 +69,7 @@ public sealed class EveryWebGetRouteLiveTests
         ["counter_name"] = "Batch Requests/sec",
         ["database_name"] = "Sales",
         ["deadlock_time"] = "2026-01-02T03:04:05",
+        ["end_utc"] = HoursAgo(1) + "Z",
         ["event_time"] = "2026-01-02T03:04:05",
         ["metric_name"] = "Blocking",
         ["plan_hash_a"] = "a1b2c3d4",
@@ -77,6 +81,7 @@ public sealed class EveryWebGetRouteLiveTests
         ["server_id"] = SqlServerId.ToString(CultureInfo.InvariantCulture),
         ["session_id"] = "61",
         ["sql_handle"] = "0x0200",
+        ["start_utc"] = HoursAgo(2) + "Z",
         ["table"] = "collect.store_metrics",
         ["wait_type"] = "CXPACKET",
         ["window_end"] = HoursAgo(1),
@@ -164,11 +169,11 @@ public sealed class EveryWebGetRouteLiveTests
             }
 
             var failures = answers.Where(answer => answer.Error is not null).ToList();
-            var refused = answers.Where(answer => answer.Status == StatusCodes.Status400BadRequest).ToList();
+            var refused = answers.Where(answer => answer.Status is >= 400 and < 500 && !answer.Address.StartsWith(TokensRoute, StringComparison.Ordinal)).ToList();
             Assert.True(failures.Count == 0 && refused.Count == 0,
                 $"{routes.Count} GET routes, {answers.Count} calls: {failures.Count} failed, {refused.Count} refused before the read ran.{Environment.NewLine}"
                 + string.Join(Environment.NewLine, failures.Select(f => $"FAILED {f.Status?.ToString(CultureInfo.InvariantCulture) ?? "no answer"} {f.Address}: {OneLine(f.Error!)}")
-                    .Concat(refused.Select(r => $"REFUSED {r.Address}: {OneLine(Shorten(r.Text))}"))));
+                    .Concat(refused.Select(r => $"REFUSED {r.Status} {r.Address}: {OneLine(Shorten(r.Text))}"))));
             bodySucceeded = true;
         }
         finally
@@ -216,7 +221,7 @@ public sealed class EveryWebGetRouteLiveTests
             "/api/database-states" => ["server_name=" + SqlServerName],
             "/api/investigation-export" => ["", "verdict=right&" + sql, "verdict=right&" + postgres],
             "/api/investigation-notes/pending" => ["", "all=true"],
-            "/api/mcp-tokens" => ["", "all=1"],
+            TokensRoute => ["", "all=1"],
             "/api/proposals" => ["", "state=pending"],
             "/api/query-tag-rules" => ["", $"server_id={SqlServerId}"],
             "/api/query-tag-rules/test" => [$"rule_id={seed.TagRuleId}", $"field=text&pattern=select&tag_id={seed.TagId}&window_hours=24"],
