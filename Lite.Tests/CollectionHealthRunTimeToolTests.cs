@@ -334,11 +334,30 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
         Assert.NotNull(reading.SkippedDayNote);
         Assert.Contains("Skipped day", reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains("36-hour stale line", reading.SkippedDayNote, StringComparison.Ordinal);
-        Assert.Contains($"no run for {hoursSinceLastRun:0.#} hours", reading.SkippedDayNote, StringComparison.Ordinal);
+        Assert.Contains($"no finished run for {hoursSinceLastRun:0.#} hours", reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains(reading.NextRunUtc!.Value.ToString("u", CultureInfo.InvariantCulture), reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains("not replayed", reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains("Lite collects only while it is open", reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains($"{CollectorRunTime.Format(TwoAm)} slot", reading.SkippedDayNote, StringComparison.Ordinal);
+    }
+
+    /* #14060: a run cut off at the slot leaves the day skipped, so the hours count from the run that finished. */
+    [Theory]
+    [InlineData(true)]    // the sweep holds the finished run, so nothing was looked up in the log
+    [InlineData(false)]   // the sweep holds none, and the log names it
+    public void ACancelledRunDoesNotHideTheSkippedDayNote(bool held)
+    {
+        var row = HealthRow(Daily, Ago(9));
+        row.CurrentStatus = "CANCELLED";
+        var finished = Now.AddHours(-40);
+
+        var reading = Assert.Single(McpCollectorRunTimes.Compute(
+            _serverId, new[] { new ScheduleManager.RunTimeSetting(Daily, TwoAm, 1440, true, held ? finished : null) }, new[] { row },
+            clock: null, Now, held ? null : new Dictionary<string, DateTime?> { [Daily] = finished })).Value;
+
+        Assert.True(reading.NextRunUtc > Now, "the next slot is ahead");
+        Assert.NotNull(reading.SkippedDayNote);
+        Assert.Contains("no finished run for 40 hours", reading.SkippedDayNote, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -443,6 +462,29 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
         Assert.DoesNotContain("not collected", root.GetProperty("collector_detail_note").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain(root.GetProperty("sweep_pressure").GetProperty("heaviest_collectors").EnumerateArray(),
             e => e.GetProperty("collector").GetString() == Daily);
+    }
+
+    /* #14060: the next run follows the finished run, and the cancelled one stays on the row as the last run. */
+    [Theory]
+    [InlineData(1, 1440)]
+    [InlineData(7, 10080)]
+    public async Task ACancelledRun_IsTheLastRun_AndTheNextRunFollowsTheFinishedOne(int finishedDaysAgo, int interval)
+    {
+        var now = DateTime.UtcNow;
+        /* Today's slot was five minutes ago, so a run since then moves the next one by a day. */
+        var minute = (int)(now - CollectorRunTime.Spread(_serverId) - TimeSpan.FromMinutes(5)).TimeOfDay.TotalMinutes;
+        var text = CollectorRunTime.Format(minute);
+        var finished = now.AddDays(-finishedDaysAgo).AddHours(-1);
+        var cancelled = now.AddMinutes(-1);
+        await SeedLogAsync(Daily, finished, "SUCCESS", 5000, 10);
+        await SeedLogAsync(Daily, cancelled, "CANCELLED", 900, 0);
+
+        var (rows, _) = await CallAsync(RunTimes((Daily, interval, text, true)), fullDetail: true);
+
+        Assert.Equal(cancelled, ParseUtc(rows[Daily].GetProperty("last_run")), TimeSpan.FromSeconds(1));
+        var expected = CollectorRunTime.NextDue(now, finished, minute, interval, _serverId, CollectorRunTime.LocalIsUtc);
+        Assert.NotEqual(expected, CollectorRunTime.NextDue(now, cancelled, minute, interval, _serverId, CollectorRunTime.LocalIsUtc));
+        Assert.Equal(expected, ParseUtc(rows[Daily].GetProperty("next_run_utc")), TimeSpan.FromMinutes(5));
     }
 
     /* #13662: a run that finished after the health rows were read is no missed run, and one older than the window still is. */

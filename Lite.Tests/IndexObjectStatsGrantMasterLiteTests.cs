@@ -33,6 +33,7 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
 {
     private readonly List<DuckDbInitializer> _initializers = [];
     private readonly string _tempDir;
+    private ServerManager? _serverManager;
 
     public IndexObjectStatsGrantMasterLiteTests()
     {
@@ -96,7 +97,7 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
         await duckDb.InitializeFromTemplateAsync();
 
         var configDir = Path.Combine(_tempDir, "config");
-        var serverManager = new ServerManager(configDir);
+        var serverManager = _serverManager = new ServerManager(configDir);
         var server = new ServerConnection { ServerName = "azure-grant-test", DisplayName = "azure-grant-test" };
         serverManager.AddServer(server);
         serverManager.GetConnectionStatus(server.Id).SqlEngineEdition = 5;
@@ -161,5 +162,40 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
         Assert.Contains("zeta", note!, StringComparison.Ordinal);
         Assert.DoesNotContain("master", note!.Split("first error")[0], StringComparison.Ordinal);
         Assert.Contains("1 of 2", note!, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #14060: a stop in the second database leaves the snapshot before it as the server's newest, with both databases, and the
+    /// collector stays due.
+    /// </summary>
+    [Fact]
+    public async Task AStopPartWayThrough_LeavesThePreviousSnapshotAsTheNewest_AndTheCollectorDue()
+    {
+        const string collector = "index_object_stats";
+        var (service, server, serverId) = await BuildAsync(new() { ["alpha"] = "rows", ["zeta"] = "rows" });
+        await service.RunCollectorDefinitionAsync(IndexObjectStatsCollector.Instance, server, CancellationToken.None);
+
+        using var stop = new CancellationTokenSource();
+        service.AzureDatabaseReaderOverrideForTests = (database, _) =>
+        {
+            if (database == "zeta")
+            {
+                stop.Cancel();
+                throw new InvalidOperationException("Operation cancelled by user.");
+            }
+
+            return Batch("rows", database);
+        };
+        var schedules = new ScheduleManager(Path.Combine(_tempDir, "config"));
+        var stopped = new RemoteCollectorService(_initializers[0], _serverManager!, schedules)
+        {
+            AzureDatabaseListOverrideForTests = service.AzureDatabaseListOverrideForTests,
+            AzureDatabaseReaderOverrideForTests = service.AzureDatabaseReaderOverrideForTests,
+        };
+        await stopped.RunCollectorAsync(server, collector, stop.Token);
+
+        var data = new LocalDataService(_initializers[0]);
+        Assert.Equal(["alpha", "zeta"], (await data.GetIndexUsageAsync(serverId)).Select(r => r.DatabaseName).Order());
+        Assert.Contains(collector, schedules.GetDueCollectorsForServer(server.Id, DateTime.UtcNow).Select(s => s.Name));
     }
 }

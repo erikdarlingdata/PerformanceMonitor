@@ -102,9 +102,21 @@ public partial class RemoteCollectorService
         }
     }
 
+    /// <summary>The <c>collection_log</c> status of a run the app's close cut off. It is history only, never a last run (#14060).</summary>
+    internal const string CancelledStatus = "CANCELLED";
+
     /// <summary>
-    /// Runs a shared collector definition (PerformanceMonitor.Collectors) against one server. The SQL phase and the storage
-    /// phase (appender write with the standard prefix columns) are timed separately (#1180).
+    /// #14060: the daily snapshots that are stored database by database and read as the server's newest <c>collection_time</c>.
+    /// </summary>
+    private static readonly HashSet<string> s_wholeServerSnapshots = new(StringComparer.Ordinal)
+    {
+        IndexObjectStatsCollector.Instance.Name,
+        DatabaseScopedConfigCollector.Instance.Name,
+    };
+
+    /// <summary>
+    /// Runs a shared collector definition (PerformanceMonitor.Collectors) against one server. A stop part way through one of
+    /// <see cref="s_wholeServerSnapshots"/> removes the databases it had stored, so the snapshot before it stays the newest (#14060).
     /// </summary>
     internal async Task<int> RunCollectorDefinitionAsync<TRow>(
         ICollectorDefinition<TRow> definition,
@@ -118,7 +130,54 @@ public partial class RemoteCollectorService
            store two different snapshots under one collection_time, making "the newest reading" ambiguous
            for every reader downstream. Darling's twin is DarlingCollectorRunner.RunAsync. */
         var collectionTime = CollectionTimeClock.NextStrictlyAfter(serverId, definition.Name, DateTime.UtcNow);
+        try
+        {
+            return await RunCollectorDefinitionAtAsync(definition, server, serverId, collectionTime, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && cancellationToken.IsCancellationRequested
+                                   && s_wholeServerSnapshots.Contains(definition.Name))
+        {
+            await RemoveStoppedSnapshotAsync(definition, serverId, collectionTime);
+            throw;
+        }
+    }
 
+    /// <summary>
+    /// Deletes what a stopped run stored under its stamp. It runs before the run's <c>collection_log</c> row is written, so the object
+    /// usage chain has not read the rows. A failure is logged and leaves them.
+    /// </summary>
+    private async Task RemoveStoppedSnapshotAsync(ICollectorSchemaInfo definition, int serverId, DateTime collectionTime)
+    {
+        try
+        {
+            /* No token: the run's own is already cancelled. The read lock is the one the log row takes next. */
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"DELETE FROM {definition.TargetTable} WHERE server_id = $1 AND {definition.PrefixTimeColumnName} = $2";
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = collectionTime });
+            await command.ExecuteNonQueryAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("Collector", $"The part of a stopped {definition.Name} run could not be removed, so its newest snapshot misses databases until the next run: {ex.Message}");
+            _duckDb.ReportFailure(ex);
+        }
+    }
+
+    /// <summary>
+    /// One run under its stamp. The SQL phase and the storage phase (appender write with the standard prefix columns) are timed
+    /// separately (#1180).
+    /// </summary>
+    private async Task<int> RunCollectorDefinitionAtAsync<TRow>(
+        ICollectorDefinition<TRow> definition,
+        ServerConnection server,
+        int serverId,
+        DateTime collectionTime,
+        CancellationToken cancellationToken)
+    {
         /* #12648: a Query Store run writes one batch per database under one stamp. Its stamp is in flight from here to every exit of
            this method, so a read bounded by the newest stamp leaves it out until the last batch has landed. */
         using var inFlight = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
