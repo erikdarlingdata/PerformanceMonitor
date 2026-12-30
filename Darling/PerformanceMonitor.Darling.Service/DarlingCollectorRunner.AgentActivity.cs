@@ -305,8 +305,7 @@ AND   aa.event_time BETWEEN $2 AND $3", connection);
 
         if (ensure.Instance is { } instance)
         {
-            state[AgentActivityCollector.InstancesStateKey] = AgentActivityCollector.InstancesText(
-                AgentActivityCollector.InstancesIn(context.State.GetValueOrDefault(AgentActivityCollector.InstancesStateKey)).Append(instance));
+            state[AgentActivityCollector.InstanceStateKey] = instance;
         }
 
         var stored = AgentActivityFinding.Parse(context.State.GetValueOrDefault(AgentActivityCollector.FindingStateKey));

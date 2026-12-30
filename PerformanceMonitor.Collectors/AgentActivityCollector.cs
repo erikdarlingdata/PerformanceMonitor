@@ -44,8 +44,8 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
     /// <summary>The state key of the <see cref="AgentLoginPeriod"/>s the unread files need.</summary>
     public const string PeriodsStateKey = "login_periods";
 
-    /// <summary>The state key of the instances that may hold the session, see <see cref="InstancesIn"/>.</summary>
-    public const string InstancesStateKey = "session_instances";
+    /// <summary>The state key of the instance the last run left the session on. A listener can take a connection to another one.</summary>
+    public const string InstanceStateKey = "session_instance";
 
     /// <summary>The count of events the running session has dropped since it started.</summary>
     public const string DroppedEventsMeasurement = "dropped_events_since_session_start";
@@ -98,14 +98,7 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
 
     public override string? WatermarkColumn => "event_time";
 
-    public override IReadOnlyList<string> StateKeys { get; } = [BookmarkStateKey, FilterStateKey, FindingStateKey, PeriodsStateKey, InstancesStateKey];
-
-    /// <summary>The instances a registration's runs left the session on. A listener can take each run to another replica.</summary>
-    public static IReadOnlyList<string> InstancesIn(string? stored) =>
-        (stored ?? string.Empty).Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-    /// <summary>The stored form that <see cref="InstancesIn"/> reads. Instance names compare without case.</summary>
-    public static string InstancesText(IEnumerable<string> instances) => string.Join('|', instances.Distinct(StringComparer.OrdinalIgnoreCase));
+    public override IReadOnlyList<string> StateKeys { get; } = [BookmarkStateKey, FilterStateKey, FindingStateKey, PeriodsStateKey, InstanceStateKey];
 
     /// <summary>
     /// Not Azure SQL Database, where a session is database scoped, and not Managed Instance, where an event_file target takes only a

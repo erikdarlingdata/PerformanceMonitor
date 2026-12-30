@@ -273,8 +273,9 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
         }
     }
 
-    /// <summary>A read-only registration through a listener, whose runs left the session on SQL-B and then on SQL-C.</summary>
-    private static async Task<(ServerRuntime Runtime, DarlingCollectorRunner Runner, DropConnections Connections)> OnTwoReplicasAsync(NpgsqlDataSource store, CancellationToken ct)
+    /// <summary>Through a listener the drop can reach another replica than the create, for a collector that is off and for a removed server.</summary>
+    [Fact]
+    public Task ADropThatReachesAnotherReplica_LeavesTheSessionAndItsState_AndIsTriedAgain() => RunAsync(async (store, _, ct) =>
     {
         var config = new MonitoredServer { Name = "listener", Host = "agent-listener", ReadOnlyIntent = true };
         var runtime = new ServerRuntime
@@ -285,84 +286,49 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
         var runner = new DarlingCollectorRunner(
             store, new CollectorDeltaCalculator(), databaseScope: (_, _) => new List<string>(), separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
         var connections = new DropConnections();
-        runner.AttentionSessionDropForTests = (_, _, _) => Task.CompletedTask;
-        runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
-        foreach (var instance in new[] { "SQL-B", "SQL-C" })
+        var attentionDrops = new List<string>();
+        runner.AttentionSessionDropForTests = (connectionString, _, _) =>
         {
-            var context = new CollectorContext
-            {
-                ServerId = config.ServerId, ServerName = "s", CollectionTime = Now, Deltas = new CollectorDeltaCalculator(), State = await runner.GetCollectorStateAsync(config.ServerId, AgentActivityCollector.Instance.Name, ct),
-                AgentLogins = [new AgentLogin(1, "agent")],
-            };
-            await runner.SaveCollectorStateAsync(
-                config.ServerId, AgentActivityCollector.Instance.Name,
-                DarlingCollectorRunner.StateAfter(new AgentActivityEnsure(AgentActivitySessionStep.Create, null, null, null, null, instance), context, Now), ct);
-        }
-
-        return (runtime, runner, connections);
-    }
-
-    [Fact]
-    public Task ADropThatReachesAnotherReplica_LeavesTheSessionAndItsState_AndIsTriedAgain() => RunAsync(async (store, _, ct) =>
-    {
-        var (runtime, runner, connections) = await OnTwoReplicasAsync(store, ct);
-        var registry = new MonitoredServerRegistryState();
-        registry.Publish([runtime.Config]);
-        var logger = new DarlingSelfAlertTests.CapturingLogger();
-        var worker = WorkerFor(registry, store, logger);
-        worker.ScheduleOverridesForTest = [new(runtime.ServerId, AgentActivityCollector.Instance.Name, null, null, Enabled: false)];
-        var state = new DarlingWorker.ServerLoopState { Config = runtime.Config, Runtime = runtime };
-        Task<Dictionary<string, string>> StoredAsync() => runner.GetCollectorStateAsync(runtime.ServerId, AgentActivityCollector.Instance.Name, ct);
+            attentionDrops.Add(connectionString);
+            return Task.CompletedTask;
+        };
+        runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
+        var context = new CollectorContext
+        {
+            ServerId = config.ServerId, ServerName = "s", CollectionTime = Now, Deltas = new CollectorDeltaCalculator(), AgentLogins = [new AgentLogin(1, "agent")],
+        };
+        await runner.SaveCollectorStateAsync(
+            config.ServerId, AgentActivityCollector.Instance.Name,
+            DarlingCollectorRunner.StateAfter(new AgentActivityEnsure(AgentActivitySessionStep.Create, null, null, null, null, "SQL-B"), context, Now), ct);
+        Task<Dictionary<string, string>> StoredAsync() => runner.GetCollectorStateAsync(config.ServerId, AgentActivityCollector.Instance.Name, ct);
         var before = await StoredAsync();
         Assert.NotEmpty(before[AgentActivityCollector.FilterStateKey]);
 
+        var registry = new MonitoredServerRegistryState();
+        registry.Publish([config]);
+        var logger = new DarlingSelfAlertTests.CapturingLogger();
+        var worker = WorkerFor(registry, store, logger);
+        worker.ScheduleOverridesForTest = [new(config.ServerId, AgentActivityCollector.Instance.Name, null, null, Enabled: false)];
+        var state = new DarlingWorker.ServerLoopState { Config = config, Runtime = runtime };
+
         connections.Reached = "SQL-A";
         await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now, ct);
-        await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now.AddMinutes(4), ct);
-        Assert.Equal(ApplicationIntent.ReadOnly, new SqlConnectionStringBuilder(Assert.Single(connections.Opened)).ApplicationIntent);
+        Assert.Equal(Now.AddMinutes(5), state.AgentActivityDropDueUtc);
+        await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now.AddMinutes(5), ct);
+        Assert.Equal(2, connections.Opened.Count);
+        Assert.Single(logger.Entries, e => e.Message.Contains("was not dropped", StringComparison.Ordinal));
+
+        await worker.DropRemovedServerSessionsAsync([new(config, runtime, LongQueryTraceApplied: false)], runner, ct);
+        Assert.Equal(3, connections.Opened.Count);
+        Assert.All(connections.Opened.Append(Assert.Single(attentionDrops)), c => Assert.Equal(ApplicationIntent.ReadOnly, new SqlConnectionStringBuilder(c).ApplicationIntent));
         Assert.Empty(connections.Drops);
         Assert.Equal(before, await StoredAsync());
-        Assert.Equal(Now.AddMinutes(5), state.AgentActivityDropDueUtc);
 
-        /* One of its two replicas leaves the other one to a later try. */
         connections.Reached = "sql-b";
-        await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now.AddMinutes(5), ct);
-        Assert.Single(connections.Drops);
-        Assert.Equal("SQL-C", (await StoredAsync())[AgentActivityCollector.InstancesStateKey]);
-
-        connections.Reached = "SQL-C";
         await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now.AddMinutes(10), ct);
-        await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now.AddDays(1), ct);
-        Assert.Equal(2, connections.Drops.Count);
-        Assert.Equal(string.Empty, (await StoredAsync())[AgentActivityCollector.InstancesStateKey]);
-        Assert.Single(logger.Entries, e => e.Message.Contains("the connection reached", StringComparison.Ordinal));
-    });
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public Task ARemovedServersDropThatReachesAnotherReplica_IsTriedAgain_UnlessTheServerIsBack(bool isBack) => RunAsync(async (store, _, ct) =>
-    {
-        var (runtime, runner, connections) = await OnTwoReplicasAsync(store, ct);
-        var registry = new MonitoredServerRegistryState();
-        registry.Publish([]);
-        var worker = WorkerFor(registry, store);
-
-        connections.Reached = "SQL-A";
-        await worker.DropRemovedServerSessionsAsync([new(runtime.Config, runtime, LongQueryTraceApplied: false)], runner, ct);
-        Assert.Equal(ApplicationIntent.ReadOnly, new SqlConnectionStringBuilder(Assert.Single(connections.Opened)).ApplicationIntent);
-        Assert.Empty(connections.Drops);
-
-        registry.Publish(isBack ? [runtime.Config] : []);
-        var now = DateTime.UtcNow;
-        connections.Reached = "SQL-B";
-        await worker.RetryRemovedAgentActivityDropsAsync(runner, now, ct);
-        Assert.Empty(connections.Drops);
-        await worker.RetryRemovedAgentActivityDropsAsync(runner, now.AddMinutes(6), ct);
-        connections.Reached = "SQL-C";
-        await worker.RetryRemovedAgentActivityDropsAsync(runner, now.AddMinutes(12), ct);
-        await worker.RetryRemovedAgentActivityDropsAsync(runner, now.AddDays(1), ct);
-        Assert.Equal(isBack ? 0 : 2, connections.Drops.Count);
+        Assert.Single(connections.Drops);
+        Assert.Equal(DateTime.MaxValue, state.AgentActivityDropDueUtc);
+        Assert.Empty((await StoredAsync())[AgentActivityCollector.InstanceStateKey]);
     });
 
     internal static DarlingWorker WorkerFor(MonitoredServerRegistryState registry, NpgsqlDataSource store, ILogger? logger = null) =>
@@ -413,11 +379,11 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
 
         var state = Connected();
         await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now, ct);
-        Assert.Equal(0, connections.Opened.Count);
+        Assert.Empty(connections.Opened);
 
         worker.ScheduleOverridesForTest = [new(config.ServerId, AgentActivityCollector.Instance.Name, null, null, Enabled: false)];
         await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now, ct);
-        Assert.Equal(0, connections.Opened.Count);
+        Assert.Empty(connections.Opened);
 
         /* The peer's mark goes. A refused drop is tried again five minutes later, and one that worked is not repeated. */
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config.agent_identities WHERE server_id = $1", peer.ServerId);
@@ -426,7 +392,7 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
         await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now, ct);
         connections.Refuse = false;
         await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now.AddMinutes(1), ct);
-        Assert.Equal(1, connections.Opened.Count);
+        Assert.Single(connections.Opened);
         await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now.AddMinutes(6), ct);
         await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now.AddDays(1), ct);
         Assert.Equal(2, connections.Opened.Count);

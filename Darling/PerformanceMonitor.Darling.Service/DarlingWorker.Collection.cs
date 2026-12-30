@@ -1511,8 +1511,6 @@ public sealed partial class DarlingWorker
                 pausedSinceLastRun = false;
             }
 
-            await RetryRemovedAgentActivityDropsAsync(runner, DateTime.UtcNow, stoppingToken);
-
             /* P1: snapshot the server list under the lock so the fire-and-track launch loop below iterates a
                STABLE array while the command loop reconciles the list concurrently (this also keeps the
                deliverer's / plan-fetcher's own locked Find/Select provably race-free). Taken AFTER the reload

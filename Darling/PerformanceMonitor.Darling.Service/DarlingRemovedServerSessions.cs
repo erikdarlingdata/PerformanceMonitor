@@ -27,19 +27,6 @@ namespace PerformanceMonitor.Darling.Service;
 /// </summary>
 internal sealed record RemovedLongQueryServer(MonitoredServer Config, ServerRuntime Runtime, bool? LongQueryTraceApplied, bool SchemaSessionRecorded = false);
 
-/// <summary>How one try to drop the agent activity session ended (#14086).</summary>
-internal enum AgentActivityDrop
-{
-    /// <summary>Dropped wherever a run left it, or another registration keeps it.</summary>
-    Settled,
-
-    /// <summary>The try failed, or an instance name that is not known leaves open who uses the session.</summary>
-    Failed,
-
-    /// <summary>The session is still on an instance that the connection did not reach.</summary>
-    OtherInstance,
-}
-
 /// <summary>
 /// Removing a server drops this install's Extended Events sessions on it, and nothing else (#4961): the long-query trace's
 /// session, the deadlock and blocked-process sessions this install chose in the server's databases, and its own
@@ -148,8 +135,7 @@ internal static class DarlingRemovedServerSessions
     /// One attempt, and the caller's token is the timeout. <paramref name="schemaOn"/> and
     /// <paramref name="schemaInstanceGuard"/> are the same for <c>schema_objects</c>. Unset, its session is not touched.
     /// </summary>
-    /// <returns>How the drop of the agent activity session ended, the one the caller tries again.</returns>
-    internal static async Task<AgentActivityDrop> DropAsync(
+    internal static async Task DropAsync(
         RemovedLongQueryServer removed,
         DarlingCollectorRunner runner,
         IReadOnlyList<MonitoredServer>? remaining,
@@ -167,12 +153,10 @@ internal static class DarlingRemovedServerSessions
         await DropOwnFallbacksAsync(removed, runner, others, logger, cancellationToken);
         await DropAttentionSessionAsync(
             removed, runner, attentionInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
-        var agentActivity = await DropAgentActivitySessionAsync(
-            removed.Runtime, runner, agentActivityInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), "removed server",
-            logOtherInstance: true, logger, cancellationToken);
+        await DropAgentActivitySessionAsync(
+            removed.Runtime, runner, agentActivityInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), "removed server", logger, cancellationToken);
         await DropSchemaSessionAsync(
             removed, runner, others, schemaOn ?? (_ => false), schemaInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
-        return agentActivity;
     }
 
     /// <summary>
@@ -243,91 +227,64 @@ internal static class DarlingRemovedServerSessions
     }
 
     /// <summary>
-    /// Drops this install's agent activity session (#14086) and clears its stored state. Kept where another registration with a marked login
-    /// may use it on the same instance (<paramref name="instanceGuard"/>). A connection that reaches an instance the runs did not leave the
-    /// session on drops and clears nothing. Never throws: a failure is logged, with <paramref name="owner"/> as what the session belonged to.
+    /// This install's agent activity session (#14086). Kept where another registration with a marked login may use it on the same instance
+    /// (<paramref name="instanceGuard"/>). Drops nothing on an instance other than the one the last run left it on.
+    /// Never throws: a failure is logged, with <paramref name="owner"/> as what the session belonged to.
     /// </summary>
-    /// <param name="logOtherInstance">False on a repeated try, so a session on another instance is logged once.</param>
-    internal static async Task<AgentActivityDrop> DropAgentActivitySessionAsync(
+    /// <param name="logOtherInstance">Asked before another instance is logged. Unset, it is.</param>
+    /// <returns>False when the session may still be there with no other registration known to keep it, so a later try can drop it.</returns>
+    internal static async Task<bool> DropAgentActivitySessionAsync(
         ServerRuntime server,
         DarlingCollectorRunner runner,
         Func<CancellationToken, Task<LongQueryTraceInstanceGuard>> instanceGuard,
         string owner,
-        bool logOtherInstance,
         ILogger logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<bool>? logOtherInstance = null)
     {
         if (runner.AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.AgentActivity) is not { } sessionName
             || !AgentActivityCollector.Instance.AppliesTo(server.Target))
         {
-            return AgentActivityDrop.Settled;
+            return true;
         }
 
-        var name = server.Config.DisplayName;
-        IReadOnlyList<string> left = [];
         try
         {
             var guard = await instanceGuard(cancellationToken);
             if (guard.RemovalSkipReason() is { } skipReason)
             {
-                logger.LogInformation("[{Server}] The agent activity XE session of the {Owner} was left in place: {Reason}.", name, owner, skipReason);
-                if (!guard.Kept)
-                {
-                    return AgentActivityDrop.Failed;
-                }
+                logger.LogInformation("[{Server}] The agent activity XE session of the {Owner} was left in place: {Reason}.", server.Config.DisplayName, owner, skipReason);
+                return guard.Kept;
             }
-            else
-            {
-                var state = await runner.GetCollectorStateAsync(server.ServerId, AgentActivityCollector.Instance.Name, cancellationToken);
-                var instances = AgentActivityCollector.InstancesIn(state.GetValueOrDefault(AgentActivityCollector.InstancesStateKey));
 
-                /* The registration's own intent, as the create has it: through a listener, another intent reaches another replica (#14086). */
-                await using var connection = await (runner.AgentActivityDropConnectionForTests ?? DarlingAgentActivitySession.OpenForDropAsync)(
-                    server.ConnectionString, cancellationToken);
-                var reached = await connection.InstanceNameAsync(cancellationToken);
-                left = instances.Where(instance => !string.Equals(instance, reached, StringComparison.OrdinalIgnoreCase)).ToList();
-                if (left.Count > 0 && logOtherInstance)
+            var state = await runner.GetCollectorStateAsync(server.ServerId, AgentActivityCollector.Instance.Name, cancellationToken);
+
+            /* The registration's own intent, as the create has it: through a listener, another intent reaches another replica (#14086). */
+            await using var connection = await (runner.AgentActivityDropConnectionForTests ?? DarlingAgentActivitySession.OpenForDropAsync)(
+                server.ConnectionString, cancellationToken);
+            var reached = await connection.InstanceNameAsync(cancellationToken);
+            if (state.GetValueOrDefault(AgentActivityCollector.InstanceStateKey) is { Length: > 0 } created
+                && !string.Equals(created, reached, StringComparison.OrdinalIgnoreCase))
+            {
+                if (logOtherInstance?.Invoke() != false)
                 {
                     logger.LogWarning(
-                        "[{Server}] The agent activity XE session of the {Owner} is on {Instances}, and the connection reached {Reached}. Darling tries again every 5 minutes.",
-                        name, owner, string.Join(", ", left), reached ?? "an instance with no name");
+                        "[{Server}] The agent activity XE session of the {Owner} was not dropped: it is on {Created}, and the connection reached {Reached}.",
+                        server.Config.DisplayName, owner, created, reached);
                 }
 
-                if (left.Count > 0 && left.Count == instances.Count)
-                {
-                    return AgentActivityDrop.OtherInstance;
-                }
-
-                await connection.ExecuteAsync(AgentActivityXeSession.BuildDropIfExistsSql(sessionName), cancellationToken);
+                return false;
             }
+
+            await connection.ExecuteAsync(AgentActivityXeSession.BuildDropIfExistsSql(sessionName), cancellationToken);
+            return true;
         }
         catch (Exception ex)
         {
             logger.LogWarning(
-                "[{Server}] Could not drop the agent activity XE session of the {Owner}; it may remain on the server: {Message}", name, owner, ex.Message);
-            return AgentActivityDrop.Failed;
+                "[{Server}] Could not drop the agent activity XE session of the {Owner}; it may remain on the server: {Message}", server.Config.DisplayName, owner, ex.Message);
+            return false;
         }
-
-        try
-        {
-            /* A run after the collector is on again must not find the dropped session missing, nor raise an old finding. */
-            await runner.SaveCollectorStateAsync(
-                server.ServerId, AgentActivityCollector.Instance.Name,
-                new Dictionary<string, string>
-                {
-                    [AgentActivityCollector.FilterStateKey] = string.Empty,
-                    [AgentActivityCollector.FindingStateKey] = string.Empty,
-                    [AgentActivityCollector.InstancesStateKey] = AgentActivityCollector.InstancesText(left),
-                },
-                cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning("[{Server}] Could not clear the state of the agent activity session of the {Owner}: {Message}", name, owner, ex.Message);
-            return AgentActivityDrop.Failed;
-        }
-
-        return left.Count == 0 ? AgentActivityDrop.Settled : AgentActivityDrop.OtherInstance;
     }
 
     /// <summary>
@@ -361,13 +318,15 @@ internal static class DarlingRemovedServerSessions
                 return;
             }
 
+            /* The registration's own intent, as the create has it: through a listener, another intent reaches another replica (#14086). */
+            var connectionString = server.ConnectionString;
             if (runner.AttentionSessionDropForTests is { } drop)
             {
-                await drop(server, sessionName, cancellationToken);
+                await drop(connectionString, sessionName, cancellationToken);
             }
             else
             {
-                using var connection = new SqlConnection(DarlingXeSessions.WithoutReadOnlyIntent(server.ConnectionString));
+                using var connection = new SqlConnection(connectionString);
                 await connection.OpenAsync(cancellationToken);
                 using var command = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerDropIfExistsSql(sessionName), connection);
                 command.CommandTimeout = 60;
@@ -484,7 +443,6 @@ internal static class DarlingRemovedServerSessions
 
         if (database.Length == 0)
         {
-            /* The schema capture creates this session over a connection with no read-only intent, so the drop needs the same one. */
             using var connection = new SqlConnection(DarlingXeSessions.WithoutReadOnlyIntent(server.ConnectionString));
             await connection.OpenAsync(cancellationToken);
             await DarlingSchemaXeSession.DropAsync(connection, sessionName, databaseScoped: false, cancellationToken);

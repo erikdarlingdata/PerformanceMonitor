@@ -1319,7 +1319,7 @@ public sealed partial class DarlingWorker
             using var sessionDrop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             sessionDrop.CancelAfter(DarlingRemovedServerSessions.Timeout);
             /* On premises the guard reads the other registrations' last-known instance names, inside the same timeout. */
-            var agentActivity = await DarlingRemovedServerSessions.DropAsync(
+            await DarlingRemovedServerSessions.DropAsync(
                 removed,
                 runner,
                 remaining,
@@ -1334,10 +1334,6 @@ public sealed partial class DarlingWorker
                 token => LongQueryTraceInstanceGuardFor(
                     removed.Runtime.ServerId, remaining, AttentionOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
                 token => AgentActivityInstanceGuardFor(removed.Runtime.ServerId, remaining, runner, token));
-            if (agentActivity == AgentActivityDrop.OtherInstance)
-            {
-                _removedAgentActivityDrops[removed.Runtime.ServerId] = (removed.Runtime, DateTime.UtcNow + s_agentActivityDropRetry);
-            }
         }
     }
 

@@ -19,11 +19,8 @@ namespace PerformanceMonitor.Darling.Service;
 
 public sealed partial class DarlingWorker
 {
-    /// <summary>How long a drop that is not settled waits for its next try: it failed, reached another instance, or an instance name is not known.</summary>
+    /// <summary>How long a drop that is not settled waits for its next try: a failed one, one that reached another instance, or one with an instance name not known.</summary>
     private static readonly TimeSpan s_agentActivityDropRetry = TimeSpan.FromMinutes(5);
-
-    /// <summary>The removed servers whose session is still on another instance. Only the sweep loop, which also runs the reload, uses it.</summary>
-    private readonly Dictionary<int, (ServerRuntime Runtime, DateTime DueUtc)> _removedAgentActivityDrops = new();
 
     private bool AgentActivityOn(int serverId) =>
         StoreConfigProvider.ResolveSchedule(AgentActivityCollector.Instance.Name, serverId, _scheduleOverrides).Enabled;
@@ -44,6 +41,7 @@ public sealed partial class DarlingWorker
         if (AgentActivityOn(serverId))
         {
             server.AgentActivityDropDueUtc = DateTime.MinValue;
+            server.AgentActivityOtherInstanceLogged = false;
             return;
         }
 
@@ -55,48 +53,35 @@ public sealed partial class DarlingWorker
         server.AgentActivityDropDueUtc = utcNow + s_agentActivityDropRetry;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(DarlingRemovedServerSessions.Timeout);
-        var outcome = await DarlingRemovedServerSessions.DropAgentActivitySessionAsync(
-            runtime, runner, token => AgentActivityInstanceGuardFor(serverId, _registryState.Read()?.Servers, runner, token), "disabled collector",
-            logOtherInstance: !server.AgentActivityOtherInstanceLogged, _logger, budget.Token);
-        cancellationToken.ThrowIfCancellationRequested();
-        server.AgentActivityOtherInstanceLogged |= outcome == AgentActivityDrop.OtherInstance;
-        if (outcome == AgentActivityDrop.Settled)
+        if (!await DarlingRemovedServerSessions.DropAgentActivitySessionAsync(
+            runtime, runner, token => AgentActivityInstanceGuardFor(serverId, _registryState.Read()?.Servers, runner, token), "disabled collector", _logger, budget.Token,
+            logOtherInstance: () =>
+            {
+                var isFirst = !server.AgentActivityOtherInstanceLogged;
+                server.AgentActivityOtherInstanceLogged = true;
+                return isFirst;
+            }))
         {
+            return;
+        }
+
+        try
+        {
+            /* A run after the collector is on again must not find the dropped session missing, nor raise an old finding. */
+            await runner.SaveCollectorStateAsync(
+                serverId, AgentActivityCollector.Instance.Name,
+                new Dictionary<string, string>
+                {
+                    [AgentActivityCollector.FilterStateKey] = string.Empty,
+                    [AgentActivityCollector.FindingStateKey] = string.Empty,
+                    [AgentActivityCollector.InstanceStateKey] = string.Empty,
+                },
+                cancellationToken);
             server.AgentActivityDropDueUtc = DateTime.MaxValue;
         }
-    }
-
-    /// <summary>
-    /// Tries again to drop the agent activity sessions of removed servers whose drop reached another instance (#14086). The registration and
-    /// its password are gone from the store, so the list ends with the service.
-    /// </summary>
-    internal async Task RetryRemovedAgentActivityDropsAsync(DarlingCollectorRunner runner, DateTime utcNow, CancellationToken cancellationToken)
-    {
-        foreach (var (serverId, pending) in _removedAgentActivityDrops.ToList())
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            var remaining = _registryState.Read()?.Servers;
-            if (remaining?.Any(server => server.ServerId == serverId) == true)
-            {
-                /* Added again: the session belongs to that registration's runs. */
-                _removedAgentActivityDrops.Remove(serverId);
-                continue;
-            }
-
-            if (utcNow < pending.DueUtc)
-            {
-                continue;
-            }
-
-            _removedAgentActivityDrops[serverId] = pending with { DueUtc = utcNow + s_agentActivityDropRetry };
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            budget.CancelAfter(DarlingRemovedServerSessions.Timeout);
-            var outcome = await DarlingRemovedServerSessions.DropAgentActivitySessionAsync(
-                pending.Runtime, runner, token => AgentActivityInstanceGuardFor(serverId, remaining, runner, token), "removed server",
-                logOtherInstance: false, _logger, budget.Token);
-            if (outcome == AgentActivityDrop.Settled)
-            {
-                _removedAgentActivityDrops.Remove(serverId);
-            }
+            _logger.LogWarning("[{Server}] Could not clear the state of the disabled agent activity collector: {Message}", server.Config.DisplayName, ex.Message);
         }
     }
 

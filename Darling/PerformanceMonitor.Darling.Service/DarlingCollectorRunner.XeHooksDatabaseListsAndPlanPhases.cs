@@ -171,9 +171,9 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// Replaces the connection a removal opens to drop this install's own client-timeout session on a server-scoped server (#9895):
-    /// called with the server and the session name. Null in production.
+    /// called with the connection string it would open and the session name. Null in production.
     /// </summary>
-    internal Func<ServerRuntime, string, CancellationToken, Task>? AttentionSessionDropForTests { get; set; }
+    internal Func<string, string, CancellationToken, Task>? AttentionSessionDropForTests { get; set; }
 
     /// <summary>A test replaces the connection that drops an agent activity session (#14086), opened with the final connection string. Null in production.</summary>
     internal Func<string, CancellationToken, Task<IAgentActivityDropConnection>>? AgentActivityDropConnectionForTests { get; set; }
