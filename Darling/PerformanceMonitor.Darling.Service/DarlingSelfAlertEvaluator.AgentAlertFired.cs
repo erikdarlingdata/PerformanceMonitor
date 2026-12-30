@@ -258,16 +258,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     private static async Task<DateTime?> ReadAgentAlertFiredMarkAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
     {
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        var marks = await ReadAgentMarksAsync(connection, serverId, cancellationToken);
+        var marks = await ReadAgentMarksAsync(postgres, serverId, cancellationToken);
         return marks.TryGetValue(AgentAlertFiredMark, out var mark) ? mark : null;
     }
 
     private static async Task MoveAgentAlertFiredMarkAsync(
         NpgsqlDataSource postgres, int serverId, AgentAlertFiredState state, DateTime capturedAt, CancellationToken cancellationToken)
     {
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        await StampAgentMarksAsync(connection, serverId, [AgentAlertFiredMark], capturedAt, cancellationToken);
+        await StampAgentMarksAsync(postgres, serverId, [AgentAlertFiredMark], capturedAt, cancellationToken);
         state.Mark = capturedAt;
         state.SentThrough.Clear();
         state.RefusedAt.Clear();

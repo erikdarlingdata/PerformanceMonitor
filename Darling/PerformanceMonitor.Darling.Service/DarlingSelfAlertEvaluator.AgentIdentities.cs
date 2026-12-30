@@ -69,18 +69,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         _lastAgentPass[key] = now;
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        var marks = await ReadAgentMarksAsync(connection, serverId, cancellationToken);
+        /* No connection is held across the pass: every read and the alert delivery take their own from the same pool (#14182). */
+        var marks = await ReadAgentMarksAsync(postgres, serverId, cancellationToken);
         var identities = await AgentIdentityStore.ReadForServerAsync(postgres, serverId, ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken);
         /* The stored changes do not depend on this read, so they go out before the last line reports its failure. */
-        var loginRead = ReadNewAgentLoginsAsync(postgres, connection, serverId, marks, now, cancellationToken);
+        var loginRead = ReadNewAgentLoginsAsync(postgres, serverId, marks, now, cancellationToken);
         await ((Task)loginRead).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         var newLogins = loginRead.IsCompletedSuccessfully ? await loginRead : new NewAgentLogins([], []);
 
-        await AnnounceAgentNewsAsync(connection, serverId, serverName, identities, newLogins, now, cancellationToken);
+        await AnnounceAgentNewsAsync(postgres, serverId, serverName, identities, newLogins, now, cancellationToken);
         if (identities.Count > 0)
         {
-            await AnnounceAdministrativeGrantsAsync(connection, serverId, serverName, identities, marks, now, cancellationToken);
+            await AnnounceAdministrativeGrantsAsync(postgres, serverId, serverName, identities, marks, now, cancellationToken);
         }
 
         await loginRead;
@@ -90,10 +90,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// Announces the stored changes and the new logins. Identity changes and new logins share a metric and its cooldown, so they go in one message.
     /// </summary>
     private async Task AnnounceAgentNewsAsync(
-        NpgsqlConnection connection, int serverId, string serverName, IReadOnlyList<AgentIdentity> identities, NewAgentLogins newLogins, DateTime now,
+        NpgsqlDataSource postgres, int serverId, string serverName, IReadOnlyList<AgentIdentity> identities, NewAgentLogins newLogins, DateTime now,
         CancellationToken cancellationToken)
     {
-        var changes = identities.Count > 0 ? await ReadUnannouncedAgentChangesAsync(connection, serverId, identities, cancellationToken) : [];
+        var changes = identities.Count > 0 ? await ReadUnannouncedAgentChangesAsync(postgres, serverId, identities, cancellationToken) : [];
         var key = Key(serverId);
         var escalations = new List<AgentAlertLine>();
         var identityLines = new List<AgentAlertLine>();
@@ -165,7 +165,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             AlertSeverityLevel.Warning, noun, now, cancellationToken);
         if (sentIdentities && newLogins.MarkKeys.Count > 0)
         {
-            await StampAgentMarksAsync(connection, serverId, newLogins.MarkKeys, now, cancellationToken);
+            await StampAgentMarksAsync(postgres, serverId, newLogins.MarkKeys, now, cancellationToken);
         }
 
         if (changes.Count == 0)
@@ -176,7 +176,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var announced = changes
             .Where(c => (sentEscalations || !escalationIds.Contains(c.ChangeId)) && (sentIdentities || !identityIds.Contains(c.ChangeId)))
             .Select(static c => c.ChangeId).ToArray();
-        await using var command = new NpgsqlCommand("UPDATE collect.agent_permission_changes SET announced_at = $1 WHERE change_id = ANY ($2)", connection);
+        await using var command = postgres.CreateCommand("UPDATE collect.agent_permission_changes SET announced_at = $1 WHERE change_id = ANY ($2)");
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, AgentPermissionGate.Unspecified(now));
         command.Parameters.AddWithValue(announced);
@@ -184,11 +184,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     private async Task AnnounceAdministrativeGrantsAsync(
-        NpgsqlConnection connection, int serverId, string serverName, IReadOnlyList<AgentIdentity> identities, Dictionary<string, DateTime> marks, DateTime now,
+        NpgsqlDataSource postgres, int serverId, string serverName, IReadOnlyList<AgentIdentity> identities, Dictionary<string, DateTime> marks, DateTime now,
         CancellationToken cancellationToken)
     {
-        var captures = await AgentPermissionGate.ReadNewestAsync(
-            connection, serverId, identities.Select(static i => i.IdentityId).ToArray(), ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken);
+        var captures = await ReadNewestAgentCapturesAsync(postgres, serverId, identities, cancellationToken);
         var lines = new List<AgentAlertLine>();
         var due = new List<string>();
         foreach (var identity in identities)
@@ -199,7 +198,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             {
                 if (marks.ContainsKey(mark))
                 {
-                    await using var clear = new NpgsqlCommand("DELETE FROM collect.agent_alert_marks WHERE server_id = $1 AND mark_key = $2", connection);
+                    await using var clear = postgres.CreateCommand("DELETE FROM collect.agent_alert_marks WHERE server_id = $1 AND mark_key = $2");
                     clear.Parameters.AddWithValue(serverId);
                     clear.Parameters.AddWithValue(mark);
                     await clear.ExecuteNonQueryAsync(cancellationToken);
@@ -216,13 +215,21 @@ internal sealed partial class DarlingSelfAlertEvaluator
             AgentAdministrativeGrantMetric, _lastAgentAdministrative, Key(serverId), serverName, lines, "No administrative grant",
             AlertSeverityLevel.Warning, "administrative grant(s) held", now, cancellationToken))
         {
-            await StampAgentMarksAsync(connection, serverId, due, now, cancellationToken);
+            await StampAgentMarksAsync(postgres, serverId, due, now, cancellationToken);
         }
+    }
+
+    private static async Task<Dictionary<long, AgentPermissionGate.Capture>> ReadNewestAgentCapturesAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<AgentIdentity> identities, CancellationToken cancellationToken)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        return await AgentPermissionGate.ReadNewestAsync(
+            connection, serverId, identities.Select(static i => i.IdentityId).ToArray(), ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken);
     }
 
     /// <summary>The logins to announce. In a server's first day the matching logins are recorded here and none is returned.</summary>
     private static async Task<NewAgentLogins> ReadNewAgentLoginsAsync(
-        NpgsqlDataSource postgres, NpgsqlConnection connection, int serverId, Dictionary<string, DateTime> marks, DateTime now, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, Dictionary<string, DateTime> marks, DateTime now, CancellationToken cancellationToken)
     {
         var logins = await AgentIdentityStore.SuggestAsync(
             postgres, serverId, now - s_agentLoginLookback, ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken, unrecordedOnly: true);
@@ -235,7 +242,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         if (!hasBaseline || now - started < AgentLoginBaseline)
         {
-            await StampAgentMarksAsync(connection, serverId, keys, now, cancellationToken);
+            await StampAgentMarksAsync(postgres, serverId, keys, now, cancellationToken);
             return new([], []);
         }
 
@@ -307,9 +314,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     /// <summary>The oldest unannounced changes of the marked identities, in whole captures: the ties keep the row cap from splitting one.</summary>
     private static async Task<List<StoredAgentChange>> ReadUnannouncedAgentChangesAsync(
-        NpgsqlConnection connection, int serverId, IReadOnlyList<AgentIdentity> identities, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<AgentIdentity> identities, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(@"
+        await using var command = postgres.CreateCommand(@"
 SELECT s.change_id, s.identity_id, s.principal_name, s.identity_kind, s.change_kind = 'appeared', s.row_type, s.database_name, s.permission_name,
        s.permission_state, s.class_desc, s.schema_name, s.object_name, s.column_name, 0, 0, s.capture_time
 FROM collect.agent_permission_changes AS s
@@ -317,7 +324,7 @@ WHERE s.server_id = $1
 AND   s.identity_id = ANY ($2)
 AND   s.announced_at IS NULL
 ORDER BY s.capture_time
-FETCH FIRST 5000 ROWS WITH TIES", connection);
+FETCH FIRST 5000 ROWS WITH TIES");
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(identities.Select(static i => i.IdentityId).ToArray());
@@ -333,9 +340,9 @@ FETCH FIRST 5000 ROWS WITH TIES", connection);
         return changes.OrderBy(static c => c.CaptureTime).ThenBy(static c => c.ChangeId).ToList();
     }
 
-    private static async Task<Dictionary<string, DateTime>> ReadAgentMarksAsync(NpgsqlConnection connection, int serverId, CancellationToken cancellationToken)
+    private static async Task<Dictionary<string, DateTime>> ReadAgentMarksAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand("SELECT mark_key, alerted_at FROM collect.agent_alert_marks WHERE server_id = $1", connection);
+        await using var command = postgres.CreateCommand("SELECT mark_key, alerted_at FROM collect.agent_alert_marks WHERE server_id = $1");
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
         var marks = new Dictionary<string, DateTime>(StringComparer.Ordinal);
@@ -348,12 +355,12 @@ FETCH FIRST 5000 ROWS WITH TIES", connection);
         return marks;
     }
 
-    private static async Task StampAgentMarksAsync(NpgsqlConnection connection, int serverId, List<string> keys, DateTime now, CancellationToken cancellationToken)
+    private static async Task StampAgentMarksAsync(NpgsqlDataSource postgres, int serverId, List<string> keys, DateTime now, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(@"
+        await using var command = postgres.CreateCommand(@"
 INSERT INTO collect.agent_alert_marks (server_id, mark_key, alerted_at)
 SELECT $1, k, $3 FROM unnest($2) AS k
-ON CONFLICT (server_id, mark_key) DO UPDATE SET alerted_at = EXCLUDED.alerted_at", connection);
+ON CONFLICT (server_id, mark_key) DO UPDATE SET alerted_at = EXCLUDED.alerted_at");
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(keys.ToArray());

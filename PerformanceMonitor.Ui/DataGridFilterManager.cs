@@ -204,6 +204,9 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         var known = KnownColumns();
         foreach (var filter in stored)
         {
+            /* A Server column can be bound to ServerLabel, and a filter stored by 3.16.0 or earlier names it ServerName. */
+            if (filter.ColumnName == "ServerName" && !known.Contains("ServerName") && known.Contains("ServerLabel"))
+                filter.ColumnName = "ServerLabel";
             if (known.Contains(filter.ColumnName) && !_filters.ContainsKey(filter.ColumnName))
                 _filters[filter.ColumnName] = filter;
         }
