@@ -13,6 +13,8 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Darling.Tests;
+using Microsoft.Extensions.DependencyInjection;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
@@ -98,6 +100,47 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         Assert.Equal("unmarked", Text(Parse(await McpAgentIdentityTools.UnmarkAgentIdentity(_data, id!)), "status"));
         Assert.Equal("not_found", Text(Parse(await McpAgentIdentityTools.UnmarkAgentIdentity(_data, id!)), "code"));
         Assert.Equal("invalid", Text(Parse(await McpAgentIdentityTools.UnmarkAgentIdentity(_data, "1.5e18")), "code"));
+    }
+
+    /// <summary>Darling's tools take a number here, so a call written for them sends one. The id is above 2^53.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnIdentityId_IsTakenAsTextAndAsANumber(bool asNumber)
+    {
+        var identity = await MarkAsync("agent", _alpha);
+        Assert.True(identity.IdentityId > 1L << 53);
+        foreach (var marked in new[] { identity, await MarkAsync("other", _alpha) })
+        {
+            Capture(marked, _now.AddDays(-2), Login, User);
+            Capture(marked, _now.AddDays(-1), Login, User, Reader);
+        }
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var host = await McpInProcessHost.StartAsync(
+            [typeof(McpAgentIdentityTools), typeof(McpAgentPermissionTools)],
+            static type => type == typeof(LocalDataService) || type == typeof(ServerManager), static _ => null, installGuard: false, ct,
+            builder =>
+            {
+                builder.Services.AddSingleton(_data);
+                builder.Services.AddSingleton(_servers);
+                builder.WithRequestFilters(McpHostService.AddCallToolFilters);
+            });
+        var arguments = new Dictionary<string, object?>
+        {
+            ["identity_id"] = asNumber ? identity.IdentityId : identity.IdentityId.ToString(CultureInfo.InvariantCulture),
+        };
+        async Task<string> CallAsync(string tool) => McpInProcessHost.TextOf(await host.Client.CallToolAsync(tool, arguments, cancellationToken: ct));
+
+        var changes = await CallAsync("get_agent_permission_changes");
+        Assert.True(changes.StartsWith('{'), changes);
+        var row = Assert.Single(Parse(changes).GetProperty("changes").EnumerateArray());
+        Assert.Equal(identity.IdentityId.ToString(CultureInfo.InvariantCulture), Text(row, "identity_id"));
+
+        var unmarked = await CallAsync("unmark_agent_identity");
+        Assert.True(unmarked.StartsWith('{'), unmarked);
+        Assert.Equal("unmarked", Text(Parse(unmarked), "status"));
+        Assert.Equal("other", Assert.Single(await _store.ListAsync()).Identity.PrincipalName);
     }
 
     [Theory]
@@ -226,17 +269,42 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
 
         Sample("bot", _now.AddHours(-1));
         await model.PickAsync(model.Servers[1]);
-        await model.MarkAsync(Assert.Single(model.Suggestions!));
+        await model.MarkAsync(Assert.Single(model.Suggestions!), AgentIdentitiesViewModel.MarkKinds[0], "");
         Assert.StartsWith("Marked bot.", model.Status, StringComparison.Ordinal);
         Assert.Empty(model.Suggestions!);
         var row = Assert.Single(model.Identities!);
-        Assert.Equal(("bot", "No capture yet"), (row.Identity, row.State));
+        Assert.Equal(("bot", "login", "No capture yet"), (row.Identity, row.Kind, row.State));
         Assert.Equal("No capture is stored yet, so changes are unknown.", model.ChangesEmptyText);
 
         Assert.Contains("on alpha?", AgentIdentitiesViewModel.UnmarkQuestion(row), StringComparison.Ordinal);
         await model.UnmarkAsync(row);
         Assert.Empty(model.Identities!);
         Assert.Equal("bot", Assert.Single(model.Suggestions!).Login);
+    }
+
+    [Fact]
+    public async Task TheViewModel_MarksASuggestionAsAContainedUser_OnlyWithItsSid()
+    {
+        Sample("worker", _now.AddHours(-1), "app");
+        var model = Model();
+        await model.LoadAsync();
+        await model.PickAsync(model.Servers[1]);
+        var suggestion = Assert.Single(model.Suggestions!);
+        Assert.Equal([AgentIdentity.Login, AgentIdentity.ContainedUser], AgentIdentitiesViewModel.MarkKinds);
+
+        foreach (var bad in new[] { "", "0x1" })
+        {
+            await model.MarkAsync(suggestion, AgentIdentity.ContainedUser, bad);
+            Assert.StartsWith("Nothing was changed", model.Status, StringComparison.Ordinal);
+            Assert.Empty(await _store.ListAsync());
+        }
+
+        await model.MarkAsync(suggestion, AgentIdentity.ContainedUser, " 0x02AB ");
+        var mark = Assert.Single(await _store.ListAsync());
+        Assert.Equal((AgentIdentity.ContainedUser, "worker", (int?)_alpha), (mark.Identity.Kind, mark.Identity.PrincipalName, mark.ServerId));
+        Assert.Equal([2, 171], mark.Identity.Sid!);
+        Assert.Equal("contained_user", Assert.Single(model.Identities!).Kind);
+        Assert.Empty(model.Suggestions!);
     }
 
     [Fact]
@@ -306,14 +374,14 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
             _alpha, "alpha-host", at, context);
     }
 
-    private void Sample(string login, DateTime at)
+    private void Sample(string login, DateTime at, string? database = null)
     {
         using var connection = _db.CreateConnection();
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = $@"
-INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, login_name, program_name)
-VALUES ({CollectionIdGenerator.Next()}, TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss}', {_alpha}, 'alpha-host', '{login}', 'claude')";
+INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, login_name, program_name, database_name)
+VALUES ({CollectionIdGenerator.Next()}, TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss}', {_alpha}, 'alpha-host', '{login}', 'claude', {(database is null ? "NULL" : $"'{database}'")})";
         command.ExecuteNonQuery();
     }
 

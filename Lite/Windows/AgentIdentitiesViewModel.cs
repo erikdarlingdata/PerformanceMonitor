@@ -30,6 +30,9 @@ internal sealed class AgentIdentitiesViewModel(
     internal const int MaxRows = 200;
     internal const string MarkedBy = "Lite window";
 
+    /// <summary>The kinds a suggestion can be marked as. The first is the one the picker starts at.</summary>
+    internal static readonly IReadOnlyList<string> MarkKinds = [AgentIdentity.Login, AgentIdentity.ContainedUser];
+
     internal static readonly AgentIdentityServer AllServers = new(0, "All servers");
 
     private readonly ReloadOrder _order = new();
@@ -113,7 +116,7 @@ internal sealed class AgentIdentitiesViewModel(
     }
 
     /// <summary>Marks a suggested login on the picked server and reads the lists again.</summary>
-    internal Task MarkAsync(SuggestedLoginViewRow login) => WriteAsync(
+    internal Task MarkAsync(SuggestedLoginViewRow login, string kind, string sid) => WriteAsync(
         async () =>
         {
             await store.MarkAsync(login.ServerId, login.Login, AgentIdentity.Login, null, MarkedBy, null);

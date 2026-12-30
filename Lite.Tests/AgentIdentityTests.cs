@@ -24,6 +24,8 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>#14085: the agent identity store, the capture gate and the three alerts, over a real DuckDB store. The cases are Darling's.</summary>
+/* A store reset takes process-wide locks, so this class joins the serialized collection of the other reset tests. */
+[Collection("CollectionResetGate")]
 public sealed class AgentIdentityTests : IDisposable
 {
     private const int ServerId = 140851;
@@ -242,6 +244,26 @@ public sealed class AgentIdentityTests : IDisposable
     }
 
     [Fact]
+    public async Task AThrottledNewLogin_IsSentAfterTheStoreResetMovedItsSampleToTheArchive()
+    {
+        await _db.InitializeAsync();
+        await _store.StampAlertMarksAsync(ServerId, ["baseline"], Start.AddDays(-2));
+        var host = new Host(_store) { Cooldown = TimeSpan.FromMinutes(5), DeliveryCooldown = TimeSpan.FromMinutes(15) };
+        Sample("first_bot", "claude", Start.AddMinutes(-1));
+        Assert.Single(await host.PassAsync(Start));
+        Sample("new_bot", "claude", Start.AddMinutes(4));
+        Assert.Empty(await host.PassAsync(Start.AddMinutes(5)));
+
+        Assert.True(await new ArchiveService(_db, Path.Combine(_root, "archive")).ArchiveAllAndResetAsync(), "the reset did not run");
+        Assert.Equal("0", Scalar("SELECT count(*) FROM query_snapshots"));
+
+        var sent = Assert.Single(await host.PassAsync(Start.AddMinutes(20)));
+        Assert.Contains("new_bot", sent.DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain("first_bot", sent.DetailText, StringComparison.Ordinal);
+        Assert.Empty(await host.PassAsync(Start.AddMinutes(40)));
+    }
+
+    [Fact]
     public async Task AFailedLoginRead_DoesNotHoldTheStoredChanges()
     {
         await _db.InitializeAsync();
@@ -261,6 +283,7 @@ public sealed class AgentIdentityTests : IDisposable
         await _db.InitializeAsync();
         var sid = new byte[] { 1 };
         var login = new AgentIdentity(await _store.MarkAsync(ServerId, "agent", AgentIdentity.Login, sid, "test", null), "agent", AgentIdentity.Login, sid);
+        await _store.MarkAsync(null, "worker", AgentIdentity.ContainedUser, [2], "test", null);
         var user = new AgentIdentity(await _store.MarkAsync(ServerId, "worker", AgentIdentity.ContainedUser, [2], "test", null), "worker", AgentIdentity.ContainedUser, [2]);
         Capture(login, Start, Login, new AgentGrant(AgentGrant.LoginName, ObjectName: "agent"));
         Capture(login, Start.AddHours(1), Login, new AgentGrant(AgentGrant.LoginName, ObjectName: "renamed"));

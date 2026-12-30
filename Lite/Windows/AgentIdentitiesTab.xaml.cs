@@ -104,7 +104,7 @@ public partial class AgentIdentitiesTab : UserControl
     {
         if (_model is { } model && SuggestionsGrid.SelectedItem is SuggestedLoginViewRow login)
         {
-            await model.MarkAsync(login);
+            await model.MarkAsync(login, AgentIdentitiesViewModel.MarkKinds[0], "");
         }
     }
 
