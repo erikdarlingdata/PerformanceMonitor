@@ -92,7 +92,7 @@
             <StackPanel Orientation="Horizontal" Margin="12,0,0,4">
                 <TextBlock Text="Server:" VerticalAlignment="Center" Margin="0,0,4,0"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <ComboBox x:Name="ServerFilterComboBox" Width="160" VerticalAlignment="Center"
+                <ComboBox x:Name="ServerFilterComboBox" Width="240" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center"
                           SelectionChanged="ServerFilterComboBox_SelectionChanged">
                     <ComboBoxItem Content="All Servers" Tag="" IsSelected="True"/>
                 </ComboBox>
