@@ -1333,7 +1333,7 @@ public sealed partial class DarlingWorker
                     removed.Runtime.ServerId, remaining, SchemaOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
                 token => LongQueryTraceInstanceGuardFor(
                     removed.Runtime.ServerId, remaining, AttentionOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
-                token => AgentActivityInstanceGuardFor(removed.Runtime.ServerId, remaining, runner, token));
+                (reached, token) => AgentActivityInstanceGuardFor(removed.Runtime.ServerId, reached, remaining, runner, token));
         }
     }
 

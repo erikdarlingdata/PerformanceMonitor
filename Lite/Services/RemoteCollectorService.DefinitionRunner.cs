@@ -30,7 +30,7 @@ public partial class RemoteCollectorService
     /// <summary>Replaces the Azure per-database list lookup. Null in production.</summary>
     internal Func<ServerConnection, CancellationToken, Task<List<string>>>? AzureDatabaseListOverrideForTests { get; set; }
 
-    /// <summary>Throws from directly before a database's store write, inside the loop's try. Null in production.</summary>
+    /// <summary>Throws from directly before a database's store write, on both per-database paths. Null in production.</summary>
     internal Action<string>? PerDatabaseWriteFaultForTests { get; set; }
 
     /* #13667: each database's last session rows, for a pass that did not read every database. */
@@ -118,8 +118,9 @@ public partial class RemoteCollectorService
     };
 
     /// <summary>
-    /// Runs a shared collector definition (PerformanceMonitor.Collectors) against one server. A stop part way through one of
-    /// <see cref="s_wholeServerSnapshots"/> removes the databases it had stored, so the snapshot before it stays the newest (#14060).
+    /// Runs a shared collector definition (PerformanceMonitor.Collectors) against one server. A stop or a failure part way through
+    /// one of <see cref="s_wholeServerSnapshots"/> removes the databases it had stored, so the snapshot before it stays the newest
+    /// (#14060, #14124).
     /// </summary>
     internal async Task<int> RunCollectorDefinitionAsync<TRow>(
         ICollectorDefinition<TRow> definition,
@@ -137,23 +138,22 @@ public partial class RemoteCollectorService
         {
             return await RunCollectorDefinitionAtAsync(definition, server, serverId, collectionTime, cancellationToken);
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException && cancellationToken.IsCancellationRequested
-                                   && s_wholeServerSnapshots.Contains(definition.Name))
+        catch (Exception ex) when (ex is not OutOfMemoryException && s_wholeServerSnapshots.Contains(definition.Name))
         {
-            await RemoveStoppedSnapshotAsync(definition, serverId, collectionTime);
+            await RemovePartialSnapshotAsync(definition, serverId, collectionTime);
             throw;
         }
     }
 
     /// <summary>
-    /// Deletes what a stopped run stored under its stamp. It runs before the run's <c>collection_log</c> row is written, so the object
+    /// Deletes what a stopped or failed run stored under its stamp. It runs before the run's <c>collection_log</c> row is written, so the object
     /// usage chain has not read the rows. A failure is logged and leaves them.
     /// </summary>
-    private async Task RemoveStoppedSnapshotAsync(ICollectorSchemaInfo definition, int serverId, DateTime collectionTime)
+    private async Task RemovePartialSnapshotAsync(ICollectorSchemaInfo definition, int serverId, DateTime collectionTime)
     {
         try
         {
-            /* No token: the run's own is already cancelled. The read lock is the one the log row takes next. */
+            /* No token: the run's own may be cancelled. The read lock is the one the log row takes next. */
             using var readLock = _duckDb.AcquireReadLock();
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync();
@@ -165,7 +165,7 @@ public partial class RemoteCollectorService
         }
         catch (Exception ex)
         {
-            AppLogger.Warn("Collector", $"The part of a stopped {definition.Name} run could not be removed, so its newest snapshot misses databases until the next run: {ex.Message}");
+            AppLogger.Warn("Collector", $"The part a stopped or failed {definition.Name} run stored could not be removed, so its newest snapshot misses databases until the next run: {ex.Message}");
             _duckDb.ReportFailure(ex);
         }
     }
@@ -522,6 +522,7 @@ public partial class RemoteCollectorService
                    timed region; sliceFolded means the straight path already added it. Mirrors Darling. */
                 Stopwatch? sqlSlice = null;
                 var sliceFolded = false;
+                var writingBatch = false;
                 try
                 {
                     /* The authoritative database_name for XE rows read on this path — see
@@ -718,8 +719,10 @@ public partial class RemoteCollectorService
                     else if (batch.Count > 0)
                     {
                         var storageSlice = Stopwatch.StartNew();
+                        writingBatch = true;
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
                         rowsWritten += WriteBatch(duckConnection, definition, batch, serverId, context.ServerName, collectionTime, context);
+                        writingBatch = false;
                         dbStorageMs = storageSlice.ElapsedMilliseconds;
                         storageMs += dbStorageMs;
                     }
@@ -788,6 +791,13 @@ public partial class RemoteCollectorService
                        from its server and then fail to store. The run ends here and closes its connection, which
                        the reopen waits for, and RunCollectorAsync reports the error. Ahead of the budget arm for
                        the same reason as the OOM arm above. */
+                    throw;
+                }
+                catch (Exception) when (writingBatch && !cancellationToken.IsCancellationRequested
+                                        && s_wholeServerSnapshots.Contains(definition.Name))
+                {
+                    /* #14124: a failed local write ends the run, as on the enumerated path, so the databases before it are removed.
+                       A database that could not be read is still skipped below and named in the note. */
                     throw;
                 }
                 catch (Exception ex) when (EnumeratedCollectorDriver.ItemBudgetExpired(dbBudget, cancellationToken))
@@ -1445,6 +1455,7 @@ public partial class RemoteCollectorService
                     {
                         try
                         {
+                            PerDatabaseWriteFaultForTests?.Invoke(currentItem!);
                             WriteBatch(duckConnection, definition, batch, serverId, context.ServerName, collectionTime, context);
                         }
                         catch
