@@ -132,7 +132,9 @@ try {
   fs.writeFileSync(
     path.join(scratch, "charts.js"),
     'import { el } from "./util.js";\nexport const SERIES_COLORS = [];\nexport function normalizeColor(c) { return c; }\nexport function renderLineChart() { return el("div", {}); }\n' +
-      'export function zoomableLineChart() { return el("div", {}); }\nexport function chartZoomScope() { return ""; }\n'
+      'export function zoomableLineChart() { return el("div", {}); }\nexport function chartZoomScope() { return ""; }\n' +
+      'export const CATEGORICAL_COLORS = [];\nexport function zoomChip() { return el("div", {}); }\nexport function getChartHidden() { return []; }\nexport function setChartHidden() {}\n' +
+      'export function nextHiddenKeys() { return []; }\nexport function renderBarChart() { return el("div", {}); }\nexport function renderPieChart() { return el("div", {}); }\nexport function renderScatterChart() { return el("div", {}); }\n'
   );
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
 
