@@ -189,7 +189,7 @@ public partial class JobHistoryTab : UserControl
     /// Puts one load's rows on the grid. Synchronous on purpose: <see cref="JobHistoryLoadSteps.BindWhenCurrentAsync{T}"/> runs it
     /// straight after the last supersede check, with nothing awaited between (#5703).
     /// </summary>
-    private void BindRows(List<ViewerJobHistoryRow> all)
+    internal void BindRows(List<ViewerJobHistoryRow> all)
     {
         /* The Server / Category combos grow and never shrink: they hold what is already on offer, every monitored server the collector
            runs on and every category with a run in the window (read beside the grid, #5703, and added by ApplyKnownChoicesAsync when

@@ -39,6 +39,9 @@ public sealed class ViewerAlertRow
     /// (the Server column).</summary>
     public string ServerName { get; init; } = "";
 
+    /// <summary>What the Server column shows: <see cref="ServerName"/>, with the address when another listed server has that name too.</summary>
+    public string ServerLabel { get => field ?? ServerName; internal set; }
+
     /// <summary>The spelling the alert log STORED for the server (an analysis alert stores the storage name,
     /// an engine alert the display name). Mute rules are authored from and judged against this spelling, so
     /// <see cref="ToMuteContext"/> uses it, not <see cref="ServerName"/>.</summary>

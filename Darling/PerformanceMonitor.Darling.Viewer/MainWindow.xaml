@@ -697,7 +697,7 @@
                                     <TextBlock Grid.Column="1" Grid.Row="0"
                                                Text="{Binding Server.DisplayName}"
                                                TextTrimming="CharacterEllipsis"
-                                               ToolTip="{Binding Server.SameMachineTooltip}"
+                                               ToolTip="{Binding Server.SidebarTooltip}"
                                                FontSize="13" FontWeight="SemiBold"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
 
@@ -705,7 +705,7 @@
                                     <TextBlock Grid.Column="1" Grid.Row="1"
                                                Text="{Binding Server.SidebarDetail}"
                                                TextTrimming="CharacterEllipsis"
-                                               ToolTip="{Binding Server.SameMachineTooltip}"
+                                               ToolTip="{Binding Server.SidebarTooltip}"
                                                FontSize="11"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
 

@@ -401,7 +401,7 @@ public partial class AlertsHistoryTab : UserControl
         _filterPopup.IsOpen = true;
     }
 
-    private void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
+    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
     {
         if (_filterPopup != null)
         {

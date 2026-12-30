@@ -125,7 +125,7 @@ public sealed class DarlingServer : INotifyPropertyChanged
         : (string.IsNullOrEmpty(VersionLabel) ? "" : VersionLabel + " | ") + "same machine as " + string.Join(", ", SameMachineAs);
 
     /// <summary>What the same-machine flag means, for the tooltip on the row's name; empty when there is no flag.</summary>
-    public string SameMachineTooltip => SameMachineAs.Count == 0
+    public string SidebarTooltip => SameMachineAs.Count == 0
         ? ""
         : "This registration last reported the same machine as " + string.Join(", ", SameMachineAs)
           + ". An address can start reaching another machine (an availability group listener failing over, a DNS change). "
