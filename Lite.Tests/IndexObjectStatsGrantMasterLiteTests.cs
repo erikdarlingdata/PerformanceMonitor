@@ -129,9 +129,10 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
     [Theory]
     [InlineData("grant")]
     [InlineData("lack")]
+    [InlineData("rows")]
     public async Task EveryUserDatabaseLacksTheGrant_IsRaisedWhateverMasterAnswers(string masterAnswer)
     {
-        var (service, server, _) = await BuildAsync(new()
+        var (service, server, serverId) = await BuildAsync(new()
         {
             ["master"] = masterAnswer,
             ["alpha"] = "lack",
@@ -142,6 +143,7 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
             () => service.RunCollectorDefinitionAsync(IndexObjectStatsCollector.Instance, server, CancellationToken.None));
 
         Assert.NotEqual("master", ex.DatabaseName);
+        Assert.Empty(await new LocalDataService(_initializers[0]).GetIndexUsageAsync(serverId));
     }
 
     [Fact]
