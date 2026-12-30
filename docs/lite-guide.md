@@ -658,7 +658,7 @@ More than 40 collectors run on independent, configurable schedules (the long-run
 | database_scoped_config | On connect | Database-scoped configurations |
 | trace_flags | On connect | `DBCC TRACESTATUS` |
 
-Darling runs these same collectors across a fleet of servers. It adds more that Lite does not have:
+Darling runs these same collectors across a fleet of servers. It also has collectors that Lite does not have:
 
 - `query_store_forced_plans` reads each database's forced plans.
 - `query_store_hints` reads each database's Query Store hints (SQL Server 2022 and later).
