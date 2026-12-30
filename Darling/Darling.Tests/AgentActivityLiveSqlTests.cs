@@ -20,7 +20,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>#14086: the ensure and the file read of the agent activity session on a real SQL Server.</summary>
+/// <summary>#14086: the ensure and the file read of the agent activity session on a real SQL Server. #1776 own-store: the runner test uses its own scratch database.</summary>
 [Trait("LiveSql", "leg")]
 public sealed class AgentActivityLiveSqlTests
 {
@@ -165,7 +165,6 @@ public sealed class AgentActivityLiveSqlTests
         }
     }
 
-    /* #1776 own-store: the marks, the state and the log notes live in a scratch database. */
     [Fact]
     public async Task ASessionDroppedByHand_IsRepaired_NotedOnTheRun_AndRaisesTheAlert()
     {
