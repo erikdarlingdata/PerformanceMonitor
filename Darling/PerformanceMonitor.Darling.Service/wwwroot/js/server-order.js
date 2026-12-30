@@ -64,6 +64,24 @@ export function distinctLabels(options) {
   return withAddresses(withAddresses(options));
 }
 
+/**
+ * For a list that names a server per row (#14157): a function (key, name) that gives what the row shows. `rows` is every fleet card or
+ * list_servers row, `key` the row's server_id or connection key. Only a name another server has too gets the address. A row whose server is
+ * not in `rows`, or that carries another name than `rows` does, keeps its name.
+ */
+export function sharedNames(rows) {
+  const all = (rows || []).map((r) => ({ id: r.server_id, value: r.server_name, label: r.display_name || r.server_name }));
+  const shared = new Map();
+  distinctLabels(all).forEach((o, i) => {
+    if (o.label === all[i].label) return;
+    for (const key of [o.id, o.value]) if (key != null) shared.set(key, { name: all[i].label, label: o.label });
+  });
+  return (key, name) => {
+    const server = shared.get(key);
+    return server && server.name === name ? server.label : name;
+  };
+}
+
 function withAddresses(options) {
   const count = new Map();
   for (const o of options) count.set(o.label, (count.get(o.label) || 0) + 1);
