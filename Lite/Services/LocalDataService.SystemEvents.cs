@@ -926,7 +926,7 @@ ORDER BY cl.collection_time";
     /// <summary>
     /// #8146: the ring-buffer-loss runs of the collector that read one read's window (inclusive, naive UTC), summed, with the same window rule as
     /// <see cref="GetTruncatedCollectorRunsInWindowAsync"/> (the loss a run measures is the span BEFORE it ran). The SQL pattern is a pre-filter
-    /// built from the <c>RingBufferLossNote</c> labels, so <c>LossWindow.FromRuns</c> decides every returned row. Null when no run logged lost events.
+    /// built from the note labels, so <c>LossWindow.FromRuns</c> decides every returned row. Null when no run logged lost events or a cut-off ring buffer.
     /// Darling twin: <c>DarlingSystemHealthReader.GetLossRunsInWindowAsync</c>.
     /// </summary>
     public async Task<PerformanceMonitor.Common.RingBufferLossNote.LossWindow?> GetLossRunsInWindowAsync(
@@ -952,7 +952,7 @@ AND   cl.collection_time <= COALESCE(
           AND   a.status = 'SUCCESS'
       ), $4)
 AND   cl.status = 'SUCCESS'
-AND   regexp_matches(cl.error_message, '({PerformanceMonitor.Common.RingBufferLossNote.EvictedLabel}|{PerformanceMonitor.Common.RingBufferLossNote.DroppedLabel}|{PerformanceMonitor.Common.RingBufferLossNote.UnknownLabel})=0*[1-9]')
+AND   regexp_matches(cl.error_message, '({PerformanceMonitor.Common.RingBufferLossNote.EvictedLabel}|{PerformanceMonitor.Common.RingBufferLossNote.DroppedLabel}|{PerformanceMonitor.Common.RingBufferLossNote.UnknownLabel}|{PerformanceMonitor.Common.RingBufferTruncationNote.TruncatedLabel})=0*[1-9]')
 ORDER BY cl.collection_time";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });

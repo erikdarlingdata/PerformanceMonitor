@@ -131,6 +131,32 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         }, zeroLines: true);
     }
 
+    /// <summary>#14176: the empty Overview Blocking lane says that events were lost, whichever of its two capture sessions lost them.</summary>
+    [Theory]
+    [InlineData(new string[0], false)]
+    [InlineData(new[] { "deadlocks" }, true)]
+    [InlineData(new[] { "blocked_process_report", "deadlocks" }, true)]
+    public Task TheEmptyBlockingLane_SaysTheLoss_OnlyWhenEventsWereLost(string[] lossy, bool saysLoss) =>
+        RunTabAsync(24, async (connection, start, end) =>
+        {
+            foreach (var collector in new[] { "blocked_process_report", "dmv_blocking_snapshot", "deadlocks" })
+            {
+                await SeedRunsAsync(connection, collector, start, end, "SUCCESS", 0);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, TestContext.Current.CancellationToken,
+                "UPDATE collect.collection_log SET error_message = 'ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000' WHERE collector_name = ANY($1) AND collection_time = $2",
+                lossy, Naive(start.AddHours(4)));
+        }, 0, async (tab, start, end) =>
+        {
+            var lanes = Named<CorrelatedTimelineLanesControl>(tab, "OverviewLanes");
+            await lanes.RefreshAsync(24, Naive(start), Naive(end));
+            var said = Assert.Single(Named<WpfPlot>(lanes, "BlockingChart").Plot.GetPlottables<ScottPlot.Plottables.Annotation>()).LabelText.Replace('\n', ' ');
+            Assert.Equal(saysLoss, said.Contains("lost events", StringComparison.Ordinal));
+            Assert.Equal(!saysLoss, said.EndsWith("data in this window", StringComparison.Ordinal));
+            Assert.Equal(saysLoss ? 2 : 1, said.Split("lost events").Length);
+        });
+
     /// <summary>
     /// #13075: a range older than the stored Query Store data says so once. The empty grid says it, unless the range was not watched,
     /// and then the banner does. The banner keeps what else it has to say.
