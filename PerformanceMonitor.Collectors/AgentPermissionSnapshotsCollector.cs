@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// What each marked agent identity holds on a SQL Server (#14039): its server roles and permissions, and in each online database
-/// its users, their roles and permissions. The Darling service checks hourly and writes an identity's capture only when its grant
+/// its users, their roles and permissions. Darling and Lite check hourly and write an identity's capture only when its grant
 /// set changed or its newest capture is a day old. With no identity marked, the statement reads nothing.
 /// </summary>
 public sealed class AgentPermissionSnapshotsCollector : CollectorDefinitionBase<AgentPermissionSnapshotsCollector.Row>
@@ -30,7 +30,7 @@ public sealed class AgentPermissionSnapshotsCollector : CollectorDefinitionBase<
     {
     }
 
-    /// <summary>One grant of one identity. The service sets <see cref="GrantSetHash"/> before the write.</summary>
+    /// <summary>One grant of one identity. The host sets <see cref="GrantSetHash"/> before the write.</summary>
     public sealed record Row(AgentIdentity Identity, AgentGrant Grant, string GrantSetHash = "");
 
     /* Runs inside each database, where the users are matched to the identity by sid. The catalog views are joined for the names,
@@ -563,9 +563,6 @@ OPTION(RECOMPILE);";
 
     /// <summary>A plain table: an identity's grants once a day, and again when they change.</summary>
     public override bool StaysPlainTable => true;
-
-    /// <summary>Darling stores the identities and the captures. Lite has no twin.</summary>
-    public override bool IsDarlingOnly => true;
 
     /// <summary>Not Azure SQL Database, where one connection cannot read the other databases or the server's catalog.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzureSqlDb;

@@ -211,6 +211,7 @@ public partial class MainWindow : Window
     /// fire on identical rules under identical metric names.</summary>
     private readonly Services.AgAlertEvaluator _agAlertEvaluator;
     private readonly Services.DagAlertEvaluator _dagAlertEvaluator = new();
+    private Services.AgentIdentityAlertEvaluator? _agentIdentityAlerts;
 
     /// <summary>#5642: when the current connection to each server began collecting, the alert snapshot's
     /// <c>WatchingSinceUtc</c>. Keyed by the connection's id, the key <see cref="_previousConnectionStates"/> uses.</summary>
@@ -697,6 +698,13 @@ public partial class MainWindow : Window
                    on this SKU either. Passed explicitly rather than defaulted inside the engine so a test
                    constructs its own and cannot pollute this one. */
                 readFailures: AlertReadFailureCounter.Shared);
+
+            _agentIdentityAlerts = new Services.AgentIdentityAlertEvaluator(
+                new Database.AgentIdentityStore(_databaseInitializer),
+                new LiteAlertDeliverer(_emailAlertService, _muteRuleService, _serverManager, () => _trayService, Dispatcher),
+                _muteRuleService.IsAlertMuted,
+                () => TimeSpan.FromMinutes(App.AlertCooldownMinutes),
+                new AppLoggerAdapter<Services.AgentIdentityAlertEvaluator>());
 
             /* Load mute rules from the local store. A failed read THROWS — the store reports a fault as a
                fault rather than as an empty rule set — and it is swallowed here for the reason Darling
@@ -2848,6 +2856,7 @@ public partial class MainWindow : Window
         _collectorService?.ClearHealthForServer(removedServerId);
         _agAlertEvaluator.Forget(removedServerId);
         _dagAlertEvaluator.Forget(removedServerId);
+        _agentIdentityAlerts?.Forget(removedServerId);
         _watchingSince.Forget(server.Id);
         _alertStateService.RemoveServerState(server.Id);
         /* #4795: the connection alert keeps its own per-server state, keyed by the connection's id rather than the

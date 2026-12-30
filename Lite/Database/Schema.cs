@@ -691,6 +691,56 @@ CREATE TABLE IF NOT EXISTS investigation_report_corrections (
     CHECK (length(text) BETWEEN 1 AND 4000)
 )";
 
+    /// <summary>
+    /// The agent identity tables (v97, #14085), mirroring Darling's V419. The captures are the generated <c>agent_permission_snapshots</c>.
+    /// Ids come from <c>CollectionIdGenerator</c>, and <c>AgentIdentityStore</c> keeps one row per mark under the write lock.
+    /// </summary>
+    public static IEnumerable<string> AgentIdentityTableStatements()
+    {
+        yield return @"
+CREATE TABLE IF NOT EXISTS agent_identities (
+    identity_id BIGINT PRIMARY KEY,
+    server_id INTEGER,
+    principal_name VARCHAR NOT NULL,
+    sid BLOB,
+    kind VARCHAR NOT NULL,
+    marked_by VARCHAR NOT NULL,
+    marked_at TIMESTAMP NOT NULL,
+    note VARCHAR,
+    CHECK (kind IN ('login', 'user_without_login', 'contained_user')),
+    CHECK (kind = 'login' OR sid IS NOT NULL)
+)";
+        yield return @"
+CREATE TABLE IF NOT EXISTS agent_permission_changes (
+    change_id BIGINT PRIMARY KEY,
+    server_id INTEGER NOT NULL,
+    server_name VARCHAR NOT NULL,
+    identity_id BIGINT NOT NULL,
+    principal_name VARCHAR NOT NULL,
+    identity_kind VARCHAR NOT NULL,
+    change_kind VARCHAR NOT NULL,
+    row_type VARCHAR NOT NULL,
+    database_name VARCHAR NOT NULL,
+    permission_name VARCHAR NOT NULL,
+    permission_state VARCHAR NOT NULL,
+    class_desc VARCHAR NOT NULL,
+    schema_name VARCHAR NOT NULL,
+    object_name VARCHAR NOT NULL,
+    column_name VARCHAR NOT NULL,
+    previous_capture_time TIMESTAMP,
+    capture_time TIMESTAMP NOT NULL,
+    announced_at TIMESTAMP,
+    CHECK (change_kind IN ('appeared', 'vanished'))
+)";
+        yield return @"
+CREATE TABLE IF NOT EXISTS agent_alert_marks (
+    server_id INTEGER NOT NULL,
+    mark_key VARCHAR NOT NULL,
+    alerted_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (server_id, mark_key)
+)";
+    }
+
     /// <summary>The investigation tables in the order the v69 step creates them (none depends on another).</summary>
     public static IEnumerable<string> InvestigationTableStatements()
     {
@@ -736,6 +786,11 @@ CREATE TABLE IF NOT EXISTS investigation_report_corrections (
         }
 
         foreach (var statement in InvestigationTableStatements())
+        {
+            yield return statement;
+        }
+
+        foreach (var statement in AgentIdentityTableStatements())
         {
             yield return statement;
         }
