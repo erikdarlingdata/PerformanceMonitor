@@ -202,6 +202,65 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         return (long)(await command.ExecuteScalarAsync(ct))!;
     }
 
+    private static async Task<AgentIdentity> MarkEveryServerAsync(NpgsqlDataSource store, string name, string kind, byte[]? sid, CancellationToken ct)
+    {
+        var id = await AgentIdentityStore.MarkAsync(store, null, name, kind, sid, "test", null, 30, ct);
+        return Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct), i => i.IdentityId == id);
+    }
+
+    [Fact]
+    public Task AMarkForEveryServer_IsABaselineOnAServerThatNeverHadTheIdentity() => RunAsync(async (store, connection, ct) =>
+    {
+        var login = await MarkEveryServerAsync(store, "agent", AgentIdentity.Login, null, ct);
+        var user = await MarkEveryServerAsync(store, "agent_user", AgentIdentity.UserWithoutLogin, [1, 2], ct);
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        var evaluator = harness.Build();
+
+        /* The user's first capture has an unreadable database, so only the second one can say that the user is absent. */
+        await CaptureAsync(connection, login, Start, ct, new AgentGrant(AgentGrant.Absent));
+        await CaptureAsync(connection, user, Start, ct, new AgentGrant(AgentGrant.Unread, "app"));
+        await CaptureAsync(connection, user, Start.AddHours(1), ct, new AgentGrant(AgentGrant.Absent), new AgentGrant(AgentGrant.NoDatabaseUser, "app"));
+
+        Assert.Equal(0, await CountChangesAsync(connection, login, ct));
+        Assert.Equal(0, await CountChangesAsync(connection, user, ct));
+        Assert.Empty(await PassAsync(harness, evaluator, store, Start.AddHours(1), ct));
+    });
+
+    [Fact]
+    public Task AMarkForOneServer_ReportsAnIdentityThatWasNeverThere_AsNotFound() => RunAsync(async (store, connection, ct) =>
+    {
+        var login = await MarkAsync(store, "agnet", AgentIdentity.Login, null, ct);
+        var user = await MarkAsync(store, "agnet_user", AgentIdentity.UserWithoutLogin, [1, 2], ct);
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        var evaluator = harness.Build();
+
+        await CaptureAsync(connection, login, Start, ct, new AgentGrant(AgentGrant.Absent));
+        await CaptureAsync(connection, user, Start, ct, new AgentGrant(AgentGrant.Unread, "app"));
+        await CaptureAsync(connection, user, Start.AddHours(1), ct, new AgentGrant(AgentGrant.Absent), new AgentGrant(AgentGrant.NoDatabaseUser, "app"));
+
+        var fired = Assert.Single(await PassAsync(harness, evaluator, store, Start.AddHours(1), ct));
+        Assert.Equal(2, fired.DetailText!.Split("Not found: ").Length - 1);
+        Assert.DoesNotContain("Vanished", fired.DetailText, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task AnIdentityThatWasThere_Vanishes_ForBothKindsOfMark() => RunAsync(async (store, connection, ct) =>
+    {
+        var one = await MarkAsync(store, "agent_one", AgentIdentity.Login, null, ct);
+        var every = await MarkEveryServerAsync(store, "agent_every", AgentIdentity.Login, null, ct);
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        var evaluator = harness.Build();
+        foreach (var identity in new[] { one, every })
+        {
+            await CaptureAsync(connection, identity, Start, ct, Login);
+            await CaptureAsync(connection, identity, Start.AddHours(1), ct, new AgentGrant(AgentGrant.Absent));
+        }
+
+        var fired = Assert.Single(await PassAsync(harness, evaluator, store, Start.AddHours(1), ct));
+        Assert.Equal(2, fired.DetailText!.Split("Vanished: ").Length - 1);
+        Assert.DoesNotContain("Not found", fired.DetailText, StringComparison.Ordinal);
+    });
+
     [Fact]
     public Task ARecreatedLogin_HeldByTheCooldown_IsAnnouncedOnceAfterIt() => RunAsync(async (store, connection, ct) =>
     {

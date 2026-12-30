@@ -206,7 +206,7 @@ public sealed class RetentionDropChunksGivesWayLiveTests
             {
                 heldOneWhileWaitingForAnother = (bool)(await ScalarAsync(connection,
                     "SELECT EXISTS (SELECT 1 FROM pg_locks AS waiting JOIN pg_locks AS held ON held.pid = waiting.pid "
-                    + "WHERE waiting.locktype = 'relation' AND NOT waiting.granted AND waiting.relation = to_regclass('" + newer + "') "
+                    + "WHERE waiting.database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND waiting.locktype = 'relation' AND NOT waiting.granted AND waiting.relation = to_regclass('" + newer + "') "
                     + "AND held.locktype = 'relation' AND held.granted AND held.mode = 'AccessExclusiveLock' AND held.relation = to_regclass('" + older + "'))", ct))!;
                 if (!heldOneWhileWaitingForAnother)
                 {

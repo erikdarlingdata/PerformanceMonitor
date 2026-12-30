@@ -114,8 +114,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 var recreated = lostSids.Count > 0 && change.Difference is { Appeared: true, Grant.RowType: AgentGrant.Principal };
                 var text = (change.Difference.Grant.RowType, change.Difference.Appeared) switch
                 {
+                    (AgentGrant.Absent, true) when change.Difference.Grant.PermissionState == AgentGrant.NeverFound =>
+                        "Not found: the catalog does not have the identity",
                     (AgentGrant.Absent, true) => "Vanished: the catalog does not have the identity",
-                    (AgentGrant.Absent, false) => "Appeared: the catalog has the identity again",
+                    (AgentGrant.Absent, false) => "Appeared: the catalog has the identity",
                     (AgentGrant.Principal, true) when recreated => "Recreated: the login has a new sid",
                     (AgentGrant.DatabaseUser, false) when change.Kind != AgentIdentity.Login && !foundUsers.Contains(change.Difference.Grant.DatabaseName) =>
                         "Vanished: " + change.Difference.Grant.Describe(),
