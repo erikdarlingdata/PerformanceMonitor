@@ -159,7 +159,8 @@ operator checking whether a hold has released will meet all of them:
   chunks older than 1 day, on the hourly phase grid's compression band.
 - `policy_compression` on a **continuous aggregate** (`collect.query_stats_hourly`, `collect.procedure_stats_daily`,
   ...) — **once a day**, one aggregate per hour at `:35` UTC, compressing chunks older than 2 days (hourly-refreshed
-  rollups) or 4 days (daily rollups). Added by #3581; before it the rollups were never compressed at all. On a store
+  rollups), 5 days (daily rollups and `collect.query_stats_io_hourly`), or 6 days (a daily rollup built on another
+  daily rollup). Added by #3581; before it the rollups were never compressed at all. On a store
   that had already materialized weeks of history their `next_start` values read as consecutive calendar days on
   the first pass — that is the backlog being staged one aggregate per night, largest first, not a scheduling
   fault. Every run after the first finds only the chunks that aged in since the day before. The materializations
