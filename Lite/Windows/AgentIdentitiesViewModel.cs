@@ -228,15 +228,16 @@ internal sealed class AgentIdentitiesViewModel(
         Failed = false;
         var cutIdentities = permissions.IdentityCount > permissions.Identities.Count;
         CutText = Cut(read, cutIdentities);
-        IdentitiesEmptyText = permissions.MarkCount > 0 ? "No marked identity applies to a SQL Server that Lite reads." : "No agent identity is marked.";
+        var noMark = ReferenceEquals(picked, AllServers) ? "No agent identity is marked." : $"No agent identity is marked on {picked.ServerName}.";
+        IdentitiesEmptyText = permissions.MarkCount > 0 ? "No marked identity applies to a SQL Server that Lite reads." : noMark;
         /* An identity past the cut can hold grants, so a cut list speaks only for the ones it shows. */
         GrantsEmptyText = cutIdentities ? "No grant is stored for the identities shown." : "No grant is stored.";
-        ChangesEmptyText = NoChanges(permissions, cutIdentities);
+        ChangesEmptyText = NoChanges(permissions, cutIdentities, noMark);
     }
 
     /// <summary>Why the change list has no rows. Without a capture nothing was compared, so it is not an all-clear.</summary>
-    private static string NoChanges(AgentPermissionsRead permissions, bool cutIdentities) =>
-        permissions.MarkCount == 0 ? "No agent identity is marked."
+    private static string NoChanges(AgentPermissionsRead permissions, bool cutIdentities, string noMark) =>
+        permissions.MarkCount == 0 ? noMark
         : !permissions.Captured ? "No capture is stored yet, so changes are unknown."
         : "No grant change is recorded in the last 30 days."
             + (cutIdentities ? " An identity with no capture yet is not covered, and only the identities shown were checked for one."

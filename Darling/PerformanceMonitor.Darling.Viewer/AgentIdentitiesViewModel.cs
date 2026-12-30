@@ -22,13 +22,17 @@ public sealed record AgentIdentitiesRead(
 {
     public IReadOnlyList<AgentActivityViewRow> ActivityRows => Activity.Select(static a => new AgentActivityViewRow(a)).ToList();
 
+    /// <summary>Names the picked server, or none for all servers: a mark on another server is no part of that answer (#14135).</summary>
+    public static string NoMarkText(string? pickedServer) =>
+        pickedServer is null ? DarlingAgentActivityReader.NoMarkText : $"No agent identity is marked on {pickedServer}.";
+
     /// <summary>Why the activity list has no rows (#14086). Without a mark nothing is captured.</summary>
-    public string ActivityEmptyText =>
-        (Permissions.MarkCount == 0 ? DarlingAgentActivityReader.NoMarkText + " " : "") + DarlingAgentActivityReader.NothingStoredText(ActivityFilter) + ".";
+    public string ActivityEmptyText(string? pickedServer) =>
+        (Permissions.MarkCount == 0 ? NoMarkText(pickedServer) + " " : "") + DarlingAgentActivityReader.NothingStoredText(ActivityFilter, endsNow: true) + ".";
 
     /// <summary>Why the change list has no rows. Without a capture nothing was compared, so it is not an all-clear.</summary>
-    public string ChangesEmptyText =>
-        Permissions.MarkCount == 0 ? "No agent identity is marked."
+    public string ChangesEmptyText(string? pickedServer) =>
+        Permissions.MarkCount == 0 ? NoMarkText(pickedServer)
         : !Permissions.Captured ? "No capture is stored yet, so changes are unknown."
         : "No grant change is recorded in the last 30 days."
             + (Permissions.IdentityCount > Permissions.Identities.Count ? " An identity with no capture yet is not covered, and only the identities shown were checked for one."

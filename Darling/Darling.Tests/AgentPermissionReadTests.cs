@@ -179,7 +179,23 @@ public sealed class AgentIdentitiesTabTests
 
         var texts = Assert.IsType<Grid>(tab.GrantsGrid.Parent).Children.OfType<TextBlock>().Where(static t => t.Visibility == Visibility.Visible).Select(static t => t.Text);
         Assert.Contains(expected, texts);
-        Assert.Equal(identityCount > 1, read.ChangesEmptyText.EndsWith("only the identities shown were checked for one.", StringComparison.Ordinal));
+        Assert.Equal(identityCount > 1, read.ChangesEmptyText("first").EndsWith("only the identities shown were checked for one.", StringComparison.Ordinal));
+    });
+
+    /// <summary>#14135: a mark on another server is no part of a picked server's answer. A picker item is announced by its text.</summary>
+    [Theory]
+    [InlineData(1, "No agent identity is marked on first.")]
+    [InlineData(0, "No agent identity is marked.")]
+    public void WithoutAMark_TheEmptyListsNameThePickedServer(int serverId, string expected) => StaTestThread.Run(() =>
+    {
+        var tab = new AgentIdentitiesTab();
+        var read = new AgentIdentitiesRead([new AgentIdentityServer(1, "first")], new AgentPermissionsRead(0, 0, false, []), [], [], [], NoActivity);
+        tab.Show(read, new AgentIdentityServer(serverId, "first"));
+
+        var texts = Assert.IsType<Grid>(tab.GrantsGrid.Parent).Children.OfType<TextBlock>().Where(static t => t.Visibility == Visibility.Visible).Select(static t => t.Text).ToList();
+        Assert.Equal(2, texts.Count(t => t == expected));
+        Assert.Contains(expected + " No agent activity is stored in the last 7 days.", texts);
+        Assert.Equal(["All servers", "first"], tab.ServerPicker.Items.Cast<object>().Select(static s => s.ToString()));
     });
 
     /// <summary>#14135: a service that does not answer holds the proposals only. The identities are read meanwhile, behind the loading text.</summary>
@@ -273,14 +289,16 @@ public sealed class AgentIdentitiesTabTests
         Assert.Equal(expected, new AgentIdentitiesRead([], new AgentPermissionsRead(1, 1, true, [held]), [], [], [], NoActivity).CutText);
     }
 
-    /// <summary>#14086: a statement of many lines is one line in the grid with the whole text kept, and an empty list says whether anything is marked.</summary>
+    /// <summary>#14086: a statement of many lines is one line in the grid with the whole text kept, and an empty list says how far back it looked.</summary>
     [Fact]
-    public void TheActivityRows_KeepTheWholeText_AndAnEmptyListNamesAMissingMark()
+    public void TheActivityRows_KeepTheWholeText_AndAnEmptyListNamesItsWindow()
     {
         var read = new AgentIdentitiesRead([], new AgentPermissionsRead(1, 0, false, []), [], [], [Ran], NoActivity);
         var row = Assert.Single(read.ActivityRows);
         Assert.Equal(("SELECT 1", "SELECT\r\n    1", 1.5, "42"), (row.TextLine, row.Text, row.DurationMs, row.RequestTag));
-        Assert.Equal("No agent activity is stored in the 168 hours ending 2026-03-08T00:00:00.0000000Z.", read.ActivityEmptyText);
-        Assert.StartsWith("No agent identity is marked. ", (read with { Permissions = new AgentPermissionsRead(0, 0, false, []) }).ActivityEmptyText, StringComparison.Ordinal);
+        Assert.Equal("No agent activity is stored in the last 7 days.", read.ActivityEmptyText("first"));
+        Assert.Equal("No agent activity is stored in the last 36 hours.",
+            (read with { ActivityFilter = NoActivity with { StartUtc = NoActivity.EndUtc.AddHours(-36) } }).ActivityEmptyText("first"));
+        Assert.EndsWith(" in the 168 hours ending 2026-03-08T00:00:00.0000000Z", DarlingAgentActivityReader.NothingStoredText(NoActivity), StringComparison.Ordinal);
     }
 }

@@ -54,7 +54,11 @@ public sealed record AgentPermissionChangeRow(
 public sealed record AgentAlertRow(DateTime AlertTimeUtc, int ServerId, string ServerName, string MetricName, string? DetailText, bool Sent, bool Muted);
 
 /// <summary>A server that agent identities can cover.</summary>
-public sealed record AgentIdentityServer(int ServerId, string ServerName, string Address = "");
+public sealed record AgentIdentityServer(int ServerId, string ServerName, string Address = "")
+{
+    /// <summary>A screen reader announces a picker item by this text (#14135).</summary>
+    public override string ToString() => ServerName;
+}
 
 /// <summary>Reads what the marked agent identities hold and how it changed (#14040), for the MCP tools, the web page and the Viewer.</summary>
 public static class DarlingAgentPermissionReader

@@ -105,13 +105,23 @@ ORDER BY 3 DESC, 1";
         return identities;
     }
 
-    /// <summary>What an empty read says before anything about coverage. It is the same text on every surface.</summary>
-    public static string NothingStoredText(AgentActivityFilter filter, bool olderThanCursor = false) =>
+    /// <summary>What an empty read says before anything about coverage. <paramref name="endsNow"/> is for a window that ends at the read,
+    /// which needs no end time in its text (#14135).</summary>
+    public static string NothingStoredText(AgentActivityFilter filter, bool olderThanCursor = false, bool endsNow = false) =>
         $"No agent activity{(olderThanCursor ? " older than before" : "")} is stored"
         + (filter.IdentityId is { } id ? $" for identity {id}" : "")
         + (filter.PrincipalName is { } name ? $" for principal {name}" : "")
         + (filter.RequestTag is { } tag ? $" with request tag {tag}" : "")
-        + $" in the {(filter.EndUtc - filter.StartUtc).TotalHours:0} hours ending {McpHelpers.FormatUtcInstant(filter.EndUtc)}";
+        + (endsNow ? $" in the last {Length(filter.EndUtc - filter.StartUtc)}"
+            : $" in the {(filter.EndUtc - filter.StartUtc).TotalHours:0} hours ending {McpHelpers.FormatUtcInstant(filter.EndUtc)}");
+
+    private static string Length(TimeSpan window) => Math.Round(window.TotalHours) switch
+    {
+        1 => "hour",
+        24 => "day",
+        var hours when hours > 0 && hours % 24 == 0 => $"{hours / 24:0} days",
+        var hours => $"{hours:0} hours",
+    };
 
     private static NpgsqlCommand Command(NpgsqlDataSource store, string sql, AgentActivityFilter filter, int timeoutSeconds)
     {

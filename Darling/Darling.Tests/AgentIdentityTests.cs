@@ -25,6 +25,14 @@ namespace Darling.Tests;
 /// <summary>#14039: the comparison of two captures of an agent identity's grants.</summary>
 public sealed class AgentPermissionDiffTests
 {
+    /// <summary>#14135: the catalog's word for the state is not shown for a grant. A DENY keeps its word.</summary>
+    [Theory]
+    [InlineData("GRANT", "EXECUTE on dbo.p in database app")]
+    [InlineData("GRANT_WITH_GRANT_OPTION", "EXECUTE with grant option on dbo.p in database app")]
+    [InlineData("DENY", "DENY EXECUTE on dbo.p in database app")]
+    public void APermission_IsDescribedInWords(string state, string expected) =>
+        Assert.Equal(expected, new AgentGrant(AgentGrant.DatabasePermission, "app", "EXECUTE", state, "OBJECT_OR_COLUMN", "dbo", "p").Describe());
+
     private static AgentGrant Select(string table, int id = 1) =>
         new(AgentGrant.DatabasePermission, "app", "SELECT", "GRANT", "OBJECT_OR_COLUMN", "dbo", table, MajorId: id);
 

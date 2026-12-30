@@ -89,7 +89,15 @@ public sealed record AgentGrant(
         RowType is ServerRole or DatabaseRole or LoginEnabled
         || (RowType is ServerPermission or DatabasePermission && IsGranted);
 
-    /// <summary>The grant as one line of text, for an alert.</summary>
+    /// <summary>A plain grant is the permission's name alone. Any other state, such as DENY, comes before it.</summary>
+    private string Permission => PermissionState switch
+    {
+        "GRANT" => PermissionName,
+        "GRANT_WITH_GRANT_OPTION" => $"{PermissionName} with grant option",
+        _ => $"{PermissionState} {PermissionName}",
+    };
+
+    /// <summary>The grant as one line of text, for an alert, a list and the MCP tools.</summary>
     public string Describe()
     {
         var where = DatabaseName.Length == 0 ? "" : $" in database {DatabaseName}";
@@ -105,7 +113,7 @@ public sealed record AgentGrant(
             Absent => "not in the catalog",
             NoDatabaseUser => $"no user{where}",
             Unread => DatabaseName.Length == 0 ? "server permissions could not be read" : $"permissions{where} could not be read",
-            _ => $"{PermissionState} {PermissionName}{(target.Length == 0 ? "" : $" on {target}")}{where}",
+            _ => $"{Permission}{(target.Length == 0 ? "" : $" on {target}")}{where}",
         };
     }
 }

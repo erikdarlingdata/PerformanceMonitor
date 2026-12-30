@@ -9,8 +9,14 @@
         </Grid.RowDefinitions>
         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
             <TextBlock Text="Server" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-            <ComboBox x:Name="ServerPicker" Width="220" DisplayMemberPath="ServerName" SelectionChanged="ServerPicker_SelectionChanged"
-                      AutomationProperties.Name="Server"/>
+            <ComboBox x:Name="ServerPicker" Width="220" SelectionChanged="ServerPicker_SelectionChanged"
+                      AutomationProperties.Name="Server">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding ServerName}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ServerName}"/>
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
             <Button Content="Refresh" Click="Refresh_Click" Padding="12,2" Margin="8,0,0,0"/>
             <Button x:Name="UnmarkButton" Content="Unmark..." Click="Unmark_Click" Padding="12,2" Margin="8,0,0,0" IsEnabled="False"
                     ToolTip="Removes the mark of the identity selected in the Identities list."/>
@@ -21,7 +27,7 @@
              DataGrids and they keep virtualizing. -->
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
                       PreviewMouseWheel="ListsScroll_PreviewMouseWheel">
-            <Grid MinHeight="900" Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
+            <Grid MinHeight="1000" Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
@@ -30,7 +36,7 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="2*"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
@@ -67,13 +73,19 @@
                 <DataGrid Grid.Row="5" x:Name="ChangesGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single"
                           HeadersVisibility="Column" GridLinesVisibility="Horizontal" AutomationProperties.Name="Grant changes">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="Seen" Binding="{Binding SeenDisplay}" Width="160" SortMemberPath="SeenAtUtc"/>
-                        <DataGridTextColumn Header="Previous capture" Binding="{Binding PreviousDisplay}" Width="160" SortMemberPath="PreviousAtUtc"/>
+                        <DataGridTextColumn Header="Seen" Binding="{Binding SeenDisplay}" Width="140" SortMemberPath="SeenAtUtc"/>
+                        <DataGridTextColumn Header="Previous capture" Binding="{Binding PreviousDisplay}" Width="140" SortMemberPath="PreviousAtUtc"/>
                         <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
                         <DataGridTextColumn Header="Identity" Binding="{Binding Identity}" Width="150"/>
                         <DataGridTextColumn Header="Identity ID" Binding="{Binding IdentityId}" Width="150"/>
                         <DataGridTextColumn Header="Change" Binding="{Binding Change}" Width="90"/>
-                        <DataGridTextColumn Header="Grant" Binding="{Binding Grant}" Width="*"/>
+                        <DataGridTextColumn Header="Grant" Binding="{Binding Grant}" Width="*" MinWidth="220">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
+                                    <Setter Property="ToolTip" Value="{Binding Grant}"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
                         <DataGridTextColumn Header="Administrative" Binding="{Binding Administrative}" Width="110"/>
                     </DataGrid.Columns>
                 </DataGrid>

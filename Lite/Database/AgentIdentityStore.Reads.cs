@@ -17,7 +17,11 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>A server that agent identities can cover.</summary>
-public sealed record AgentIdentityServer(int ServerId, string ServerName);
+public sealed record AgentIdentityServer(int ServerId, string ServerName)
+{
+    /// <summary>A screen reader announces a picker item by this text (#14135).</summary>
+    public override string ToString() => ServerName;
+}
 
 /// <summary>A scope of the newest capture that could not be read. An empty <see cref="DatabaseName"/> is the server's own permissions.</summary>
 public sealed record AgentUnreadScope(string DatabaseName, bool Carried);

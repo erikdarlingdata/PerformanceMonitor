@@ -362,6 +362,8 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
 
         Sample("bot", _now.AddHours(-1));
         await model.PickAsync(model.Servers[1]);
+        Assert.Equal("No agent identity is marked on alpha.", model.IdentitiesEmptyText);
+        Assert.Equal("No agent identity is marked on alpha.", model.ChangesEmptyText);
         await model.MarkAsync(Assert.Single(model.Suggestions!), AgentIdentitiesViewModel.MarkKinds[0], "");
         Assert.StartsWith("Marked bot.", model.Status, StringComparison.Ordinal);
         Assert.Empty(model.Suggestions!);
