@@ -799,6 +799,31 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.Equal((4L, 5, true), await ReadAsync(5));
     });
 
+    /// <summary>#14135: a list that has every role and lacks a login row is reported as cut, with the grants still whole.</summary>
+    [Fact]
+    public Task ACutLoginRow_IsReported_WhenEveryRoleIsListed() => RunAsync(async (store, connection, ct) =>
+    {
+        await RegisterAsync(connection, ct);
+        await AgentIdentityStore.MarkAsync(store, null, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        var identity = Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct));
+
+        async Task<(long, int, bool?, bool?)> ReadAsync(int limit)
+        {
+            var row = Assert.Single(JsonNode.Parse(await DarlingMcpAgentPermissionTools.GetAgentPermissions(store, ServerName, limit, ct))!["identities"]!.AsArray())!;
+            return ((long)row["grant_count"]!, row["grants"]!.AsArray().Count, (bool?)row["grants_truncated"], (bool?)row["rows_truncated"]);
+        }
+
+        AgentGrant[] login = [Login, new(AgentGrant.LoginEnabled), new(AgentGrant.LoginName, ObjectName: "agent")];
+        await CaptureAsync(connection, identity, Start, ct,
+            [.. login, new AgentGrant(AgentGrant.ServerRole, ObjectName: "sysadmin"), new AgentGrant(AgentGrant.NoDatabaseUser, "hr")]);
+        Assert.Equal((1L, 1, (bool?)false, (bool?)true), await ReadAsync(1));
+        Assert.Equal((1L, 4, (bool?)false, (bool?)false), await ReadAsync(4));
+
+        await CaptureAsync(connection, identity, Start.AddHours(1), ct, login);
+        Assert.Equal((0L, 1, (bool?)false, (bool?)true), await ReadAsync(1));
+        Assert.Equal((0L, 3, (bool?)false, (bool?)false), await ReadAsync(3));
+    });
+
     /// <summary>#14040: the changes tool and the page body over one store: the window, the identity, the order, the limit and the alerts.</summary>
     [Fact]
     public Task TheChangeTimeline_IsNewestFirst_InsideTheWindow_AndThePageAddsTheAlerts() => RunAsync(async (store, connection, ct) =>

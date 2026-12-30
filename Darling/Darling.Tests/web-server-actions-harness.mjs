@@ -153,7 +153,7 @@ try {
       };
       if (urls.length === 2) await new Promise((r) => { answerSecond = r; });
       /* The third answer is a cut list whose shown identity has a capture and no grant. */
-      if (urls.length === 3) Object.assign(answer, { captured: true, identity_count: 101, identities: [{ ...answer.identities[1], capture_time: "2026-03-02T12:00:00Z" }] });
+      if (urls.length === 3) Object.assign(answer, { captured: true, identity_count: 101, identities: [{ ...answer.identities[1], capture_time: "2026-03-02T12:00:00Z", grants_truncated: false, rows_truncated: true }] });
       return { status: 200, ok: true, text: async () => JSON.stringify(answer), headers: { get: () => "application/json" } };
     };
     const tables = () => body.every((n) => n.className === "stub-table").length;
@@ -189,6 +189,7 @@ try {
     await tab.repaint();
     out.cutGrants = globalThis.emptyTexts.grants;
     out.cutChanges = globalThis.emptyTexts.changes;
+    out.cutRows = strips().join(" ");
   };
   /* #14086: the picked identity is missing from the next list, first because the list is cut and then because the picked server has no such mark. */
   scenarios.agentIdentityKept = async () => {

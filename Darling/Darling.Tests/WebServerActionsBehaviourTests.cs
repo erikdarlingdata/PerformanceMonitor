@@ -85,6 +85,7 @@ public sealed class WebServerActionsBehaviourTests
         Assert.Equal("No grant is stored.", page.GetProperty("covered").GetProperty("grants").GetString());
         Assert.Equal("No grant is stored for the identities shown.", page.GetProperty("cutGrants").GetString());
         Assert.EndsWith("only the identities shown were checked for one.", page.GetProperty("cutChanges").GetString(), StringComparison.Ordinal);
+        Assert.Contains("only part of the login and user rows", page.GetProperty("cutRows").GetString(), StringComparison.Ordinal);
     }
 
     /// <summary>#14135: the page says how to mark an agent, names the picked server that has no mark, and keeps the service's reason for no activity.</summary>

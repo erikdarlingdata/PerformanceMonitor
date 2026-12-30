@@ -264,6 +264,29 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         Assert.Equal((4, 5, true), await ReadAsync(5));
     }
 
+    /// <summary>#14135: a list that has every role and lacks a login row is reported as cut, with the grants still whole.</summary>
+    [Fact]
+    public async Task ACutLoginRow_IsReported_WhenEveryRoleIsListed()
+    {
+        var identity = await MarkAsync("agent", _alpha);
+
+        async Task<(int, int, bool, bool?)> ReadAsync(int limit)
+        {
+            var row = Assert.Single(Parse(await McpAgentPermissionTools.GetAgentPermissions(_data, _servers, "alpha", limit)).GetProperty("identities").EnumerateArray());
+            return (row.GetProperty("grant_count").GetInt32(), row.GetProperty("grants").GetArrayLength(), row.GetProperty("grants_truncated").GetBoolean(),
+                row.TryGetProperty("rows_truncated", out var cut) ? cut.GetBoolean() : null);
+        }
+
+        AgentGrant[] login = [Login, new(AgentGrant.LoginEnabled), new(AgentGrant.LoginName, ObjectName: "agent")];
+        Capture(identity, _now.AddDays(-2), [.. login, new AgentGrant(AgentGrant.ServerRole, ObjectName: "sysadmin"), new AgentGrant(AgentGrant.NoDatabaseUser, "hr")]);
+        Assert.Equal((1, 1, false, (bool?)true), await ReadAsync(1));
+        Assert.Equal((1, 4, false, (bool?)false), await ReadAsync(4));
+
+        Capture(identity, _now.AddDays(-1), login);
+        Assert.Equal((0, 1, false, (bool?)true), await ReadAsync(1));
+        Assert.Equal((0, 3, false, (bool?)false), await ReadAsync(3));
+    }
+
     [Fact]
     public async Task TheChangesRead_PagesThroughOneCaptureTime_WithoutALossOrARepeat()
     {
@@ -471,6 +494,21 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         await model.LoadAsync();
         Assert.Equal((AgentIdentitiesViewModel.MaxGrants, AgentIdentitiesViewModel.MaxGrants), (Assert.Single(model.Identities!).Grants, model.Grants!.Count));
         Assert.Equal("Shows only part of the grants. Pick one server to see more.", model.CutText);
+    }
+
+    /// <summary>#14135: every role is listed and the database user is not, so the window still says that the list is cut.</summary>
+    [Fact]
+    public async Task TheViewModel_SaysThatLoginAndUserRowsAreCut_WhenEveryRoleIsListed()
+    {
+        var identity = await MarkAsync("agent", _alpha);
+        var roles = Enumerable.Range(1, AgentIdentitiesViewModel.MaxGrants - 1).Select(static i => new AgentGrant(
+            AgentGrant.DatabaseRole, "app", ObjectName: "r" + i.ToString(CultureInfo.InvariantCulture)));
+        Capture(identity, _now.AddDays(-1), [Login, User, .. roles]);
+
+        var model = Model();
+        await model.LoadAsync();
+        Assert.Equal((AgentIdentitiesViewModel.MaxGrants - 1, AgentIdentitiesViewModel.MaxGrants), (Assert.Single(model.Identities!).Grants, model.Grants!.Count));
+        Assert.Equal("Shows only part of the login and user rows. Pick one server to see more.", model.CutText);
     }
 
     [Fact]
