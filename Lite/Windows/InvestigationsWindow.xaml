@@ -1,6 +1,7 @@
 <Window x:Class="PerformanceMonitorLite.Windows.InvestigationsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:PerformanceMonitorLite.Windows"
         Title="Investigations"
         Height="720" Width="1180"
         WindowStartupLocation="CenterOwner"
@@ -12,7 +13,9 @@
          Investigations page in the Darling web UI (the order differs: State leads here, Opened there). Reports, the stored
          brief and the journal are shown in full, as on the web page and in the Darling Viewer: mcp_data_detail masks agents
          over MCP only. -->
-    <Grid Margin="16">
+    <TabControl Margin="8">
+    <TabItem Header="Requests">
+    <Grid Margin="8">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -163,4 +166,9 @@
             </StackPanel>
         </ScrollViewer>
     </Grid>
+    </TabItem>
+    <TabItem x:Name="AgentIdentitiesItem" Header="Agent Identities">
+        <local:AgentIdentitiesTab x:Name="AgentIdentities"/>
+    </TabItem>
+    </TabControl>
 </Window>

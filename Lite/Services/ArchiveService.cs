@@ -258,6 +258,8 @@ public class ArchiveService
                                           catalog goes last and only after the sums tables it vouches for are back. The sums tables
                                           and their catalog (ObjectUsageDaySums.AllTables) are kept unless they pass
                                           ObjectUsageSumsResetShare of the reset point (#12526).
+         agent_identities / agent_permission_changes / agent_alert_marks : the user's marks, the grant changes with what was
+                                          announced, and when each standing alert went out (#14085).
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
        schema may order them differently, and a positional restore would swap values or fail. */
     internal static readonly string[] PreservedConfigTables =
@@ -287,7 +289,10 @@ public class ArchiveService
         "investigation_report_corrections",
         "investigation_journal",
         "investigation_notes",
-        "agent_environment_profiles"
+        "agent_environment_profiles",
+        "agent_identities",
+        "agent_permission_changes",
+        "agent_alert_marks"
     ];
 
     /* The alert engine and the Alert History page write this table without the CollectionResetGate, so the reset exports it under the

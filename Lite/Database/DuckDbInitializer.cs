@@ -441,7 +441,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 96;
+    internal const int CurrentSchemaVersion = 97;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -2757,6 +2757,24 @@ public partial class DuckDbInitializer : IDisposable
         if (fromVersion < 96)
         {
             await AcceptSecurityFamilyAsync(connection);
+        }
+
+        if (fromVersion < 97)
+        {
+            /* v97 (#14085, twinning Darling's V419): the agent identity marks, permission changes and alert marks. New tables, so a failed
+               CREATE is retried by the table statements that follow, which also create the generated agent_permission_snapshots. */
+            _logger?.LogInformation("Running migration to v97: adding the agent identity tables");
+            try
+            {
+                foreach (var statement in Schema.AgentIdentityTableStatements())
+                {
+                    await ExecuteNonQueryAsync(connection, statement);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning("Migration to v97 encountered an error (non-fatal): {Error}", ex.Message);
+            }
         }
     }
 

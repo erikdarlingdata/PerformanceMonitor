@@ -269,6 +269,13 @@
       "description": "SQL Agent service status (Running/Stopped from sys.dm_server_services) and next scheduled run from msdb; drives the Job History tab header (not collected on Azure SQL DB)"
     },
     {
+      "name": "agent_permission_snapshots",
+      "enabled": true,
+      "frequency_minutes": 60,
+      "retention_days": 90,
+      "description": "What each marked agent identity holds: server roles and permissions, and in each online database its users, roles and permissions. Checked hourly, stored when it changed or once a day; reads nothing until an identity is marked (not collected on Azure SQL DB)"
+    },
+    {
       "name": "ag_replica_states",
       "enabled": true,
       "frequency_minutes": 1,
