@@ -201,14 +201,14 @@ const scenarios = {
       { sweep_id: "1", swept_at: new Date(Date.now() - 10 * 60000).toISOString() },
       { sweep_id: "2", swept_at: new Date(Date.now() - 40 * 60000).toISOString() },
     ].map((x) => ({ ...x, instruments_alive: true, alerts_enabled: true, servers_reported: 1, servers_expected: 1, report: {} }));
-    const held = []; let hold = false;
+    const held = []; let hold = null; // the start of the paths whose answers wait
     globalThis.fetch = (path) => {
       const body = path === "/api/sweeps/latest" ? sweeps[0]
         : path.startsWith("/api/sweeps/") ? sweeps.find((x) => path.endsWith("/" + x.sweep_id))
         : path.startsWith("/api/sweeps?") ? { sweeps }
         : { status: "empty", message: "none" };
       const reply = { ok: true, status: 200, text: async () => JSON.stringify(body) };
-      return hold ? new Promise((resolve) => held.push(() => resolve(reply))) : Promise.resolve(reply);
+      return hold !== null && path.startsWith(hold) ? new Promise((resolve) => held.push(() => resolve(reply))) : Promise.resolve(reply);
     };
     const flush = async () => { await turns(20); };
     const detailText = () => {
@@ -221,9 +221,9 @@ const scenarios = {
     await renderSweeps(page, { poll: false }); await flush();
     out.firstIsLatest = detailText() === "Sweep at " + localTime(sweeps[0].swept_at);
 
-    hold = true;
+    hold = "/";
     renderSweeps(page, { poll: true }); // the poll: its detail read is built for "latest" at once
-    hold = false;
+    hold = null;
     const rowB = page.querySelectorAll(".sweep-row")[1];
     rowB.fire("click"); // the reader picks sweep B on the page on screen
     held.forEach((release) => release());
@@ -233,9 +233,9 @@ const scenarios = {
     out.activeIsB = rows.length === 2 && !rows[0].className.includes("active") && rows[1].className.includes("active");
 
     held.length = 0;
-    hold = true;
+    hold = "/api/sweeps/";
     rows[0].fire("click"); // the reader picks A, then B before A's answer is in
-    hold = false;
+    hold = null;
     rows[1].fire("click");
     await flush();
     held.forEach((release) => release());
