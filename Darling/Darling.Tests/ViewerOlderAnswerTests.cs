@@ -1694,6 +1694,78 @@ public sealed class ViewerOlderAnswerTests
         return Task.CompletedTask;
     });
 
+    /// <summary>#14126: another range takes the note and the data-start banner of every PostgreSQL grid with its rows. The same range keeps them.</summary>
+    [Fact]
+    public void AnotherRange_TakesTheTextsOverEveryPostgresGrid() => RunThemed(() =>
+    {
+        var server = new DarlingServer(31, "older-answer.invalid", "older-answer", true, null, engineKind: MonitoredEngineKind.AuroraPostgres);
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), server) { SlowLoadSink = _ => { } };
+        var tabs = (TabControl)tab.FindName("InnerTabs");
+        var picker = (TimeRangePicker)tab.FindName("RangePicker");
+        var left = tab.PgGridTexts().Select(row => row.Texts).Where(texts => texts.Grids.Count > 0).ToList();
+        var days = 0;
+        foreach (var page in tabs.Items.OfType<TabItem>())
+        {
+            var here = left.Where(texts => IsOn(page, texts.Grids[0])).ToList();
+            if (here.Count == 0) continue;
+            tabs.SelectedItem = page;
+            tab.ShowPickedChoice();
+            foreach (var texts in here)
+            {
+                texts.Grids[0].ItemsSource = new[] { new object() };
+                texts.Note!.Text = "note";
+                if (texts.Banner is not null) texts.Banner.Visibility = Visibility.Visible;
+            }
+
+            tab.ShowPickedChoice();
+            Assert.All(here, texts => Assert.Equal(("note", texts.Banner is not null), (texts.Note!.Text, texts.Banner?.Visibility == Visibility.Visible)));
+
+            picker.Value = TimeRangeSpec.FixedRange(Day.AddDays(days), Day.AddDays(++days));
+            tab.ShowPickedChoice();
+            Assert.All(here, texts => Assert.Equal((texts.Grids[0].Name, true, "", false),
+                (texts.Grids[0].Name, EmptyState.IsShowingLoading(texts.Grids[0]), texts.Note!.Text, texts.Banner?.Visibility == Visibility.Visible)));
+            left.RemoveAll(here.Contains);
+        }
+
+        Assert.Empty(left);
+        return Task.CompletedTask;
+    });
+
+    private static bool IsOn(TabItem page, DependencyObject? node)
+    {
+        while (node is not null && node != page) node = LogicalTreeHelper.GetParent(node);
+        return node is not null;
+    }
+
+    /// <summary>#14126: another range takes the banner of a SQL Server grid with its rows. A chart keeps its lines, so its banner stays.</summary>
+    [Theory]
+    [InlineData("QueryStatsGrid", "QueryStatsTruncationBanner", true)]
+    [InlineData("ProcedureStatsGrid", "ProcStatsLeftOutBanner", true)]
+    [InlineData("SchedulerIssuesGrid", "SystemEventsTruncationBanner", true)]
+    [InlineData("DeadlockGrid", "LockWaitTrendTruncationBanner", false)]
+    public void AnotherRange_TakesTheBannerOfASqlServerGrid(string gridName, string bannerName, bool goes) => RunThemed(() =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var grid = (DataGrid)tab.FindName(gridName);
+        var banner = (TextBlock)tab.FindName(bannerName);
+        for (var node = LogicalTreeHelper.GetParent(grid); node is not null; node = LogicalTreeHelper.GetParent(node))
+        {
+            if (node is TabItem page) page.IsSelected = true;
+        }
+
+        tab.ShowPickedChoice();
+        grid.ItemsSource = new[] { new object() };
+        banner.Visibility = Visibility.Visible;
+
+        tab.ShowPickedChoice();
+        Assert.Equal(Visibility.Visible, banner.Visibility); // the same range keeps both
+
+        ((TimeRangePicker)tab.FindName("RangePicker")).Value = TimeRangeSpec.FixedRange(Day, Day.AddDays(1));
+        tab.ShowPickedChoice();
+        Assert.Equal((true, goes ? Visibility.Collapsed : Visibility.Visible), (EmptyState.IsShowingLoading(grid), banner.Visibility));
+        return Task.CompletedTask;
+    });
+
     /// <summary>#13998: a failed read hides the banners about where the data starts, since they describe the range before.</summary>
     [Theory]
     [InlineData("LoadPgActivityAsync", "PgStatementsDataStartBanner", "PgDatabasesDataStartBanner", "PgBlockingDataStartBanner")]
