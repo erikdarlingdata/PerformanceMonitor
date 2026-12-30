@@ -1340,7 +1340,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         /* Role descs both sides ("SECONDARY" -> "PRIMARY"). */
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
-                        context: Keyed(new AlertContext(), serverName, AgFailoverMetric, subject),
+                        context: Keyed(new AlertContext(), serverId, AgFailoverMetric, subject),
                         subject: subject);
                     if (NoteRetrySend(_agRetries, failoverRetryKey, AgFailoverMetric, failoverDelivery))
                     {
@@ -1600,21 +1600,25 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
                         context: Keyed(
-                            AgDatabaseContext(database, ("Suspend Reason", suspendReason)), serverName, AgDatabaseSuspendedMetric, subject),
+                            AgDatabaseContext(database, ("Suspend Reason", suspendReason)), serverId, AgDatabaseSuspendedMetric, subject),
                         subject: subject);
                     if (NoteRetrySend(_agRetries, suspendedRetryKey, AgDatabaseSuspendedMetric, suspendedDelivery))
                     {
                         RestoreMarker(_agDatabaseSuspended, key, seen ? wasSuspended : (bool?)null);
                     }
+                    else
+                    {
+                        _openAlertServers.Fired(AgDatabaseSuspendedMetric, key, serverId, serverName);
+                    }
                 }
                 else if (suspension == AgSuspensionDecision.Resumed)
                 {
-                    await RecordResolutionAsync(new AlertResolution(
-                        Key(serverId), serverName, AgDatabaseSuspendedMetric,
+                    await RecordRecoveryAsync(
+                        AgDatabaseSuspendedMetric, key, serverId, serverName,
                         "AG Data Movement Resumed",
-                        $"{serverName}: data movement for {database.DatabaseName} in AG {database.AgName} on replica " +
+                        $"data movement for {database.DatabaseName} in AG {database.AgName} on replica " +
                         $"{database.ReplicaServerName} has resumed",
-                        Subject: subject), cancellationToken);
+                        subject, cancellationToken);
                 }
             }
 
@@ -1629,10 +1633,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 _activeAgSyncBehind[key] = true;
                 /* #7068: seeded from the newest open row whose context names this AG, database and replica, and closed only by a
                    recovery that names them too: two databases behind on one server each stay quiet from their own row. */
-                await SeedStandingStateAsync(
-                    _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
-                    ownsRow: context => AgAlertContexts.OwnsSyncFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
-                    ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName));
+                if (await SeedStandingStateAsync(
+                        _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
+                        ownsRow: context => AgAlertContexts.OwnsSyncFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                        ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)))
+                {
+                    _openAlertServers.Fired(AgSyncFellBehindMetric, key, serverId, serverName);
+                }
+
                 /* #5493: a state alert (see ApplyCaptureDownAsync); the grain's stamp is the AG database's key. */
                 var syncDecision = DecideStateAlert(_lastAgSyncBehindAlert, key, AgSyncFellBehindMetric, key, now, out var syncRefire);
                 if (syncDecision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
@@ -1660,9 +1668,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
                            that reason; this is the write side finally agreeing with it. */
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
-                        context: Keyed(AgDatabaseContext(database), serverName, AgSyncFellBehindMetric, subject),
+                        context: Keyed(AgDatabaseContext(database), serverId, AgSyncFellBehindMetric, subject),
                         subject: subject);
                     NoteStateSend(AgSyncFellBehindMetric, key, delivery);
+                    _openAlertServers.Fired(AgSyncFellBehindMetric, key, serverId, serverName);
                 }
             }
         }
@@ -1689,12 +1698,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
             EndStateAlert(_lastAgSyncBehindAlert, key, AgSyncFellBehindMetric, key);
             if (_activeAgSyncBehind.TryRemove(key, out _))
             {
-                await RecordResolutionAsync(new AlertResolution(
-                    Key(serverId), serverName, AgSyncFellBehindMetric,
+                await RecordRecoveryAsync(
+                    AgSyncFellBehindMetric, key, serverId, serverName,
                     "AG Sync Recovered",
-                    $"{serverName}: database {database.DatabaseName} in AG {database.AgName} on replica " +
+                    $"database {database.DatabaseName} in AG {database.AgName} on replica " +
                     $"{database.ReplicaServerName} has caught up with the primary",
-                    Subject: AgAlertContexts.DatabaseSubject(database.AgName, database.DatabaseName, database.ReplicaServerName)),
+                    AgAlertContexts.DatabaseSubject(database.AgName, database.DatabaseName, database.ReplicaServerName),
                     cancellationToken);
             }
         }
@@ -1761,9 +1770,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
                             shortMessage: DagAlertPolicy.DisconnectShort(link, still),
                             numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                             cancellationToken,
-                            context: Keyed(DagContext(link.DagName, link.MemberAgName), serverName, DagLinkDisconnectedMetric, subject),
+                            context: Keyed(DagContext(link.DagName, link.MemberAgName), serverId, DagLinkDisconnectedMetric, subject),
                             subject: subject);
                         NoteStateSend(DagLinkDisconnectedMetric, key, delivery);
+                        _openAlertServers.Fired(DagLinkDisconnectedMetric, key, serverId, serverName);
                     }
                 }
                 else
@@ -1772,11 +1782,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     EndStateAlert(_lastDagDisconnectAlert, key, DagLinkDisconnectedMetric, key);
                     if (_activeDagDisconnected.TryRemove(key, out _))
                     {
-                        await RecordResolutionAsync(new AlertResolution(
-                            Key(serverId), serverName, DagLinkDisconnectedMetric,
-                            DagAlertPolicy.LinkReconnectedMetric,
-                            $"{serverName}: {DagAlertPolicy.ReconnectedDetail(link.DagName, link.MemberAgName)}",
-                            Subject: subject), cancellationToken);
+                        await RecordRecoveryAsync(
+                            DagLinkDisconnectedMetric, key, serverId, serverName, DagAlertPolicy.LinkReconnectedMetric,
+                            DagAlertPolicy.ReconnectedDetail(link.DagName, link.MemberAgName), subject, cancellationToken);
                     }
                 }
             }
@@ -1797,9 +1805,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         shortMessage: DagAlertPolicy.NotHealthyShort(link),
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
-                        context: Keyed(DagContext(link.DagName, link.MemberAgName), serverName, DagLinkNotHealthyMetric, subject),
+                        context: Keyed(DagContext(link.DagName, link.MemberAgName), serverId, DagLinkNotHealthyMetric, subject),
                         subject: subject);
                     NoteStateSend(DagLinkNotHealthyMetric, key, delivery);
+                    _openAlertServers.Fired(DagLinkNotHealthyMetric, key, serverId, serverName);
                 }
             }
             else if (health == DagHealthJudgement.Healthy)
@@ -1808,11 +1817,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 EndStateAlert(_lastDagNotHealthyAlert, key, DagLinkNotHealthyMetric, key);
                 if (_activeDagNotHealthy.TryRemove(key, out _))
                 {
-                    await RecordResolutionAsync(new AlertResolution(
-                        Key(serverId), serverName, DagLinkNotHealthyMetric,
-                        DagAlertPolicy.LinkHealthyMetric,
-                        $"{serverName}: {DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName)}",
-                        Subject: subject), cancellationToken);
+                    await RecordRecoveryAsync(
+                        DagLinkNotHealthyMetric, key, serverId, serverName, DagAlertPolicy.LinkHealthyMetric,
+                        DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName), subject, cancellationToken);
                 }
             }
         }
@@ -1871,9 +1878,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
                         context: Keyed(
-                            DagContext(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)), serverName, DagLagMetric, subject),
+                            DagContext(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)), serverId, DagLagMetric, subject),
                         subject: subject);
                     NoteStateSend(DagLagMetric, key, delivery);
+                    _openAlertServers.Fired(DagLagMetric, key, serverId, serverName);
                 }
             }
             else if (judgement == AgSyncJudgement.CaughtUp)
@@ -1882,20 +1890,29 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
                 if (_activeDagLag.TryRemove(key, out _))
                 {
-                    await RecordResolutionAsync(new AlertResolution(
-                        Key(serverId), serverName, DagLagMetric,
-                        DagAlertPolicy.LagRecoveredMetric,
-                        $"{serverName}: {DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName)}",
-                        Subject: subject), cancellationToken);
+                    await RecordRecoveryAsync(
+                        DagLagMetric, key, serverId, serverName, DagAlertPolicy.LagRecoveredMetric,
+                        DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName), subject, cancellationToken);
                 }
             }
         }
     }
 
-    /// <summary>Gives an alert its own cooldown and incident per subject (#14102).</summary>
-    private static AlertContext Keyed(AlertContext context, string serverName, string metric, string subject)
+    /// <summary>Records the recovery of a group's or link's alert under every server the alert went out under (#14114).</summary>
+    private async Task RecordRecoveryAsync(
+        string metric, string key, int serverId, string serverName, string title, string text, string subject, CancellationToken cancellationToken)
     {
-        AlertContextBuilders.KeyBySubject(context, serverName, metric, subject);
+        foreach (var (firedId, firedName) in _openAlertServers.Take(metric, key, serverId, serverName))
+        {
+            await RecordResolutionAsync(
+                new AlertResolution(Key(firedId), firedName, metric, title, $"{firedName}: {text}", Subject: subject), cancellationToken);
+        }
+    }
+
+    /// <summary>Gives an alert its own cooldown and incident per subject (#14102). The server id only feeds the key's hash.</summary>
+    private static AlertContext Keyed(AlertContext context, int serverId, string metric, string subject)
+    {
+        AlertContextBuilders.KeyBySubject(context, Key(serverId), metric, subject);
         return context;
     }
 
@@ -1962,6 +1979,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         EndStateAlert(stamps, from, metric, from);
+        _openAlertServers.Move(metric, from, to);
     }
 
     /// <summary>Whether <paramref name="serverId"/> judges the link <paramref name="key"/> right now (#12342): the first server to report

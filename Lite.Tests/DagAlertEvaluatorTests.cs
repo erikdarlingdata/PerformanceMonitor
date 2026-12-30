@@ -90,6 +90,45 @@ public class DagAlertEvaluatorTests
         AgAlertEvaluatorTests.AssertTwoKeys(LagOf(0));
     }
 
+    /// <summary>#14114: the forwarder takes over a link whose alerts the primary sent, and repeats one of them. Each recovery goes to every
+    /// server its alert went out under, also when the link's key changes in between.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARecoverySeenByAnotherServer_GoesToEveryServerThatSentTheAlert(bool endpointAppears)
+    {
+        var now = new DateTime(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);
+        var e = new DagAlertEvaluator(() => now);
+        List<AgAlert> Send(List<AgAlert> alerts)
+        {
+            alerts.ForEach(a => e.NoteSent(a, null, Cap));
+            return alerts;
+        }
+
+        var hour = TimeSpan.FromHours(1);
+        Send(e.EvaluateLinks(PrimaryServerId, PrimaryView("DISCONNECTED", "NOT_HEALTHY"), hour, null, serverName: "primary"));
+        Send(e.EvaluateLag(PrimaryServerId, Lag(900), 300, null, serverName: "primary"));
+
+        now = now.AddHours(2);
+        var repeat = Assert.Single(Send(e.EvaluateLinks(
+            ForwarderServerId, ForwarderView("DISCONNECTED", "NOT_HEALTHY"), hour, null, serverName: "forwarder")));
+        Assert.Equal((DagAlertPolicy.LinkDisconnectedMetric, ForwarderServerId, "forwarder"), (repeat.MetricName, repeat.ServerId, repeat.ServerName));
+
+        var endpoint = endpointAppears ? MemberUrl : null;
+        var recovered = Send(e.EvaluateLinks(ForwarderServerId, ForwarderView(endpoint: endpoint), hour, null, serverName: "forwarder"));
+        recovered.AddRange(Send(e.EvaluateLag(ForwarderServerId, Lag(0), 300, null, serverName: "forwarder")));
+        Assert.All(recovered, a => Assert.True(a.IsResolution));
+        Assert.Equal(
+            new[]
+            {
+                (DagAlertPolicy.LagRecoveredMetric, PrimaryServerId, "primary"),
+                (DagAlertPolicy.LinkHealthyMetric, PrimaryServerId, "primary"),
+                (DagAlertPolicy.LinkReconnectedMetric, PrimaryServerId, "primary"),
+                (DagAlertPolicy.LinkReconnectedMetric, ForwarderServerId, "forwarder"),
+            },
+            recovered.Select(a => (a.MetricName, a.ServerId, a.ServerName)).OrderBy(a => a.MetricName, StringComparer.Ordinal).ThenBy(a => a.ServerId));
+    }
+
     private static AlertDelivery Failed() => AlertDelivery.FromFanout(
         new EmailFanoutResult(
             EmailOutcome: AlertChannelOutcome.NotAttempted, SendError: null,
