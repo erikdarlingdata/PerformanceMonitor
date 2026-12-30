@@ -189,6 +189,7 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **PostgreSQL collectors on Amazon RDS and Aurora** ([#13272], [#13283], [#13314], [#13384], [#13404], [#13405])
 - **Cloud metric points that arrive late are stored** ([#13406], [#13409])
 - **PostgreSQL collectors that find nothing new stay healthy** ([#13259], [#13389], [#13390], [#13391])
+- **The Darling service keeps trying when one of its PostgreSQL files is in use at startup** ([#14080])
 - **Small screen fixes** ([#13646], [#13662], [#13706], [#13728], [#13751], [#13802], [#13834], [#13855], [#13856], [#13875], [#13879], [#13917], [#13957], [#13971], [#13998])
 
 ## [3.16.0] - 2026-12-24
@@ -10738,3 +10739,4 @@ Full entries: [docs/changelog/3.0.md](docs/changelog/3.0.md)
 [#14041]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14041
 [#14044]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14044
 [#14046]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14046
+[#14080]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14080
