@@ -68,7 +68,7 @@ public static partial class DarlingWebEndpoints
         var read = await DarlingAgentPermissionReader.ReadPermissionsAsync(
             postgres, serverId, DarlingMcpAgentPermissionTools.MaxIdentities, DarlingMcpAgentPermissionTools.MaxGrants, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var changes = await DarlingAgentPermissionReader.ReadChangesAsync(
-            postgres, serverId, null, start, nowUtc, AgentIdentityRows + 1, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            postgres, serverId, null, start, nowUtc, null, AgentIdentityRows + 1, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var alerts = await DarlingAgentPermissionReader.ReadAlertsAsync(
             postgres, serverId, start, nowUtc, AgentIdentityRows + 1, McpCommandDeadlines.ReadSeconds, cancellationToken);
         return new JsonObject
@@ -76,6 +76,7 @@ public static partial class DarlingWebEndpoints
             ["days"] = AgentIdentityDays,
             ["servers"] = new JsonArray(servers.Select(static s => (JsonNode)new JsonObject { ["server_id"] = s.ServerId, ["server_name"] = s.ServerName }).ToArray()),
             ["mark_count"] = read.MarkCount,
+            ["captured"] = read.Captured,
             ["identity_count"] = read.IdentityCount,
             ["identities"] = DarlingMcpAgentPermissionTools.IdentityNodes(read.Identities),
             ["changes_truncated"] = changes.Count > AgentIdentityRows,

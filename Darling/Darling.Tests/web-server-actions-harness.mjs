@@ -55,7 +55,7 @@ try {
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   fs.writeFileSync(path.join(scratch, "panels.js"),
     'import { el } from "./util.js";\n' +
-    'export const VIZ = { table(data, opts) { const rows = data[opts.rowsKey]; (globalThis.drawn ||= {})[opts.rowsKey] = rows; const col = opts.columns.find((c) => c.key === "change" && c.render);\n' +
+    'export const VIZ = { table(data, opts) { const rows = data[opts.rowsKey]; (globalThis.drawn ||= {})[opts.rowsKey] = rows; (globalThis.emptyTexts ||= {})[opts.rowsKey] = opts.emptyText; const col = opts.columns.find((c) => c.key === "change" && c.render);\n' +
     '  return el("div", { class: "stub-table" }, rows.map((r) => el("div", { class: "stub-row", "data-key": r.action_key }, col ? [col.render(r)] : []))); } };\n');
   fs.writeFileSync(path.join(scratch, "pages", "admin.js"), "export const unused = 1;\n");
 
@@ -128,11 +128,11 @@ try {
   scenarios.agentIdentities = async () => {
     const urls = [];
     const grant = { row_type: "database_role", description: "database role db_owner in database app", database_name: "app", administrative: true };
-    const seen = { server_name: "SRV1", principal_name: "agent" };
+    const seen = { server_name: "SRV1", principal_name: "agent", identity_id: 41 };
     globalThis.fetch = async (url) => {
       urls.push(String(url));
       const body = {
-        days: 30, servers: [{ server_id: 7, server_name: "SRV1" }], mark_count: 1, identity_count: 2,
+        days: 30, servers: [{ server_id: 7, server_name: "SRV1" }], mark_count: 1, captured: urls.length === 1, identity_count: 2,
         identities: [
           { ...seen, capture_time: "2026-03-02T12:00:00Z", absent: false, grant_count: 5, grants_truncated: true, grants: [grant], unread_count: 2,
             unread_databases: [{ database: null, carried: true }, { database: "hr", carried: false }] },
@@ -148,9 +148,11 @@ try {
     await tab.repaint();
     out.drawn = JSON.parse(JSON.stringify(globalThis.drawn));
     out.cut = strips().join(" ");
+    out.covered = { ...globalThis.emptyTexts };
     const select = body.every((n) => n.tag === "select")[0];
     select.value = "7";
     for (const fn of select.listeners.change) await fn({});
+    out.uncaptured = globalThis.emptyTexts.changes;
     out.urls = urls.map((u) => u.slice(u.indexOf("/api/")));
   };
   await scenarios[scenario]();

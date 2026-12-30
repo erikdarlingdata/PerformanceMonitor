@@ -43,14 +43,40 @@ public partial class AgentIdentitiesTab : UserControl
                 _dataService.ReadAgentIdentitiesAsync(ReferenceEquals(picked, s_allServers) ? null : picked.ServerId));
             if (!_order.IsNewest(load))
                 return;
-            FillServers(read.Servers, picked);
-            Fill(read);
+            Show(read, picked);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             var line = ViewerRefreshFailure.Report("Agent Identities", timer, ex);
-            if (_order.IsNewest(load))
-                Status?.Invoke(line);
+            if (!_order.IsNewest(load))
+                return;
+            if (IdentitiesGrid.ItemsSource is null)
+            {
+                foreach (var grid in Grids)
+                    EmptyState.Show(grid, true, "Could not be read.");
+            }
+
+            Status?.Invoke(line);
+        }
+    }
+
+    private DataGrid[] Grids => [IdentitiesGrid, GrantsGrid, ChangesGrid, AlertsGrid];
+
+    internal void Show(AgentIdentitiesRead read, AgentIdentityServer picked)
+    {
+        FillServers(read.Servers, picked);
+        Fill(read);
+    }
+
+    /// <summary>Takes the rows of the last picked server off the screen, so a read that is slow or fails leaves none under the new name.</summary>
+    private void Clear()
+    {
+        CutText.Text = "";
+        foreach (var grid in Grids)
+        {
+            grid.ItemsSource = null;
+            EmptyState.Show(grid, false);
+            EmptyState.ShowLoading(grid, true);
         }
     }
 
@@ -65,8 +91,8 @@ public partial class AgentIdentitiesTab : UserControl
         EmptyState.Show(IdentitiesGrid, read.Permissions.Identities.Count == 0,
             read.Permissions.MarkCount > 0 ? "No marked identity applies to a SQL Server that Darling reads." : "No agent identity is marked.");
         EmptyState.Show(GrantsGrid, grants.Count == 0, "No grant is stored.");
-        EmptyState.Show(ChangesGrid, read.Changes.Count == 0, "No grant changed in the last 30 days.");
-        EmptyState.Show(AlertsGrid, read.Alerts.Count == 0, "No agent identity alert fired in the last 30 days.");
+        EmptyState.Show(ChangesGrid, read.Changes.Count == 0, read.ChangesEmptyText);
+        EmptyState.Show(AlertsGrid, read.Alerts.Count == 0, "No agent identity alert in the last 30 days, not counting dismissed ones.");
     }
 
     private void FillServers(IReadOnlyList<AgentIdentityServer> servers, AgentIdentityServer picked)
@@ -90,7 +116,9 @@ public partial class AgentIdentitiesTab : UserControl
 
     private async void ServerPicker_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_filling)
-            await LoadAsync();
+        if (_filling)
+            return;
+        Clear();
+        await LoadAsync();
     }
 }

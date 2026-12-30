@@ -31,9 +31,11 @@ Three places show the result:
 
 Each identity has one row per server, with its newest capture. A row with no capture yet says nothing about what the identity holds. A database that Darling could not read is named. If an earlier capture read it, those older grants are still shown. If none did, its grants are unknown.
 
-The change list shows each grant that appeared or vanished, with the captures before and after it. The change happened between those two times. Darling cannot say who made it. Change rows are kept for 365 days. The tabs show the last 30 days.
+The change list shows each grant that appeared or vanished, with the captures before and after it. The change happened between those two times. Darling cannot say who made it. Change rows are kept for 365 days. The tabs show the last 30 days. A grant that only lost its grant option shows as one grant that vanished and one that appeared, and the MCP tool marks it as not widening access.
 
-The tabs also list the recent firings of the three agent identity alerts. The [alerts page](alerts-and-notifications.md) says when each one fires.
+Two identities can have the same name, so each row also shows the identity ID. Use that ID to ask `get_agent_permission_changes` about one identity. When that tool cuts its answer, pass its `next_before` value as `before` to read the next page.
+
+The tabs also list the recent firings of the three agent identity alerts, without the dismissed ones. The [alerts page](alerts-and-notifications.md) says when each one fires.
 
 ## Planned change windows (#9485)
 

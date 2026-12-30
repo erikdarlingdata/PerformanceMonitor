@@ -67,6 +67,11 @@ public sealed class WebServerActionsBehaviourTests
         Assert.Equal(JsonValueKind.Null, identities[1].GetProperty("grants").ValueKind);
         Assert.Equal("Appeared", page.GetProperty("drawn").GetProperty("changes")[0].GetProperty("change").GetString());
         Assert.Equal("Sent", page.GetProperty("drawn").GetProperty("alerts")[0].GetProperty("delivery").GetString());
+        foreach (var list in new[] { "identities", "grants", "changes" })
+            Assert.Equal(41, page.GetProperty("drawn").GetProperty(list)[0].GetProperty("identity_id").GetInt32());
+        Assert.Contains("An identity with no capture yet is not covered", page.GetProperty("covered").GetProperty("changes").GetString(), StringComparison.Ordinal);
+        Assert.Contains("not counting dismissed ones", page.GetProperty("covered").GetProperty("alerts").GetString(), StringComparison.Ordinal);
+        Assert.Equal("No capture is stored yet, so changes are unknown.", page.GetProperty("uncaptured").GetString());
         Assert.Contains("only part of the grants", page.GetProperty("cut").GetString(), StringComparison.Ordinal);
         Assert.Equal(["/api/agent-identities", "/api/agent-identities?server_id=7"], page.GetProperty("urls").EnumerateArray().Select(static u => u.GetString()!));
     }

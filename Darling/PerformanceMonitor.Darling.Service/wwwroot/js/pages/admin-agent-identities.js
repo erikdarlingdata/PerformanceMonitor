@@ -16,6 +16,7 @@ export function agentIdentityRows(data) {
   return (data.identities || []).map((i) => ({
     server: i.server_name,
     identity: i.principal_name,
+    identity_id: i.identity_id,
     kind: i.kind,
     marked_on: i.marked_on,
     captured: i.capture_time,
@@ -40,6 +41,7 @@ export function agentGrantRows(data) {
   return (data.identities || []).flatMap((i) => (i.grants || []).map((g) => ({
     server: i.server_name,
     identity: i.principal_name,
+    identity_id: i.identity_id,
     database: g.database_name || null,
     grant: g.description,
     administrative: g.administrative ? "Yes" : null,
@@ -53,6 +55,7 @@ export function agentGrantChangeRows(data) {
     after: c.previous_capture_time,
     server: c.server_name,
     identity: c.principal_name,
+    identity_id: c.identity_id,
     change: c.change === "appeared" ? "Appeared" : "Vanished",
     grant: c.description,
     administrative: c.administrative ? "Yes" : null,
@@ -78,6 +81,14 @@ export function agentIdentityCutText(data) {
   if (data.changes_truncated) cut.push("the newest " + data.changes.length + " changes");
   if (data.alerts_truncated) cut.push("the newest " + data.alerts.length + " alerts");
   return cut.length === 0 ? null : "This page shows " + cut.join(", ") + ". Pick one server to see more.";
+}
+
+/** Why the change list has no rows. Without a capture nothing was compared, so it is not an all-clear. */
+export function agentChangesEmptyText(data) {
+  if (!data.mark_count) return "No agent identity is marked.";
+  if (!data.captured) return "No capture is stored yet, so changes are unknown.";
+  const uncovered = (data.identities || []).some((i) => !i.capture_time);
+  return "No grant change is recorded in the last " + data.days + " days." + (uncovered ? " An identity with no capture yet is not covered." : "");
 }
 
 let serverId = "";
@@ -110,28 +121,28 @@ export async function buildAgentIdentities(body, generation, ctx) {
   ];
   const server = { key: "server", label: "Server" };
   const identity = { key: "identity", label: "Identity" };
+  const identityId = { key: "identity_id", label: "Identity ID" };
   const administrative = { key: "administrative", label: "Administrative" };
-  const last = " in the last " + data.days + " days.";
   mount(body, [
     captionStrip("Logins and users marked as AI agents, and what each one holds. An operator marks one with the MCP tool mark_agent_identity."),
     serverPicker(servers, ctx),
     cut ? noticeStrip(cut) : null,
     ...table("Identities", "identities", agentIdentityRows(data), [
-      server, identity, { key: "kind", label: "Kind" }, { key: "marked_on", label: "Marked on" }, { key: "state", label: "State" },
+      server, identity, identityId, { key: "kind", label: "Kind" }, { key: "marked_on", label: "Marked on" }, { key: "state", label: "State" },
       { key: "captured", label: "Captured", format: "time" }, { key: "grants", label: "Grants" }, { ...administrative, wrap: true },
       { key: "unread", label: "Could not read", wrap: true }, { key: "note", label: "Note", wrap: true },
     ], data.mark_count > 0 ? "No marked identity applies to a SQL Server that Darling reads." : "No agent identity is marked."),
     ...table("Current Grants", "grants", agentGrantRows(data), [
-      server, identity, { key: "database", label: "Database" }, { key: "grant", label: "Grant", wrap: true }, administrative,
+      server, identity, identityId, { key: "database", label: "Database" }, { key: "grant", label: "Grant", wrap: true }, administrative,
       { key: "captured", label: "Captured", format: "time" },
     ], "No grant is stored."),
     ...table("Changes", "changes", agentGrantChangeRows(data), [
-      { key: "seen", label: "Seen", format: "time" }, { key: "after", label: "Previous capture", format: "time" }, server, identity,
+      { key: "seen", label: "Seen", format: "time" }, { key: "after", label: "Previous capture", format: "time" }, server, identity, identityId,
       { key: "change", label: "Change" }, { key: "grant", label: "Grant", wrap: true }, administrative,
-    ], "No grant changed" + last),
-    ...table("Alerts", "alerts", agentIdentityAlertRows(data), [
+    ], agentChangesEmptyText(data)),
+    ...table("Alerts (Without Dismissed Ones)", "alerts", agentIdentityAlertRows(data), [
       { key: "when", label: "When", format: "time" }, server, { key: "alert", label: "Alert" }, { key: "detail", label: "Detail", wrap: true },
       { key: "delivery", label: "Delivery" },
-    ], "No agent identity alert fired" + last),
+    ], "No agent identity alert in the last " + data.days + " days, not counting dismissed ones."),
   ].filter(Boolean));
 }

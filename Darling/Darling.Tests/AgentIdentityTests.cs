@@ -224,20 +224,22 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     [Fact]
     public Task TheChangeTimeline_IsNewestFirst_InsideTheWindow_AndThePageAddsTheAlerts() => RunAsync(async (store, connection, ct) =>
     {
+        /* Recent, because a window that starts before the retention is not answered as empty. */
+        var start = DateTime.UtcNow.Date.AddDays(-60).AddHours(12);
         await RegisterAsync(connection, ct);
         var id = await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
         var identity = Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct));
         async Task<JsonNode> ReadAsync(int hours, int limit = 100, long? only = null) => JsonNode.Parse(await DarlingMcpAgentPermissionTools.GetAgentPermissionChanges(
-            store, ServerName, only, hours, Start.AddDays(2).ToString("o"), limit, ct))!;
+            store, ServerName, only, hours, start.AddDays(2).ToString("o"), limit, cancellationToken: ct))!;
 
-        await CaptureAsync(connection, identity, Start, ct, Login);
+        await CaptureAsync(connection, identity, start, ct, Login);
         Assert.Equal("empty", (string?)(await ReadAsync(48))["status"]);
-        await CaptureAsync(connection, identity, Start.AddDays(1), ct, Login, Reader);
-        await CaptureAsync(connection, identity, Start.AddDays(2), ct, Login);
+        await CaptureAsync(connection, identity, start.AddDays(1), ct, Login, Reader);
+        await CaptureAsync(connection, identity, start.AddDays(2), ct, Login);
 
         var all = await ReadAsync(48);
         Assert.Equal(["vanished", "appeared"], all["changes"]!.AsArray().Select(static c => (string?)c!["change"]));
-        Assert.Equal((true, "2026-03-02T12:00:00"), ((bool)all["changes"]![1]!["widens_access"]!, ((string?)all["changes"]![1]!["previous_capture_time"])![..19]));
+        Assert.Equal((true, start.ToString("s")), ((bool)all["changes"]![1]!["widens_access"]!, ((string?)all["changes"]![1]!["previous_capture_time"])![..19]));
         Assert.False((bool)all["truncated"]!);
         Assert.True((bool)(await ReadAsync(48, limit: 1))["truncated"]!);
         Assert.Equal("vanished", (string?)Assert.Single((await ReadAsync(24))["changes"]!.AsArray())!["change"]);
@@ -247,14 +249,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         {
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO config.config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value, alert_sent, dismissed) VALUES ($1, $2, $3, $4, 1, 0, true, $5)",
-                DateTime.SpecifyKind(Start.AddDays(1), DateTimeKind.Unspecified), ServerId, ServerName, metric, dismissed);
+                DateTime.SpecifyKind(start.AddDays(1), DateTimeKind.Unspecified), ServerId, ServerName, metric, dismissed);
         }
 
-        var page = await DarlingWebEndpoints.AgentIdentitiesBodyAsync(store, ServerId, Start.AddDays(2), ct);
+        var page = await DarlingWebEndpoints.AgentIdentitiesBodyAsync(store, ServerId, start.AddDays(2), ct);
         Assert.Equal(DarlingSelfAlertEvaluator.AgentEscalationMetric, (string?)Assert.Single(page["alerts"]!.AsArray())!["metric_name"]);
         Assert.Equal(2, page["changes"]!.AsArray().Count);
         Assert.Single(page["identities"]!.AsArray());
-        var elsewhere = await DarlingWebEndpoints.AgentIdentitiesBodyAsync(store, ServerId + 1, Start.AddDays(2), ct);
+        var elsewhere = await DarlingWebEndpoints.AgentIdentitiesBodyAsync(store, ServerId + 1, start.AddDays(2), ct);
         Assert.Equal((0, 0), (elsewhere["alerts"]!.AsArray().Count, elsewhere["changes"]!.AsArray().Count));
     });
 }

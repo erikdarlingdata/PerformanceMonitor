@@ -25,6 +25,7 @@
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
                 <DataGridTextColumn Header="Identity" Binding="{Binding Identity}" Width="150"/>
+                <DataGridTextColumn Header="Identity ID" Binding="{Binding IdentityId}" Width="90"/>
                 <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="110"/>
                 <DataGridTextColumn Header="Marked on" Binding="{Binding MarkedOn}" Width="100"/>
                 <DataGridTextColumn Header="State" Binding="{Binding State}" Width="130"/>
@@ -40,6 +41,7 @@
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
                 <DataGridTextColumn Header="Identity" Binding="{Binding Identity}" Width="150"/>
+                <DataGridTextColumn Header="Identity ID" Binding="{Binding IdentityId}" Width="90"/>
                 <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="140"/>
                 <DataGridTextColumn Header="Grant" Binding="{Binding Grant}" Width="*"/>
                 <DataGridTextColumn Header="Administrative" Binding="{Binding Administrative}" Width="110"/>
@@ -52,12 +54,13 @@
                 <DataGridTextColumn Header="Previous capture" Binding="{Binding PreviousDisplay}" Width="160" SortMemberPath="PreviousAtUtc"/>
                 <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
                 <DataGridTextColumn Header="Identity" Binding="{Binding Identity}" Width="150"/>
+                <DataGridTextColumn Header="Identity ID" Binding="{Binding IdentityId}" Width="90"/>
                 <DataGridTextColumn Header="Change" Binding="{Binding Change}" Width="90"/>
                 <DataGridTextColumn Header="Grant" Binding="{Binding Grant}" Width="*"/>
                 <DataGridTextColumn Header="Administrative" Binding="{Binding Administrative}" Width="110"/>
             </DataGrid.Columns>
         </DataGrid>
-        <TextBlock Grid.Row="7" Text="Alerts in the Last 30 Days" FontWeight="Bold" Margin="0,8,0,4"/>
+        <TextBlock Grid.Row="7" Text="Alerts in the Last 30 Days, Without Dismissed Ones" FontWeight="Bold" Margin="0,8,0,4"/>
         <DataGrid Grid.Row="8" x:Name="AlertsGrid" Style="{DynamicResource DarkGrid}" IsReadOnly="True" AutomationProperties.Name="Agent identity alerts">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="When" Binding="{Binding WhenDisplay}" Width="160" SortMemberPath="AlertAtUtc"/>

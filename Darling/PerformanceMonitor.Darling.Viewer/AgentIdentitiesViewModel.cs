@@ -19,6 +19,13 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed record AgentIdentitiesRead(
     IReadOnlyList<AgentIdentityServer> Servers, AgentPermissionsRead Permissions, IReadOnlyList<AgentPermissionChangeRow> Changes, IReadOnlyList<AgentAlertRow> Alerts)
 {
+    /// <summary>Why the change list has no rows. Without a capture nothing was compared, so it is not an all-clear.</summary>
+    public string ChangesEmptyText =>
+        Permissions.MarkCount == 0 ? "No agent identity is marked."
+        : !Permissions.Captured ? "No capture is stored yet, so changes are unknown."
+        : "No grant change is recorded in the last 30 days."
+            + (Permissions.Identities.Any(static i => i.CaptureTimeUtc is null) ? " An identity with no capture yet is not covered." : "");
+
     /// <summary>What the lists leave out, or empty when they are whole.</summary>
     public string CutText
     {
@@ -51,7 +58,7 @@ public sealed partial class ViewerDataService
         return new AgentIdentitiesRead(
             await DarlingAgentPermissionReader.ReadServersAsync(_dataSource, timeout, cancellationToken),
             await DarlingAgentPermissionReader.ReadPermissionsAsync(_dataSource, serverId, 100, 1000, timeout, cancellationToken),
-            await DarlingAgentPermissionReader.ReadChangesAsync(_dataSource, serverId, null, start, end, AgentIdentityRows, timeout, cancellationToken),
+            await DarlingAgentPermissionReader.ReadChangesAsync(_dataSource, serverId, null, start, end, null, AgentIdentityRows, timeout, cancellationToken),
             await DarlingAgentPermissionReader.ReadAlertsAsync(_dataSource, serverId, start, end, AgentIdentityRows, timeout, cancellationToken));
     }
 }
@@ -60,6 +67,7 @@ public sealed class AgentIdentityViewRow(AgentIdentityPermissions row)
 {
     public string Server => row.ServerName;
     public string Identity => row.Identity.PrincipalName;
+    public long IdentityId => row.Identity.IdentityId;
     public string Kind => row.Identity.Kind;
     public string MarkedOn => row.EveryServer ? "every server" : "this server";
     public string State => row.CaptureTimeUtc is null ? "No capture yet" : row.Absent ? "Not in the catalog" : "Captured";
@@ -79,6 +87,7 @@ public sealed class AgentGrantViewRow(AgentIdentityPermissions row, AgentGrant g
 {
     public string Server => row.ServerName;
     public string Identity => row.Identity.PrincipalName;
+    public long IdentityId => row.Identity.IdentityId;
     public string Database => grant.DatabaseName;
     public string Grant => grant.Describe();
     public string Administrative => grant.IsAdministrative ? "Yes" : "";
@@ -94,6 +103,7 @@ public sealed class AgentGrantChangeViewRow(AgentPermissionChangeRow row)
     public string PreviousDisplay => AgentGrantViewRow.Time(row.PreviousCaptureTimeUtc);
     public string Server => row.ServerName;
     public string Identity => row.PrincipalName;
+    public long IdentityId => row.IdentityId;
     public string Change => row.Change.Appeared ? "Appeared" : "Vanished";
     public string Grant => row.Change.Grant.Describe();
     public string Administrative => row.Change.Grant.IsAdministrative ? "Yes" : "";

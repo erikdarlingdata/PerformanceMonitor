@@ -8,6 +8,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -61,9 +62,9 @@ public sealed class DarlingMcpAgentPermissionTools
         {
             var read = await DarlingAgentPermissionReader.ReadPermissionsAsync(
                 postgres, server?.Id, MaxIdentities, limit, McpCommandDeadlines.ReadSeconds, cancellationToken);
-            if (read.Identities.All(static i => i.CaptureTimeUtc is null))
+            if (!read.Captured)
             {
-                return await NothingCapturedAsync(postgres, read, server, cancellationToken);
+                return await NothingCapturedAsync(postgres, read.MarkCount, server, null, cancellationToken);
             }
 
             return new JsonObject
@@ -84,10 +85,11 @@ public sealed class DarlingMcpAgentPermissionTools
     [McpServerTool(Name = "get_agent_permission_changes"), Description(
         "The grants that appeared or vanished for the marked agent identities, newest first, for one server, one identity or the fleet over hours_back. <<GUIDE>> " +
         "Each row is one difference between two captures. change is appeared or vanished. The change happened after previous_capture_time and at or before capture_time, so capture_time is when Darling saw it and not when somebody ran the GRANT. A null previous_capture_time is a first capture that did not find the identity. Darling cannot say who made the change. " +
-        "widens_access true is an appeared role, grant or enabled login. administrative true is sysadmin, CONTROL SERVER or db_owner. row_type absent that appeared means the identity is gone from the catalog, and absent that vanished means it is back. A principal row that vanished beside one that appeared is a login recreated with a new sid. " +
+        "widens_access true is an appeared role, grant or enabled login. A grant that only lost its grant option shows as an appeared GRANT with widens_access false. administrative true is sysadmin, CONTROL SERVER or db_owner. row_type absent that appeared means the identity is gone from the catalog, and absent that vanished means it is back. A principal row that vanished beside one that appeared is a login recreated with a new sid. " +
         "A first capture is a baseline and gives no rows, and so does the first read of a database that could not be read before. A database that stops being readable gives no rows either: get_agent_permissions lists it as unread. " +
-        "Rows are kept for 365 days, also after the identity is unmarked. count is the rows returned and truncated true means older rows of the window exist: raise limit or move as_of back to the oldest capture_time. " +
-        "Status words: empty (captures exist and nothing changed in the window, or no identity is marked), unavailable (identities are marked and no capture is stored), not_collected (the server's engine has no such capture).")]
+        "Rows are kept for 365 days, also after the identity is unmarked. count is the rows returned. truncated true means older rows of the window exist: call again with before set to next_before, as_of set to window_end and the rest unchanged. " +
+        "starts_before_retention true means the window starts before retained_from, so its oldest changes may be deleted. " +
+        "Status words: empty (captures exist and nothing changed in the window, or nothing is marked for the scope), unavailable (marked and no capture is stored, or no row is left of a window that starts before retained_from), not_collected (the server's engine has no such capture).")]
     public static async Task<string> GetAgentPermissionChanges(
         NpgsqlDataSource postgres,
         [Description("Server name or display name. Omit it for every server.")] string? server_name = null,
@@ -95,6 +97,7 @@ public sealed class DarlingMcpAgentPermissionTools
         [Description("Hours of changes ending at as_of, 1 to 8760. Default 168 (7 days).")] int hours_back = 168,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Most changes returned, 1 to 500. Default 100.")] int limit = 100,
+        [Description("The next_before of the last page. Omit it for the first page.")] string? before = null,
         CancellationToken cancellationToken = default)
     {
         if (McpHelpers.ValidateTop(limit, MaxChanges) is { } badLimit)
@@ -107,6 +110,14 @@ public sealed class DarlingMcpAgentPermissionTools
             return McpHelpers.Refusal("identity_id", "identity_id is a positive number from get_agent_permissions.");
         }
 
+        AgentChangeCursor? cursor = null;
+        if (before is not null && (cursor = ParseCursor(before)) is null)
+        {
+            return McpHelpers.Refusal("before", "before is the next_before value of an earlier get_agent_permission_changes answer. Omit it for the first page.");
+        }
+
+        /* Read before the window is, so the longest window ending now does not start before it. */
+        var retainedFrom = DateTime.UtcNow.AddHours(-DarlingAgentPermissionReader.MaxHoursBack);
         if (DarlingReadWindow.Validate(hours_back, as_of, DarlingAgentPermissionReader.MaxHoursBack, out var windowEnd) is { } badWindow)
         {
             return badWindow;
@@ -122,15 +133,23 @@ public sealed class DarlingMcpAgentPermissionTools
         {
             var start = windowEnd.AddHours(-hours_back);
             var rows = await DarlingAgentPermissionReader.ReadChangesAsync(
-                postgres, server?.Id, identity_id, start, windowEnd, limit + 1, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                postgres, server?.Id, identity_id, start, windowEnd, cursor, limit + 1, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (rows.Count == 0)
             {
-                var read = await DarlingAgentPermissionReader.ReadPermissionsAsync(postgres, server?.Id, MaxIdentities, 1, McpCommandDeadlines.ReadSeconds, cancellationToken);
-                return read.Identities.All(static i => i.CaptureTimeUtc is null)
-                    ? await NothingCapturedAsync(postgres, read, server, cancellationToken)
-                    : McpHelpers.Status("empty",
-                        $"No agent grant change is stored{On(server)}{(identity_id is { } id ? $" for identity {id}" : "")} in the {hours_back} hours ending {McpHelpers.FormatUtcInstant(windowEnd)}.");
+                var coverage = await DarlingAgentPermissionReader.ReadCoverageAsync(postgres, server?.Id, identity_id, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                if (!coverage.Captured)
+                {
+                    return await NothingCapturedAsync(postgres, coverage.MarkCount, server, identity_id, cancellationToken);
+                }
+
+                var none = $"No agent grant change{(cursor is null ? "" : " older than before")} is stored{On(server)}{ForIdentity(identity_id)} in the {hours_back} hours ending {McpHelpers.FormatUtcInstant(windowEnd)}.";
+                return start < retainedFrom
+                    ? McpHelpers.Status("unavailable", $"{none} Changes are kept for 365 days, so one from before {McpHelpers.FormatUtcInstant(retainedFrom)} may be deleted.")
+                    : McpHelpers.Status("empty", none);
             }
+
+            var page = rows.Take(limit).ToList();
+            var truncated = rows.Count > limit;
 
             return new JsonObject
             {
@@ -138,9 +157,12 @@ public sealed class DarlingMcpAgentPermissionTools
                 ["hours_back"] = hours_back,
                 ["window_start"] = McpHelpers.FormatUtcInstant(start),
                 ["window_end"] = McpHelpers.FormatUtcInstant(windowEnd),
-                ["count"] = Math.Min(rows.Count, limit),
-                ["truncated"] = rows.Count > limit,
-                ["changes"] = ChangeNodes(rows.Take(limit)),
+                ["starts_before_retention"] = start < retainedFrom,
+                ["retained_from"] = McpHelpers.FormatUtcInstant(retainedFrom),
+                ["count"] = page.Count,
+                ["truncated"] = truncated,
+                ["next_before"] = truncated ? $"{McpHelpers.FormatUtcInstant(page[^1].CaptureTimeUtc)}/{page[^1].ChangeId.ToString(CultureInfo.InvariantCulture)}" : null,
+                ["changes"] = ChangeNodes(page),
             }.ToJsonString();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -184,7 +206,7 @@ public sealed class DarlingMcpAgentPermissionTools
         node["identity_id"] = r.IdentityId;
         node["principal_name"] = r.PrincipalName;
         node["kind"] = r.IdentityKind;
-        node["widens_access"] = r.Change.Appeared && r.Change.Grant.WidensAccess;
+        node["widens_access"] = r.WidensAccess;
         return (JsonNode)node;
     }).ToArray());
 
@@ -217,20 +239,38 @@ public sealed class DarlingMcpAgentPermissionTools
         return error is null ? ((resolved.ServerId, resolved.DisplayName), null) : (null, error);
     }
 
+    private static AgentChangeCursor? ParseCursor(string text)
+    {
+        var parts = text.Split('/');
+        return parts.Length == 2
+            && DateTime.TryParseExact(parts[0], "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time)
+            && time.Kind == DateTimeKind.Utc
+            && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var changeId)
+                ? new AgentChangeCursor(time, changeId)
+                : null;
+    }
+
+    private static string ForIdentity(long? identityId) => identityId is { } id ? $" for identity {id}" : "";
+
     private static string On((int Id, string Name)? server) => server is { } s ? $" on {s.Name}" : "";
 
     /// <summary>The answer when no capture is stored for the scope: the engine's gap first, then no mark, then a capture that is missing.</summary>
-    private static async Task<string> NothingCapturedAsync(NpgsqlDataSource postgres, AgentPermissionsRead read, (int Id, string Name)? server, CancellationToken cancellationToken)
+    private static async Task<string> NothingCapturedAsync(NpgsqlDataSource postgres, long markCount, (int Id, string Name)? server, long? identityId, CancellationToken cancellationToken)
     {
         if (server is { } s && await DarlingEngineCapability.NotCollectedStatusAsync(postgres, s.Id, s.Name, Collector, cancellationToken) is { } notCollected)
         {
             return notCollected;
         }
 
-        return read.MarkCount == 0
+        if (markCount == 0 && identityId is { } id)
+        {
+            return McpHelpers.Status("empty", $"No agent identity with identity_id {id} is marked{On(server)}. get_agent_permissions shows the ids.");
+        }
+
+        return markCount == 0
             ? McpHelpers.Status("empty", $"No agent identity is marked{On(server)}. An operator marks one with mark_agent_identity, which is served when mcp.allowServerAdmin is on.")
             : McpHelpers.Status("unavailable",
-                $"{CountText.Plural(read.MarkCount, "agent identity mark")} {(read.MarkCount == 1 ? "applies" : "apply")}{On(server)} and no capture is stored. "
+                $"{CountText.Plural(markCount, "agent identity mark")} {(markCount == 1 ? "applies" : "apply")}{On(server)}{ForIdentity(identityId)} and no capture is stored. "
                 + $"The {Collector} collector runs every hour, so a new mark has its first capture within the hour. After that, check the collector with get_collection_health.");
     }
 }

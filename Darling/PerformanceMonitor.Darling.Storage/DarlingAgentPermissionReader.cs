@@ -25,13 +25,22 @@ public sealed record AgentIdentityPermissions(
     int ServerId, string ServerName, DateTime? CaptureTimeUtc, string? GrantSetHash, bool Absent, long GrantCount,
     IReadOnlyList<AgentUnreadScope> Unread, IReadOnlyList<AgentGrant> Grants);
 
-/// <summary>The marks and captures of one server or the fleet. The totals count what the limits left out.</summary>
-public sealed record AgentPermissionsRead(long MarkCount, long IdentityCount, IReadOnlyList<AgentIdentityPermissions> Identities);
+/// <summary>The marks and captures of one server or the fleet. The totals, and <see cref="Captured"/>, also cover what the limits left out.</summary>
+public sealed record AgentPermissionsRead(long MarkCount, long IdentityCount, bool Captured, IReadOnlyList<AgentIdentityPermissions> Identities);
 
-/// <summary>One stored grant change. The change happened after <see cref="PreviousCaptureTimeUtc"/> and at or before <see cref="CaptureTimeUtc"/>.</summary>
+/// <summary>How many marks apply to a scope, and whether any capture is stored for it.</summary>
+public sealed record AgentCaptureCoverage(long MarkCount, bool Captured);
+
+/// <summary>The last change of a page. The next page starts after it: many changes share one capture time, so the time alone cannot say where.</summary>
+public sealed record AgentChangeCursor(DateTime CaptureTimeUtc, long ChangeId);
+
+/// <summary>
+/// One stored grant change. The change happened after <see cref="PreviousCaptureTimeUtc"/> and at or before <see cref="CaptureTimeUtc"/>.
+/// <see cref="WidensAccess"/> is false when the same capture shows the grant only lost its grant option.
+/// </summary>
 public sealed record AgentPermissionChangeRow(
     long ChangeId, int ServerId, string ServerName, long IdentityId, string PrincipalName, string IdentityKind,
-    AgentGrantChange Change, DateTime? PreviousCaptureTimeUtc, DateTime CaptureTimeUtc);
+    AgentGrantChange Change, bool WidensAccess, DateTime? PreviousCaptureTimeUtc, DateTime CaptureTimeUtc);
 
 /// <summary>One firing of an agent identity alert.</summary>
 public sealed record AgentAlertRow(DateTime AlertTimeUtc, int ServerId, string ServerName, string MetricName, string? DetailText, bool Sent, bool Muted);
@@ -78,11 +87,19 @@ WITH pairs AS
           )
 )";
 
-    private const string IdentitiesSql = PairsCte + @"
+    /* The page is cut before the capture lookups, so an identity outside it costs none. */
+    private const string IdentitiesSql = PairsCte + @",
+page AS
+(
+    SELECT pairs.*, count(*) OVER () AS total
+    FROM pairs
+    ORDER BY server_name, server_id, principal_name, identity_id
+    LIMIT $2
+)
 SELECT p.identity_id, p.principal_name, p.kind, p.sid, p.every_server, p.marked_by, p.marked_at, p.note, p.server_id, p.server_name,
        newest.collection_time, held.grant_set_hash, COALESCE(held.absent, false), COALESCE(held.grant_count, 0), held.unread_names, held.unread_states,
-       count(*) OVER ()
-FROM pairs AS p
+       p.total
+FROM page AS p
 LEFT JOIN LATERAL
 (
     SELECT s.collection_time
@@ -104,8 +121,27 @@ LEFT JOIN LATERAL
     AND   s.identity_id = p.identity_id
     AND   s.collection_time = newest.collection_time
 ) AS held ON true
-ORDER BY p.server_name, p.server_id, p.principal_name, p.identity_id
-LIMIT $2";
+ORDER BY p.server_name, p.server_id, p.principal_name, p.identity_id";
+
+    private const string AnyCaptureSql = PairsCte + @"
+SELECT EXISTS
+(
+    SELECT 1
+    FROM pairs AS p
+    JOIN collect.agent_permission_snapshots AS s
+      ON  s.server_id = p.server_id
+      AND s.identity_id = p.identity_id
+)";
+
+    /* Asked of the captures alone, because they outlive the mark. */
+    private const string IdentityCapturedSql = @"
+SELECT EXISTS
+(
+    SELECT 1
+    FROM collect.agent_permission_snapshots AS s
+    WHERE ($1::integer IS NULL OR s.server_id = $1)
+    AND   s.identity_id = $2
+)";
 
     /* The grants that matter most come first, so the limit cuts single object grants before roles. */
     private const string GrantsSql = @"
@@ -128,7 +164,19 @@ LIMIT $4";
     private const string ChangesSql = @"
 SELECT c.change_id, c.server_id, COALESCE(sv.display_name, c.server_name), c.identity_id, c.principal_name, c.identity_kind,
        c.change_kind = 'appeared', c.previous_capture_time, c.capture_time,
-       c.row_type, c.database_name, c.permission_name, c.permission_state, c.class_desc, c.schema_name, c.object_name, c.column_name, 0, 0
+       c.row_type, c.database_name, c.permission_name, c.permission_state, c.class_desc, c.schema_name, c.object_name, c.column_name, 0, 0,
+       c.permission_state = 'GRANT' AND EXISTS
+       (
+           SELECT 1
+           FROM collect.agent_permission_changes AS lost
+           WHERE lost.server_id = c.server_id
+           AND   lost.capture_time = c.capture_time
+           AND   lost.identity_id = c.identity_id
+           AND   lost.change_kind = 'vanished'
+           AND   lost.permission_state = 'GRANT_WITH_GRANT_OPTION'
+           AND   (lost.row_type, lost.database_name, lost.permission_name, lost.class_desc, lost.schema_name, lost.object_name, lost.column_name)
+               = (c.row_type, c.database_name, c.permission_name, c.class_desc, c.schema_name, c.object_name, c.column_name)
+       )
 FROM collect.agent_permission_changes AS c
 LEFT JOIN collect.servers AS sv
   ON sv.server_id = c.server_id
@@ -136,6 +184,7 @@ WHERE ($1::integer IS NULL OR c.server_id = $1)
 AND   ($2::bigint IS NULL OR c.identity_id = $2)
 AND   c.capture_time > $3
 AND   c.capture_time <= $4
+AND   ($6::timestamp IS NULL OR (c.capture_time, c.change_id) < ($6, $7::bigint))
 ORDER BY c.capture_time DESC, c.change_id DESC
 LIMIT $5";
 
@@ -158,17 +207,10 @@ LIMIT $5";
     {
         ArgumentNullException.ThrowIfNull(store);
 
-        long markCount;
-        await using (var marks = store.CreateCommand("SELECT count(*) FROM config.agent_identities WHERE $1::integer IS NULL OR server_id = $1 OR server_id IS NULL"))
-        {
-            marks.CommandTimeout = timeoutSeconds;
-            marks.Parameters.Add(Nullable(serverId, NpgsqlDbType.Integer));
-            markCount = (long)(await marks.ExecuteScalarAsync(cancellationToken))!;
-        }
-
+        var markCount = await CountMarksAsync(store, serverId, null, timeoutSeconds, cancellationToken);
         if (markCount == 0)
         {
-            return new AgentPermissionsRead(0, 0, []);
+            return new AgentPermissionsRead(0, 0, false, []);
         }
 
         long total = 0;
@@ -196,7 +238,8 @@ LIMIT $5";
         var captured = identities.Where(static i => i.CaptureTimeUtc is not null).ToList();
         if (captured.Count == 0)
         {
-            return new AgentPermissionsRead(markCount, total, identities);
+            var elsewhere = total > identities.Count && await AnyCaptureAsync(store, serverId, null, timeoutSeconds, cancellationToken);
+            return new AgentPermissionsRead(markCount, total, elsewhere, identities);
         }
 
         var grants = new Dictionary<(int, long), List<AgentGrant>>();
@@ -220,13 +263,53 @@ LIMIT $5";
             }
         }
 
-        return new AgentPermissionsRead(markCount, total,
+        return new AgentPermissionsRead(markCount, total, true,
             identities.Select(i => grants.TryGetValue((i.ServerId, i.Identity.IdentityId), out var held) ? i with { Grants = held } : i).ToList());
     }
 
-    /// <summary>The grant changes captured after <paramref name="startUtc"/> and up to <paramref name="endUtc"/>, newest first.</summary>
+    /// <summary>Whether the scope has marks and captures at all, for a read that found no change in it.</summary>
+    public static async Task<AgentCaptureCoverage> ReadCoverageAsync(
+        NpgsqlDataSource store, int? serverId, long? identityId, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        return new AgentCaptureCoverage(
+            await CountMarksAsync(store, serverId, identityId, timeoutSeconds, cancellationToken),
+            await AnyCaptureAsync(store, serverId, identityId, timeoutSeconds, cancellationToken));
+    }
+
+    private static async Task<long> CountMarksAsync(NpgsqlDataSource store, int? serverId, long? identityId, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = store.CreateCommand(@"
+SELECT count(*)
+FROM config.agent_identities
+WHERE ($1::integer IS NULL OR server_id = $1 OR server_id IS NULL)
+AND   ($2::bigint IS NULL OR identity_id = $2)");
+        command.CommandTimeout = timeoutSeconds;
+        command.Parameters.Add(Nullable(serverId, NpgsqlDbType.Integer));
+        command.Parameters.Add(Nullable(identityId, NpgsqlDbType.Bigint));
+        return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    private static async Task<bool> AnyCaptureAsync(NpgsqlDataSource store, int? serverId, long? identityId, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = store.CreateCommand(identityId is null ? AnyCaptureSql : IdentityCapturedSql);
+        command.CommandTimeout = timeoutSeconds;
+        command.Parameters.Add(Nullable(serverId, NpgsqlDbType.Integer));
+        if (identityId is { } id)
+        {
+            command.Parameters.AddWithValue(id);
+        }
+
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    /// <summary>
+    /// The grant changes captured after <paramref name="startUtc"/> and up to <paramref name="endUtc"/>, newest first. With
+    /// <paramref name="before"/>, only the ones that come after it in that order.
+    /// </summary>
     public static async Task<IReadOnlyList<AgentPermissionChangeRow>> ReadChangesAsync(
-        NpgsqlDataSource store, int? serverId, long? identityId, DateTime startUtc, DateTime endUtc, int limit, int timeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource store, int? serverId, long? identityId, DateTime startUtc, DateTime endUtc, AgentChangeCursor? before, int limit, int timeoutSeconds,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
         await using var command = store.CreateCommand(ChangesSql);
@@ -236,13 +319,16 @@ LIMIT $5";
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Naive(startUtc));
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Naive(endUtc));
         command.Parameters.AddWithValue(limit);
+        command.Parameters.Add(Nullable(before is null ? null : Naive(before.CaptureTimeUtc), NpgsqlDbType.Timestamp));
+        command.Parameters.Add(Nullable(before?.ChangeId, NpgsqlDbType.Bigint));
         var changes = new List<AgentPermissionChangeRow>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
+            var change = new AgentGrantChange(reader.GetBoolean(6), ReadGrant(reader, 9));
             changes.Add(new AgentPermissionChangeRow(
                 reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2), reader.GetInt64(3), reader.GetString(4), reader.GetString(5),
-                new AgentGrantChange(reader.GetBoolean(6), ReadGrant(reader, 9)), reader.IsDBNull(7) ? null : Utc(reader.GetDateTime(7)), Utc(reader.GetDateTime(8))));
+                change, change.Appeared && change.Grant.WidensAccess && !reader.GetBoolean(19), reader.IsDBNull(7) ? null : Utc(reader.GetDateTime(7)), Utc(reader.GetDateTime(8))));
         }
 
         return changes;
