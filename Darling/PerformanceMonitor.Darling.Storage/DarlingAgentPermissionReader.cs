@@ -47,7 +47,7 @@ public sealed record AgentPermissionChangeRow(
 public sealed record AgentAlertRow(DateTime AlertTimeUtc, int ServerId, string ServerName, string MetricName, string? DetailText, bool Sent, bool Muted);
 
 /// <summary>A server that agent identities can cover.</summary>
-public sealed record AgentIdentityServer(int ServerId, string ServerName);
+public sealed record AgentIdentityServer(int ServerId, string ServerName, string Address = "");
 
 /// <summary>Reads what the marked agent identities hold and how it changed (#14040), for the MCP tools, the web page and the Viewer.</summary>
 public static class DarlingAgentPermissionReader
@@ -400,13 +400,13 @@ AND   ($2::bigint IS NULL OR identity_id = $2)");
     {
         ArgumentNullException.ThrowIfNull(store);
         await using var command = store.CreateCommand(
-            "SELECT sv.server_id, COALESCE(sv.display_name, sv.server_name) FROM collect.servers AS sv WHERE " + CoveredServers + " ORDER BY 2, 1");
+            "SELECT sv.server_id, COALESCE(sv.display_name, sv.server_name), sv.server_name FROM collect.servers AS sv WHERE " + CoveredServers + " ORDER BY 2, 1");
         command.CommandTimeout = timeoutSeconds;
         var servers = new List<AgentIdentityServer>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            servers.Add(new AgentIdentityServer(reader.GetInt32(0), reader.GetString(1)));
+            servers.Add(new AgentIdentityServer(reader.GetInt32(0), reader.GetString(1), reader.GetString(2)));
         }
 
         return servers;

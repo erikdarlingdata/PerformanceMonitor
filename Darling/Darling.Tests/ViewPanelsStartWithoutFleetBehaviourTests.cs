@@ -211,6 +211,14 @@ public sealed class ViewPanelsStartWithoutFleetBehaviourTests
         Assert.Equal(JsonValueKind.True, r.GetProperty("after").GetProperty("settled").ValueKind);
     }
 
+    /// <summary>#14104: a view saved for a display name that two servers share opens on both, not on the whole fleet.</summary>
+    [Fact]
+    public void AViewSavedForANameThatTwoServersShare_OpensOnBoth()
+    {
+        Assert.Equal(2, Rows(Scenario("savedSharedName").GetProperty("after").GetProperty("checked")).Length);
+        Assert.NotEqual(new[] { AllRow }, Rows(Scenario("panelSharedName").GetProperty("after").GetProperty("checked")));
+    }
+
     [Fact]
     public void AViewWithNoPanels_DoesNotWaitForTheRollUp()
     {
