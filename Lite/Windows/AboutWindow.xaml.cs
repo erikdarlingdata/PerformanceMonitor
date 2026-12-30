@@ -26,6 +26,7 @@ public partial class AboutWindow : Window
     private UpdateManager? _velopackMgr;
     private Velopack.UpdateInfo? _pendingUpdate;
     private bool _updateDownloaded;
+    private bool _restarting;
 
     public AboutWindow()
     {
@@ -47,6 +48,8 @@ public partial class AboutWindow : Window
 
     private async void CheckUpdatesLink_Click(object sender, RoutedEventArgs e)
     {
+        if (_restarting) return;
+
         UpdateStatusText.Text = "Checking for updates...";
         UpdateStatusText.Visibility = Visibility.Visible;
 
@@ -101,7 +104,7 @@ public partial class AboutWindow : Window
 
     private async void VelopackDownload_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
-        if (_velopackMgr == null || _pendingUpdate == null) return;
+        if (_restarting || _velopackMgr is not { } manager || _pendingUpdate is not { } update) return;
 
         // Step 3: restart with confirmation
         if (_updateDownloaded)
@@ -114,7 +117,11 @@ public partial class AboutWindow : Window
 
             if (result == MessageBoxResult.OK)
             {
-                _velopackMgr.ApplyUpdatesAndRestart(_pendingUpdate.TargetFullRelease);
+                _restarting = true;
+                UpdateStatusText.TextDecorations = null;
+                UpdateStatusText.Cursor = System.Windows.Input.Cursors.Arrow;
+                UpdateStatusText.Text = "Lite is closing to install the update...";
+                await ((App)Application.Current).RestartIntoUpdateAsync(() => manager.ApplyUpdatesAndRestart(update.TargetFullRelease));
             }
             return;
         }
@@ -127,7 +134,7 @@ public partial class AboutWindow : Window
             UpdateStatusText.Cursor = System.Windows.Input.Cursors.Arrow;
             UpdateStatusText.Text = "Downloading update...";
 
-            await _velopackMgr.DownloadUpdatesAsync(_pendingUpdate);
+            await manager.DownloadUpdatesAsync(update);
 
             _updateDownloaded = true;
             UpdateStatusText.Text = "Update downloaded.";
