@@ -102,6 +102,42 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         Assert.Equal("invalid", Text(Parse(await McpAgentIdentityTools.UnmarkAgentIdentity(_data, "1.5e18")), "code"));
     }
 
+    /// <summary>The undo of a repeat must not remove a mark that was there before it.</summary>
+    [Theory]
+    [InlineData("alpha", "0x01AB", "team")]
+    [InlineData(null, null, null)]
+    public async Task ARepeatedMark_IsUndoneByRestoringItsEarlierSidAndNote(string? server, string? sid, string? note)
+    {
+        var first = Parse(await McpAgentIdentityTools.MarkAgentIdentity(_data, _servers, "agent", server_name: server, sid: sid, note: note));
+        Assert.Equal("unmark_agent_identity", Text(first.GetProperty("undo"), "tool"));
+        Assert.False(first.TryGetProperty("undo_note", out _));
+
+        var repeat = Parse(await McpAgentIdentityTools.MarkAgentIdentity(_data, _servers, "agent", server_name: server, sid: "0x02", note: "other"));
+        Assert.Equal("mark_agent_identity", Text(repeat.GetProperty("undo"), "tool"));
+        Assert.Contains("already existed", Text(repeat, "undo_note"), StringComparison.Ordinal);
+        var undo = repeat.GetProperty("undo").GetProperty("arguments");
+        string? Argument(string name) => undo.TryGetProperty(name, out var value) ? value.GetString() : null;
+        await McpAgentIdentityTools.MarkAgentIdentity(
+            _data, _servers, Argument("principal_name")!, Argument("kind")!, Argument("server_name"), Argument("sid"), Argument("note"));
+
+        var row = Assert.Single(Parse(await McpAgentIdentityTools.ListAgentIdentities(_data, _servers)).GetProperty("identities").EnumerateArray());
+        Assert.Equal((Text(first, "identity_id"), server, sid, note), (Text(row, "identity_id"), Text(row, "server_name"), Text(row, "sid"), Text(row, "note")));
+    }
+
+    [Fact]
+    public async Task TheList_TellsAFleetMarkFromAMarkWhoseServerWasRemoved()
+    {
+        await MarkAsync("everywhere", null);
+        await MarkAsync("gone", _alpha);
+        await McpAgentIdentityTools.MarkAgentIdentity(_data, _servers, "kept", server_name: "beta");
+        Remove("alpha");
+
+        var rows = Parse(await McpAgentIdentityTools.ListAgentIdentities(_data, _servers)).GetProperty("identities").EnumerateArray();
+        Assert.Equal(
+            [("everywhere", "fleet", null), ("gone", "removed_server", null), ("kept", "server", "beta")],
+            rows.Select(static r => (Text(r, "principal_name"), Text(r, "scope"), Text(r, "server_name"))));
+    }
+
     /// <summary>Darling's tools take a number here, so a call written for them sends one. The id is above 2^53.</summary>
     [Theory]
     [InlineData(false)]
@@ -308,6 +344,50 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task TheViewModel_MarksNothingOnARemovedServer_AndARefreshDropsItFromThePicker()
+    {
+        Sample("bot", _now.AddHours(-1));
+        var model = Model();
+        await model.LoadAsync();
+        await model.PickAsync(model.Servers[1]);
+        var suggestion = Assert.Single(model.Suggestions!);
+        Remove("alpha");
+
+        await model.MarkAsync(suggestion, AgentIdentity.Login, "");
+        Assert.Empty(await _store.ListAsync());
+        Assert.StartsWith("Nothing was changed", model.Status, StringComparison.Ordinal);
+
+        await model.LoadAsync();
+        Assert.Equal(["All servers", "beta"], model.Servers.Select(static s => s.ServerName));
+        Assert.Same(AgentIdentitiesViewModel.AllServers, model.Picked);
+        Assert.Empty(model.Suggestions!);
+        Assert.Contains("alpha", model.Status, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheViewModel_KeepsAWriteResultOffAnotherServer()
+    {
+        Sample("bot", _now.AddHours(-1));
+        var model = Model();
+        await model.LoadAsync();
+        await model.PickAsync(model.Servers[1]);
+        var suggestion = Assert.Single(model.Suggestions!);
+
+        /* The store lock holds the write until the other server is picked. */
+        Task mark, pick;
+        using (_db.AcquireWriteLock())
+        {
+            mark = model.MarkAsync(suggestion, AgentIdentity.Login, "");
+            pick = model.PickAsync(model.Servers[2]);
+        }
+
+        await Task.WhenAll(mark, pick);
+        Assert.Equal("bot", Assert.Single(await _store.ListAsync()).Identity.PrincipalName);
+        Assert.Equal(("beta", ""), (model.Picked.ServerName, model.Status));
+        Assert.Empty(model.Identities!);
+    }
+
+    [Fact]
     public async Task TheViewModel_ClearsTheListsOnASwitch_AndAFailedReadLeavesNoneBehind()
     {
         var identity = await MarkAsync("agent", _alpha);
@@ -360,6 +440,8 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         _servers.AddServer(server);
         return RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
     }
+
+    private void Remove(string name) => _servers.DeleteServer(_servers.GetAllServers().Single(s => s.DisplayName == name).Id);
 
     private async Task<AgentIdentity> MarkAsync(string name, int? serverId) =>
         new(await _store.MarkAsync(serverId, name, AgentIdentity.Login, null, "test", null), name, AgentIdentity.Login, null);
