@@ -171,6 +171,7 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **The web log links, Back and the wait drill-down keep the window you picked** ([#13394])
 - **Deadlock graphs on the web** ([#13780], [#13781])
 - **Deadlock counts say that they cover every database** ([#13967], [#13985])
+- **An empty blocking or deadlock list says when events may be missing** ([#14176])
 - **The wait drill-down names the real head blocker** ([#13459], [#13804], [#13833])
 - **Sessions without a database name are shown** ([#13819], [#13825], [#13835])
 - **FinOps figures and advice** ([#13509], [#13443], [#13431], [#13432], [#13260], [#13487], [#13429], [#13332])
@@ -10795,5 +10796,6 @@ Full entries: [docs/changelog/3.0.md](docs/changelog/3.0.md)
 [#14156]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14156
 [#14157]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14157
 [#14161]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14161
+[#14176]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14176
 [#14180]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14180
 [#14181]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14181

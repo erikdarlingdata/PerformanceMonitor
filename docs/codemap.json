@@ -669,7 +669,7 @@
       ]
     }
   ],
-  "generated_from": "34c8364a20",
+  "generated_from": "c35457283b",
   "mcp_tools": [
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs",
