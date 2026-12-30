@@ -144,8 +144,7 @@ public class ArchivableTableBareReadSweepTests
         [("RemoteCollectorService.cs", "collection_log")] = 1,
 
         /* #4938: the start-up read of each daily collector's last run, so a restart does not make it due again. It
-           reads the live log within the longest daily interval plus a day: a collector whose last run is older than
-           that is due anyway, and the run it makes is then a live row. */
+           reads the live log first, and v_collection_log for a collector the live log does not name (#14072). */
         [("RemoteCollectorService.RunTime.cs", "collection_log")] = 1,
 
         /* #12953: the object usage day groups read the hot table live beside the kept rows of the archive files, and an empty arm of it gives
