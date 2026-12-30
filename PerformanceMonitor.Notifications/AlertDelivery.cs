@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace PerformanceMonitor.Notifications;
 
@@ -112,6 +113,19 @@ public sealed record AlertDelivery
     /// <see cref="Channel"/> to tell throttled from folded.</summary>
     public string? SendError { get; }
 
+    private IReadOnlyList<RosterTicket>? EmailTickets { get; init; }
+
+    private IReadOnlyList<RosterTicket>? WebhookTickets { get; init; }
+
+    /// <summary>
+    /// Whether a message that went out after this <see cref="ChannelFolded"/> delivery has named everything one channel folded. Read it
+    /// later: it turns true when that message is sent. In memory only, never stored.
+    /// </summary>
+    public bool NamedElsewhere => AllNamed(EmailTickets) || AllNamed(WebhookTickets);
+
+    private static bool AllNamed(IReadOnlyList<RosterTicket>? tickets) =>
+        tickets is { Count: > 0 } && tickets.All(static t => t.Named);
+
     /// <summary>
     /// The row has no send channel by design, for resolution records, which pair with a "Detected" entry in
     /// history and are never candidates for email or webhook. <see cref="Sent"/> is <c>false</c> here.
@@ -206,7 +220,11 @@ public sealed record AlertDelivery
         var sendError = result.SendError
             ?? (channel == ChannelFailed ? result.WebhookSendError : null);
 
-        return new AlertDelivery(sent, channel, sendError);
+        return new AlertDelivery(sent, channel, sendError)
+        {
+            EmailTickets = channel == ChannelFolded ? result.EmailTickets : null,
+            WebhookTickets = channel == ChannelFolded ? result.WebhookTickets : null
+        };
     }
 
     /// <summary>

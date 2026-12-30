@@ -855,6 +855,55 @@ public sealed class RepeatDeliveryBudgetTests
         Assert.Same(context, render.Context);
     }
 
+    /* ─────────────── what a fold learns later ─────────────── */
+
+    [Fact]
+    public void AFoldsTicket_IsNamedOnlyByACarrierThatWentOutAfterIt()
+    {
+        var budget = new RepeatDeliveryBudget();
+        budget.Commit(budget.Evaluate(Metric, "SRV-A", Repeat(T0, Fingerprint("SRV-A")), Window, true));
+        var ticket = Assert.Single(budget.Evaluate(
+            Metric, "SRV-B", Repeat(T0 + TimeSpan.FromMinutes(1), Fingerprint("SRV-B")), Window, true).FoldedTickets);
+        Assert.False(ticket.Named);
+
+        var failed = budget.Evaluate(Metric, "SRV-A", Repeat(T0 + Window, Fingerprint("SRV-A")), Window, true);
+        budget.Release(failed);
+        Assert.False(ticket.Named);
+
+        var carrier = budget.Evaluate(Metric, "SRV-A", Repeat(T0 + Window, Fingerprint("SRV-A")), Window, true);
+        var inFlight = Assert.Single(budget.Evaluate(
+            Metric, "SRV-B", Repeat(T0 + Window + TimeSpan.FromSeconds(1), Fingerprint("SRV-B")), Window, true).FoldedTickets);
+        budget.Commit(carrier);
+        Assert.True(ticket.Named);
+        Assert.False(inFlight.Named);
+
+        var expired = Assert.Single(budget.Evaluate(
+            Metric, "SRV-C", Repeat(T0 + Window + TimeSpan.FromMinutes(1), Fingerprint("SRV-C")), Window, true).FoldedTickets);
+        budget.Commit(budget.Evaluate(
+            Metric, "SRV-A", Repeat(T0 + TimeSpan.FromTicks(Window.Ticks * 5), Fingerprint("SRV-A")), Window, true));
+        Assert.False(expired.Named);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnTheWire_AFoldedDelivery_LearnsThatTheNextMessageNamedIt(bool byEmail)
+    {
+        using var endpoint = new CapturingWebhookEndpoint();
+        using var smtp = new CapturingSmtpEndpoint();
+        var history = new SeedingSetHistoryStore(Fleet.Skip(1).Select(Fingerprint), DateTime.UtcNow - StaleDelivery);
+        var deliverer = byEmail ? BuildEmailOnlyDeliverer(smtp, history) : BuildDeliverer(endpoint, history);
+        var ct = TestContext.Current.CancellationToken;
+
+        await deliverer.DeliverAsync(Outcome(Fleet[1]), ct);
+        var folded = await deliverer.DeliverAndReportAsync(Outcome(Fleet[2]), ct);
+        Assert.Equal(AlertDelivery.ChannelFolded, folded?.Channel);
+        Assert.False(folded!.NamedElsewhere);
+
+        await deliverer.DeliverAsync(Outcome(Fleet[0]), ct);
+        Assert.True(folded.NamedElsewhere);
+    }
+
     /* ─────────────── fixtures ─────────────── */
 
     /* Longer than the display truncation so the roster's own eliding is exercised, and unique inside the

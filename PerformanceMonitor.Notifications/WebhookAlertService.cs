@@ -252,7 +252,7 @@ public partial class WebhookAlertService
                 _logger.LogDebug(
                     "Webhook post for {Metric} on {Server} folded into the metric's roster ({Entries} entr(ies) pending)",
                     metricName, serverName, budget.RosterEntryCount);
-                return WebhookFanoutResult.Folded;
+                return WebhookFanoutResult.Folded with { FoldedTickets = budget.FoldedTickets };
             }
 
             bool sent = false;
@@ -732,6 +732,9 @@ public readonly record struct WebhookFanoutResult(
     string? GenericDedupKey = null,
     string? PagerDutyDedupKey = null)
 {
+    /// <summary>On <see cref="AlertChannelOutcome.Folded"/>, the roster tickets of the pairs it folded, else null.</summary>
+    public IReadOnlyList<RosterTicket>? FoldedTickets { get; init; }
+
     /// <summary>Whether a channel delivered. At least one did; the rest may have failed, and each of those
     /// is on its own health counter.</summary>
     public bool Sent => Outcome == AlertChannelOutcome.Delivered;
