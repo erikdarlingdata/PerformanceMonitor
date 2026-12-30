@@ -1737,6 +1737,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         _activeIdentityCapacity.TryRemove(key, out _);
         _lastIdentityCapacityAlert.TryRemove(key, out _);
         ForgetReportFailures(key);
+        ForgetAgentAlertFired(key);
         _stateRetries.Clear(StateRetryKey(IdentityCapacityMetric, key));
         _stateRetries.Clear(StateRetryKey(CaptureDownMetric, key));
         _stateRetries.Clear(StateRetryKey(AgentDownMetric, key));

@@ -536,6 +536,8 @@ public sealed class NotificationRoutingTests
             DarlingSelfAlertEvaluator.CaptureDownMetric, DarlingSelfAlertEvaluator.AgentDownMetric,
             /* #6874: the Agent Alert Gaps state alert, fired through DecideStateAlert with the constant. */
             DarlingSelfAlertEvaluator.AgentAlertSetupMetric,
+            /* #14043: an Agent alert that fired, fired through the constant. */
+            DarlingSelfAlertEvaluator.AgentAlertFiredMetric,
             /* #1119: the report server's failed executions, fired through the constant. */
             DarlingSelfAlertEvaluator.ReportFailureMetric,
             /* #3816: the policy-job self-heal's two new per-family names and its total_failures arm. Listed

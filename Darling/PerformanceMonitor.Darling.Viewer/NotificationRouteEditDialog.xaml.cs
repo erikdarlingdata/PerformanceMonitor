@@ -244,7 +244,7 @@ public partial class NotificationRouteEditDialog : Window
             NotificationRoute.AnalysisAllMatch => NotificationRouteKinds.AnalysisAllChoiceDescription,
             AlertFamily.SelfMonitor => "Alerts about the monitoring tool itself: its store, collectors, jobs and certificates (Compression Job Stuck, Collection Stopped, Store Disk Pressure, Retention Held, …).",
             AlertFamily.Reports => "Scheduled reports: the Collector Cost Digest, the Fleet Sweep Rollup, the Daily Digest (metric Analysis Singles Digest) and the Daily Health Report.",
-            AlertFamily.AgentJobs => "SQL Server Agent: Failed Agent Job, Long-Running Job, Agent Not Running, Agent Alert Gaps.",
+            AlertFamily.AgentJobs => "SQL Server Agent: Failed Agent Job, Long-Running Job, Agent Not Running, Agent Alert Gaps, Agent Alert Fired.",
             AlertFamily.Performance => "A monitored server's health: blocking, deadlocks, CPU, long-running queries, space, availability groups, connection loss, custom rules and analysis findings, and any other alert.",
             _ => "One alert by its exact metric name (as shown in Alert History). Wins over the family route; a recovery (Server Restored, AG Replica Reconnected) routes as the alert it clears.",
         };

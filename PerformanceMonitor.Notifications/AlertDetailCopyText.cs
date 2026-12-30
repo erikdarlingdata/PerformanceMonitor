@@ -215,7 +215,7 @@ public static class AlertChainLink
             "Database File Growth" => AlertServerTab.SystemEvents,
             /* #8890: the System Events tab lists the severe errors the alert reads. */
             "Severe Error" => AlertServerTab.SystemEvents,
-            "Database State" or "Backup Overdue" or "Log Backup Overdue" or "CHECKDB Overdue" or "Identity Capacity" or "Agent Alert Gaps" => AlertServerTab.Configuration,
+            "Database State" or "Backup Overdue" or "Log Backup Overdue" or "CHECKDB Overdue" or "Identity Capacity" or "Agent Alert Gaps" or "Agent Alert Fired" => AlertServerTab.Configuration,
             "Failed Agent Job" or "Long-Running Job" or "Agent Not Running" => AlertServerTab.RunningJobs,
             "Collection Stopped" or "Collection Gap At Start" or "Collection Gaps In History" => AlertServerTab.CollectionHealth,
             "Server Unreachable" or "Server Restored" or "Instance Restarted" or "Memory Dumps" or "AG Failover" or "AG Replica Disconnected" or "AG Replica Reconnected"

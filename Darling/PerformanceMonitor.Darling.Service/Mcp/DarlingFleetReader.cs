@@ -1790,10 +1790,10 @@ AND   {SqlServerCollectedTargetSql}";
             }
         }
 
-        /* #11361: what the Severe Error alert covers on each server now, from the one resolver the tab, the chip and get_agent_alerts use. */
+        /* #11361, #14043: what Darling's own alerts cover on each server now, from the one resolver the tab, the chip and get_agent_alerts use. */
         var covered = facts.Count == 0
-            ? new Dictionary<int, SevereErrorSources>()
-            : await SevereErrorCoverage.ReadCoverageAsync(postgres, nowUtc, null, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            ? new Dictionary<int, AgentAlertCoverage>()
+            : await SevereErrorCoverage.ReadAgentAlertCoverageAsync(postgres, nowUtc, null, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var map = new Dictionary<int, IReadOnlyList<FleetAgentAlertGap>>();
         foreach (var (serverId, list) in facts)
         {

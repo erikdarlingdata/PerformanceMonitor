@@ -130,7 +130,7 @@ const CARRIES_NONE = new Set([
   "PostgreSQL Cluster No Leader", "PostgreSQL Cluster Member Down", "PgBouncer Clients Waiting",
   "AG Replica Reconnected", "AG Sync Fell Behind", "AG Database Suspended", "Distributed AG Link Disconnected",
   "Distributed AG Link Not Healthy", "Distributed AG Lag", "Server Unreachable", "Server Restored", "Agent Not Running",
-  "Agent Alert Gaps", "Collection Stopped", "Capture Down", "Compression Job Stuck", "Store Disk Pressure", "Store Autovacuum Behind",
+  "Agent Alert Gaps", "Agent Alert Fired", "Collection Stopped", "Capture Down", "Compression Job Stuck", "Store Disk Pressure", "Store Autovacuum Behind",
   "Store Vacuum Stalled", "Store Growth", "Store Runtime Upgrade", "Collection Gap At Start", "Collection Gaps In History",
   "Store Job Over Cadence", "Retention Held", "Custom Alert Rules Unhealthy", "External Alerts Undelivered", "Investigation Not Picked Up",
   "Stale Mute Rules", "Web TLS Certificate Expiring", "MCP TLS Certificate Expiring", "Collection Falling Behind",

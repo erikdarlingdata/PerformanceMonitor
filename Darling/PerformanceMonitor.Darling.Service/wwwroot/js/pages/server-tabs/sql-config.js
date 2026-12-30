@@ -267,6 +267,25 @@ export function alertSetupText(data) {
   const n = Array.isArray(data.gaps) ? data.gaps.length : 0;
   return n > 0 ? n + (n === 1 ? " gap" : " gaps") : fmtStatusWord(status);
 }
+/* #11361, #14043: what Darling's own alerts report in place of an Agent alert or its operator. Null when nothing is covered or the reply lacks the fields. */
+export function agentAlertCoveredNote(data) {
+  const list = (key) => (data && Array.isArray(data[key]) ? data[key] : []);
+  const required = [["severity", list("covered_severities")], ["error", list("covered_errors")]]
+    .filter(([, items]) => items.length)
+    .map(([word, items]) => word + " " + items.join(", "));
+  const names = [...new Set([...list("covered_alerts_without_operator"), ...list("covered_fired_unnotified")])];
+  const said = [];
+  if (required.length) said.push("Covered by the Severe Error alert: " + required.join(" and ") + ".");
+  if (names.length) said.push("The Agent Alert Fired alert reports new firings of alerts without an operator: " + names.join(", ") + ".");
+  return said.length ? said.join(" ") : null;
+}
+export function agentAlertNoGapsText(data) {
+  if (!agentAlertCoveredNote(data)) return null;
+  const fired = ["covered_alerts_without_operator", "covered_fired_unnotified"].some((key) => Array.isArray(data[key]) && data[key].length);
+  return fired
+    ? "No gaps beside what Darling's own alerts cover."
+    : "No gaps. Every other required severity and error has an enabled alert that tells an operator.";
+}
 const AGENT_ALERT_STAT_COLUMNS = [
   /* #7416: "gaps" alone said nothing about how many. The tile counts the rows of the gap grid below it, and the word has the casing the other
      status tiles use. */
@@ -307,6 +326,8 @@ export const AGENT_ALERT_SPECS = [
     rowsKey: "gaps",
     columns: AGENT_ALERT_GAP_COLUMNS,
     orderRows: withAgentAlertNames,
+    noteFrom: agentAlertCoveredNote,
+    noRowsFrom: agentAlertNoGapsText,
     emptyText: "No gaps. Every severity from 19 to 25 and every error from 823 to 825 has an enabled alert that tells an operator.",
   },
   {

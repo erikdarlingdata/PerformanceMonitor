@@ -115,6 +115,7 @@ public sealed partial class DarlingMcpAlertTools
         "waiting on one wait type in EVERY query_snapshots collection of the last wait_pileup.window_minutes (3 to 60, default 5); Critical may never sit below Warning, the same two-bars rule as runnable_queue. " +
         "report_failure.enabled switches the Report Failure alert (OFF by default), a report server (SSRS / Power BI Report Server) execution whose status is not rsSuccess, read from the ssrs_execution_log collector (also off by default); " +
         "report_failure.lookback_minutes (1 to 1440, default 60) leaves out a failure that ended longer ago than that when it was collected, so keep it above the collector's interval. " +
+        "agent_alert_fired.enabled switches the Agent Alert Fired alert (OFF by default), an enabled SQL Server Agent alert whose occurrence count rose since the last agent_alerts capture, with or without an operator. " +
         "daily_report is the scheduled Daily Health Report (off by default): enabled, send_at (a local time of day written HH:mm, default 07:00), time_zone (an IANA id the service host knows, for example America/New_York; null is the host's own zone) " +
         "and title (up to 100 characters; null is \"Daily Health Report\"). A bad time, an unknown zone or a blank title is refused and nothing is written. " +
         "analysis.uncorroborated_route is WRITABLE: 'digest' or 'page' (case-insensitive; stored lower-case) writes " +
@@ -1304,6 +1305,17 @@ public sealed partial class DarlingMcpAlertTools
                         {
                             case "enabled": AddBool("agent_alert_gaps_enabled", n, "agent_alert_gaps.enabled"); break;
                             default: error = $"Unknown field 'agent_alert_gaps.{k}'."; break;
+                        }
+                    });
+                    break;
+
+                case "agent_alert_fired":
+                    Group(prop.Value, "agent_alert_fired", (k, n) =>
+                    {
+                        switch (k)
+                        {
+                            case "enabled": AddBool("agent_alert_fired_enabled", n, "agent_alert_fired.enabled"); break;
+                            default: error = $"Unknown field 'agent_alert_fired.{k}'."; break;
                         }
                     });
                     break;

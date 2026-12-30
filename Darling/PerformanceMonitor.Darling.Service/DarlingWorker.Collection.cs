@@ -1081,6 +1081,8 @@ public sealed partial class DarlingWorker
             reportFailureLookbackMinutes: () => alertSettings.ReportFailureLookbackMinutes,
             /* #6874: the Agent Alert Gaps switch, read live. Off until an operator turns it on. */
             agentAlertSetupEnabled: () => alertSettings.AgentAlertGapsEnabled,
+            /* #14043: the Agent Alert Fired switch, read live. Off until an operator turns it on. */
+            agentAlertFiredEnabled: () => alertSettings.AgentAlertFiredEnabled,
             /* #6873: the three database protection switches, read live. Off until an operator turns each on. */
             backupOverdueEnabled: () => alertSettings.BackupOverdueEnabled,
             logBackupOverdueEnabled: () => alertSettings.LogBackupOverdueEnabled,
