@@ -1403,9 +1403,15 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                 () =>
                 {
                     matchRunsOn = match is not null && QueryTextMatchReads.KeepForNextCall(postgres, match);
-                    return matchRunsOn
-                        ? "The search for the matching texts runs on after this reply, for up to " + (QueryTextMatchReads.CapSeconds / 60).ToString(CultureInfo.InvariantCulture)
-                            + " minutes. Repeat the same search in a minute: it then reads the samples by those texts."
+                    if (matchRunsOn)
+                    {
+                        return "The search for the matching texts runs on after this reply, for up to " + (QueryTextMatchReads.CapSeconds / 60).ToString(CultureInfo.InvariantCulture)
+                            + " minutes. Repeat the same search in a minute: it then reads the samples by those texts.";
+                    }
+
+                    /* #14133: the texts can arrive after the last look at the match, and then only the next call reads by them. */
+                    return !matchSettled && match is { Kept: true, Task: { IsCompletedSuccessfully: true, Result: { Count: <= ProbeDigestCap } } }
+                        ? "The search for the matching texts ended just as this search stopped. Repeat the same search: it then reads the samples by those texts."
                         : "Use a longer, more specific pattern, or name a server with server_name (and database_name) to search it directly.";
                 },
                 _ => covered is null
