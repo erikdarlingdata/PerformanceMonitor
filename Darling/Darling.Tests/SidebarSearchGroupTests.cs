@@ -261,6 +261,22 @@ public sealed class SidebarSearchGroupTests
     }
 
     [Fact]
+    public void ServersWithOneDisplayName_ShowTheirAddress_AlsoWhenASearchLeavesOne()
+    {
+        if (!TryRun("sharedNames", out var r)) return;
+
+        var rows = r.GetProperty("rows").EnumerateArray().ToDictionary(x => x.GetProperty("key").GetString()!);
+        Assert.Equal(3, rows.Count);
+        Assert.Contains("sql-a.example.com", rows["sql-a.example.com"].GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.Contains("sql-b.example.com", rows["sql-b.example.com"].GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("sql-c.example.com", rows["sql-c.example.com"].GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.All(rows, row => Assert.Equal(row.Key, row.Value.GetProperty("title").GetString()));
+
+        var searched = Assert.Single(r.GetProperty("searched").EnumerateArray());
+        Assert.Contains("sql-b.example.com", searched.GetProperty("text").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheFleetPage_AndTheSidebar_UseTheSharedHelpers_NeitherKeepsACopy()
     {
         var fleet = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "fleet.js");

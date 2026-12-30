@@ -324,6 +324,22 @@ try {
     /* The Fleet page filters its cards with cardMatches itself, handing it the forest's ancestor names. */
     const ancestors = groups.tagAncestorNames ? groups.tagAncestorNames(forest2) : undefined;
     out.fleetPage = cards2.filter((c) => groups.cardMatches(c, "BULK", ancestors)).map((c) => c.display_name);
+  } else if (scenario === "sharedNames") {
+    const host = new FakeNode("div");
+    const list = new FakeNode("div");
+    const pair = {
+      cards: [card(1, "Sales Reporting", "sql-a.example.com", []), card(2, "Sales Reporting", "sql-b.example.com", []), card(3, "Billing", "sql-c.example.com", [])],
+      tags: [],
+    };
+    const paint = () => side.paintServerList(list, pair, null);
+    const rows = () => list.children.map((n) => ({ key: n.dataset.server, text: n.textContent, title: n.attrs.title ?? null }));
+    side.initSidebarSearch(host, paint);
+    paint();
+    out.rows = rows();
+    const input = all(host, (n) => n.tag === "input" && n.attrs.type === "search")[0];
+    input.value = "sql-b";
+    fire(input, "input");
+    out.searched = rows();
   } else {
     throw new Error("unknown scenario " + scenario);
   }
