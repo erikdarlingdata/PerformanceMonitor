@@ -28,6 +28,12 @@ const sv = (def) => [{ name: "server", dimension: "server", default: def }];
 const eq = (v) => ({ dimension: "server", op: "eq", value: v });
 const composed = (...filters) => ({ source: "wait_stats", measure: "x", filters });
 const panelsServer = (panels) => { const r = context.panelFilterServer(panels, fleet); return r ? r.value : null; };
+/* Two servers share one display name, and a third has its own. */
+const twins = [
+  { value: "sql-a.example.com", label: "Sales Reporting (sql-a.example.com)", name: "Sales Reporting" },
+  { value: "sql-b.example.com", label: "Sales Reporting (sql-b.example.com)", name: "Sales Reporting" },
+  { value: "sql-c.example.com", label: "Billing", name: "Billing" },
+];
 const wholeView = [composed(eq("SQL2025")), composed(eq("SQL2025"), { dimension: "database", op: "eq", value: "d" }), composed(eq("sql2025"))];
 const viewServer = context.panelFilterServer(wholeView, fleet);
 const under = (p, server) => context.panelUnderScope(p, { server }, viewServer);
@@ -37,6 +43,8 @@ console.log(JSON.stringify({
   panelSeedVariableWins: seed("p2", sv("sql2022"), viewServer),
   panelSeedNone: seed("p3", [], null),
   panelServerOfWholeView: panelsServer(wholeView),
+  twinShared: context.panelFilterServer([composed(eq("Sales Reporting"))], twins),
+  twinUnique: context.panelFilterServer([composed(eq("Billing"))], twins),
   panelServerMixed: panelsServer([composed(eq("SQL2025")), composed(eq("SQL2022"))]),
   panelServerOnePanelUnfiltered: panelsServer([composed(eq("SQL2025")), composed()]),
   panelServerTwoServerFilters: panelsServer([composed(eq("SQL2025"), eq("SQL2022"))]),

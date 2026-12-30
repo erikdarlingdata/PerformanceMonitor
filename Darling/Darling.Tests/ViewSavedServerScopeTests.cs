@@ -97,6 +97,15 @@ public sealed class ViewSavedServerScopeTests
         Assert.Contains("every panel is set to SQL2025", r.GetProperty("noteOnServer").GetString());
     }
 
+    /// <summary>#14148: panels set to a name that two servers share are set to neither one, so no note names one of them.</summary>
+    [Fact]
+    public void PanelsSetToANameTwoServersShare_HaveNoPanelServer()
+    {
+        if (!TryRun(out var r)) return;
+        Assert.Equal("sql-c.example.com", r.GetProperty("twinUnique").GetProperty("value").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("twinShared").ValueKind);
+    }
+
     [Theory]
     [InlineData("panelServerMixed")]
     [InlineData("panelServerOnePanelUnfiltered")]
