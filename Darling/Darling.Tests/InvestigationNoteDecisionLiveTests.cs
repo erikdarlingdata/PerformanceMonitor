@@ -213,7 +213,9 @@ WHERE event = 'note_rejected' AND actor = 'person:tester' AND request_id = '{rej
                 var context = await server.SendAsync(request =>
                 {
                     request.Request.Method = method;
-                    request.Request.Path = path;
+                    var parts = path.Split('?', 2);
+                    request.Request.Path = parts[0];
+                    request.Request.QueryString = parts.Length == 2 ? new QueryString("?" + parts[1]) : QueryString.Empty;
                     request.Request.Headers.Host = "localhost";
                     if (contentType is not null)
                     {
@@ -376,6 +378,30 @@ WHERE event = 'note_rejected' AND actor = 'person:tester' AND request_id = '{rej
             Assert.Equal("0", await ScalarAsync(owner,
                 "SELECT count(*) FROM config.investigation_journal WHERE event IN ('note_approved', 'note_rejected')", ct));
             Assert.Equal(2, (int)(await Send("GET", "/api/investigation-notes/pending", null)).Body!["notes_returned"]!);
+        });
+    }
+
+    [Fact]
+    public async Task TheAllNotesList_CarriesEveryState_WithTheFamilyOfTheRequestThatProposedIt()
+    {
+        await WithWebRoutesAsync("web", async (owner, viewer, Send, ct) =>
+        {
+            await ExecAsync(owner,
+                "UPDATE config.investigation_notes SET state = 'rejected', decided_by = 'person:erin', decided_at = now() " +
+                "WHERE note_id = (SELECT min(note_id) FROM config.investigation_notes)", ct);
+            await ExecAsync(owner,
+                "INSERT INTO config.investigation_notes (metric_name, note_text, author, state, decided_at, decided_by) " +
+                "VALUES ('CPU', 'written by a person', 'person:erin', 'approved', now(), 'person:erin')", ct);
+
+            var list = await Send("GET", "/api/investigation-notes/pending?all=true", null);
+
+            Assert.Equal(200, list.Status);
+            var notes = list.Body!["notes"]!.AsArray();
+            Assert.Equal(3, (int)list.Body["notes_returned"]!);
+            Assert.Equal("pending", (string)notes[0]!["state"]!);
+            Assert.Equal("blocking", (string)notes[0]!["family"]!);
+            Assert.Equal("blocking", (string)Assert.Single(notes, n => (string)n!["state"]! == "rejected")!["family"]!);
+            Assert.Null(Assert.Single(notes, n => (string)n!["note_text"]! == "written by a person")!["family"]);
         });
     }
 
