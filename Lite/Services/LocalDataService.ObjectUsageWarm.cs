@@ -67,11 +67,12 @@ ORDER BY
     {
         var cache = scanCache ?? ObjectUsageScanCache;
         var started = Stopwatch.GetTimestamp();
-        var scansBefore = cache.Scans;
+        long parsed = 0;
         var seen = new HashSet<(string Database, long? QueryId)>();
         long chars = 0;
         var charCap = false;
         var budgetEnded = false;
+        var firstSlice = true;
 
         var window = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
         /* The same lower bound on collection_time as the reader this fills the cache for. */
@@ -90,6 +91,13 @@ ORDER BY
             using (var connection = await OpenConnectionAsync(timer: null, cancellationToken))
             using (var command = connection.CreateCommand())
             {
+                /* The wait for the lock counts: a slice whose texts nothing would parse is not read. */
+                if (!firstSlice && Stopwatch.GetElapsedTime(started) >= budget)
+                {
+                    budgetEnded = true;
+                    break;
+                }
+
                 command.CommandText = ObjectUsageWarmTextsSql;
                 command.Parameters.Add(new DuckDBParameter { Value = serverId });
                 command.Parameters.Add(new DuckDBParameter { Value = window });
@@ -127,6 +135,7 @@ ORDER BY
                 await sliceRead();
             }
 
+            var scansBefore = cache.Scans;
             foreach (var text in texts)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -139,22 +148,18 @@ ORDER BY
                 cache.GetOrScan(text);
             }
 
+            parsed += cache.Scans - scansBefore;
             if (budgetEnded || charCap || from <= oldest)
             {
                 break;
             }
 
-            if (Stopwatch.GetElapsedTime(started) >= budget)
-            {
-                budgetEnded = true;
-                break;
-            }
-
+            firstSlice = false;
             until = from;
             from = until - ObjectUsageWarmSlice;
             await _duckDb.YieldToPollingWriterAsync(cancellationToken);
         }
 
-        return new ObjectUsageWarmResult(seen.Count, cache.Scans - scansBefore, Stopwatch.GetElapsedTime(started), budgetEnded, charCap);
+        return new ObjectUsageWarmResult(seen.Count, parsed, Stopwatch.GetElapsedTime(started), budgetEnded, charCap);
     }
 }
