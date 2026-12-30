@@ -412,6 +412,7 @@ public sealed class InvestigationsPageTests
         Assert.Equal(labels, Strings(shared.GetProperty("texts")));
         Assert.Equal(labels, Strings(shared.GetProperty("sorts")));
         Assert.Equal(labels, Strings(shared.GetProperty("copies")));
+        Assert.Contains(labels[1], shared.GetProperty("one").GetString());
         var panes = Strings(shared.GetProperty("panes"));
         Assert.Equal(3, panes.Length);
         for (var i = 0; i < panes.Length; i++) Assert.Contains(labels[i], panes[i]);

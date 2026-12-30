@@ -617,6 +617,13 @@ try {
     { server_id: 3, server_name: "sql-c.example.com", display_name: "Billing" },
   ] };
   const on = (id, server_id, display_name, server_name) => ({ ...mk(id, server_name || display_name), server_id, display_name });
+  /* One request on its own, before the list has read the names. */
+  const emptyReply = bodies.get_investigation_reports;
+  bodies.get_investigation_reports = { ...reportsA, requests: [on(FROM_ALERT, 2, "Sales Reporting")] };
+  renderInvestigations(main, FROM_ALERT);
+  await settle();
+  const oneShared = slotText();
+  bodies.get_investigation_reports = emptyReply;
   bodies.list_investigation_requests = { status: "ok", requests_returned: 3, truncated: false, requests: [
     on(FROM_FINDING, 1, "Sales Reporting", "sql-a.example.com"), on(FROM_ALERT, 2, "Sales Reporting"), on(A, 3, "Billing")] };
   renderInvestigations(main);
@@ -627,6 +634,7 @@ try {
     texts: sharedRows.map((tr) => serverCell(tr).textContent),
     sorts: bodies.list_investigation_requests.requests.map((r) => serverCol.sortValue(r)),
     copies: bodies.list_investigation_requests.requests.map((r) => serverCol.copyValue(r)),
+    one: oneShared,
     panes: [],
   };
   for (const i of [0, 1, 2]) {

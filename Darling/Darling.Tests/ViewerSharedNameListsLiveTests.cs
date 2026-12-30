@@ -89,6 +89,9 @@ public sealed class ViewerSharedNameListsLiveTests
                 var shown = grid.Items.Cast<object>().ToDictionary(row => Cell(row, "Reason"), row => Cell(row, "Server"));
                 Assert.Equal(
                     new Dictionary<string, string> { ["only-b"] = SalesB, ["both"] = "Sales Reporting", ["billing"] = "Billing" }, shown);
+                var matches = grid.Items.Cast<object>().ToDictionary(row => Cell(row, "Reason"), row => Cell(row, "Matches"));
+                Assert.Contains(SalesB, matches["only-b"], StringComparison.Ordinal);
+                Assert.DoesNotContain("sql-", matches["both"], StringComparison.Ordinal);
             }
             finally
             {
