@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System.Collections;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Ui;
@@ -67,7 +67,7 @@ public partial class AgentIdentitiesTab : UserControl
         Fill(SuggestionsGrid, model.Suggestions, model.SuggestionsEmptyText, model.Failed);
     }
 
-    private static void Fill(DataGrid grid, ICollection? rows, string emptyText, bool failed)
+    private static void Fill(DataGrid grid, IReadOnlyList<object>? rows, string emptyText, bool failed)
     {
         if (!ReferenceEquals(grid.ItemsSource, rows))
         {
