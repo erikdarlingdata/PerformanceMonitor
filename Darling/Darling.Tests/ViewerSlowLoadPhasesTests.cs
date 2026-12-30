@@ -134,7 +134,7 @@ public sealed class ViewerSlowLoadPhasesTests
 
                 var timer = new ViewerLoadTimer();
                 await tab.LoadInnerTabAsync(index, timer);
-                booked = await PhasesAsync(timer, expected.Length);
+                booked = await PhasesAsync(timer, expected);
             }
             finally
             {
@@ -496,10 +496,11 @@ public sealed class ViewerSlowLoadPhasesTests
         AssertClientWorkIsOnlyTheDraws(line);
     }
 
-    /// <summary>A phase is booked by a watcher that finishes just after the read's own awaiter, so wait for the last one.</summary>
-    private static async Task<List<string>> PhasesAsync(ViewerLoadTimer timer, int expected)
+    /// <summary>A phase is booked by a watcher that finishes just after the read's own awaiter, so wait for the expected ones by name: a tab
+    /// can book reads beside them.</summary>
+    private static async Task<List<string>> PhasesAsync(ViewerLoadTimer timer, params string[] expected)
     {
-        for (var wait = 0; wait < 100 && timer.PhaseCount < expected; wait++)
+        for (var wait = 0; wait < 100 && expected.Except(timer.PhaseNames).Any(); wait++)
         {
             await Task.Delay(50);
         }
@@ -560,7 +561,7 @@ public sealed class ViewerSlowLoadPhasesTests
             {
                 var timer = SlowClock();
                 await tab.RefreshAsync(timer);
-                booked = await PhasesAsync(timer, 1);
+                booked = await PhasesAsync(timer, "server list read");
                 line = timer.Finish("Agent Alerts");
             }
             finally
@@ -590,7 +591,7 @@ public sealed class ViewerSlowLoadPhasesTests
             {
                 var timer = SlowClock();
                 await tab.RefreshAlertsAsync(timer);
-                booked = await PhasesAsync(timer, 1);
+                booked = await PhasesAsync(timer, "alert history read");
                 line = timer.Finish("Alert History");
             }
             finally
@@ -660,7 +661,7 @@ public sealed class ViewerSlowLoadPhasesTests
 
                 var timer = SlowClock();
                 await tab.LoadActiveSubTabGuardedAsync(timer, logSlowLoad: false);
-                booked = await PhasesAsync(timer, expected.Length);
+                booked = await PhasesAsync(timer, expected);
                 line = timer.Finish("FinOps");
             }
             finally
@@ -824,6 +825,7 @@ public sealed class ViewerSlowLoadPhasesTests
     [Fact]
     public void JobHistory_ALoad_BooksTheGridRead_AndEachChoicesRead_OnItsOwn()
     {
+        string[] expected = ["job history read", "category choices read", "server choices read", "data start read", "oldest retained read"];
         string? line = null;
         List<string> booked = new();
         RunThemed(async () =>
@@ -836,7 +838,7 @@ public sealed class ViewerSlowLoadPhasesTests
             {
                 var timer = SlowClock();
                 await tab.RefreshJobsAsync(timer);
-                booked = await PhasesAsync(timer, 5);
+                booked = await PhasesAsync(timer, expected);
                 line = timer.Finish("Job History");
             }
             finally
@@ -846,7 +848,7 @@ public sealed class ViewerSlowLoadPhasesTests
         });
 
         /* The Category list read is what took 21 s in the field and wrote no line: it is booked apart from the grid's read and the server list. */
-        foreach (var phase in new[] { "job history read", "category choices read", "server choices read", "data start read", "oldest retained read" })
+        foreach (var phase in expected)
         {
             Assert.True(booked.Contains(phase), "got " + string.Join(",", booked) + " want " + phase);
         }
@@ -1204,7 +1206,7 @@ public sealed class ViewerSlowLoadPhasesTests
 
         var lines = LoadQueriesSubTab(index, reads(() => Task.CompletedTask), timer, async () =>
         {
-            booked = await PhasesAsync(timer, expected.Length);
+            booked = await PhasesAsync(timer, expected);
         });
 
         Assert.Equal(expected.OrderBy(n => n), booked.OrderBy(n => n));
