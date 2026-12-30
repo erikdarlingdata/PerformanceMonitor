@@ -38,7 +38,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Every web GET route answers on a real migrated store (#14151). The routes come from the endpoint table, so a new route is
-/// covered without an edit here. The login holds the managed <c>admin</c> role's grants, so a missing grant fails too.
+/// covered without an edit here. The login holds the managed <c>web</c> role's grants, as the dashboard's does, so a missing grant
+/// fails too. Most tables are empty: a statement that runs only when an earlier one found rows needs those rows in the seed.
 /// </summary>
 public sealed class EveryWebGetRouteLiveTests
 {
@@ -94,9 +95,13 @@ public sealed class EveryWebGetRouteLiveTests
         ["get_finops"] = ("view", ["utilization", "index_analysis", "high_impact", "database_resources", "application_connections",
             "optimization", "storage_growth", "database_sizes"]),
         ["get_finops_inventory"] = ("view", ["server_inventory"]),
+        ["get_pg_connections"] = ("group_by", [.. DarlingPgConnectionStatsReader.GroupByWords]),
         ["get_query_repro_script"] = ("kind", ["query_hash", "query_store", "active_snapshot"]),
         ["get_server_trend"] = ("metric", ["total_waits", "cpu_scheduler", "memory_clerks", "plan_cache", "latch", "spinlock", "session_stats",
             "collector_duration", "tempdb_file_io", "tempdb_size", "file_io_throughput"]),
+        ["get_query_store_top"] = ("with_window_end", ["false", "true"]),
+        ["get_top_procedures_by_cpu"] = ("with_window_end", ["false", "true"]),
+        ["get_top_queries_by_cpu"] = ("with_window_end", ["false", "true"]),
     };
 
     private sealed record Seed(Guid RequestId, Guid ProposalId, string ViewId, string RuleId, string TagRuleId, string TagId,
@@ -120,7 +125,7 @@ public sealed class EveryWebGetRouteLiveTests
         try
         {
             await ExecAsync(owner, $"CREATE ROLE {roleName} LOGIN NOSUPERUSER PASSWORD '{RolePassword}'", ct);
-            foreach (var statement in ViewerGrantReplay.StatementsFor(roleName, scratch.DatabaseName, "admin"))
+            foreach (var statement in ViewerGrantReplay.StatementsFor(roleName, scratch.DatabaseName, "web"))
             {
                 await ExecAsync(owner, statement, ct);
             }
@@ -260,6 +265,7 @@ public sealed class EveryWebGetRouteLiveTests
     private static async Task<Answer> CallAsync(TestServer server, CapturingTestLogger log, string address, CancellationToken ct)
     {
         var linesBefore = log.Lines.Count;
+        var debugBefore = log.ExceptionsAtLevel(LogLevel.Debug).Count;
         var errorsBefore = log.ExceptionsAtLevel(LogLevel.Error).Count;
         var warningsBefore = log.ExceptionsAtLevel(LogLevel.Warning).Count;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -277,7 +283,7 @@ public sealed class EveryWebGetRouteLiveTests
             using var reader = new StreamReader(context.Response.Body);
             var text = await reader.ReadToEndAsync(limit.Token);
             var status = context.Response.StatusCode;
-            /* A route can log a failed statement and answer 200 without that part. */
+            /* A route can log a failed statement, some at Debug, and answer 200 without that part. */
             var failed = status >= StatusCodes.Status500InternalServerError || s_errorStatus.IsMatch(text)
                 || LoggedExceptions().Any(e => e is PostgresException || e.InnerException is PostgresException);
             return new Answer(address, status, text, failed ? $"{Logged()} {Shorten(text)}" : null);
@@ -292,7 +298,8 @@ public sealed class EveryWebGetRouteLiveTests
             .Concat(LoggedExceptions().Select(e => $"{e.GetType().Name}: {e.Message}")));
 
         IEnumerable<Exception> LoggedExceptions() => log.ExceptionsAtLevel(LogLevel.Error).Skip(errorsBefore)
-            .Concat(log.ExceptionsAtLevel(LogLevel.Warning).Skip(warningsBefore));
+            .Concat(log.ExceptionsAtLevel(LogLevel.Warning).Skip(warningsBefore))
+            .Concat(log.ExceptionsAtLevel(LogLevel.Debug).Skip(debugBefore).Where(e => e is PostgresException || e.InnerException is PostgresException));
     }
 
     private static string HoursAgo(int hours) => DateTime.UtcNow.AddHours(-hours).ToString("s", CultureInfo.InvariantCulture);
@@ -332,6 +339,14 @@ public sealed class EveryWebGetRouteLiveTests
             INSERT INTO config.agent_action_proposals (proposal_id, request_id, claim_no, agent, tool, server_id, target, target_key, binding, proposed_at, expires_at)
             VALUES (gen_random_uuid(), '{{requestId}}', 1, 'agent-a', 'kill_session', {{SqlServerId}}, '{}', repeat('a', 64), '{}', now(), now() + interval '1 hour')
             RETURNING proposal_id
+            """, ct);
+        await ExecAsync(owner, $"""
+            INSERT INTO collect.pg_connection_stats (collection_id, collection_time, server_id, server_name, is_total, is_other, state, database_name,
+                username, application_name, connections, new_connections, long_idle_connections, total_connections, groups_total, sessions_established,
+                state_is_redacted)
+            SELECT v.id, now() AT TIME ZONE 'UTC' - interval '5 minutes', {PostgresServerId}, '{PostgresServerName}', v.total, false, v.state, v.db,
+                v.usr, v.app, v.n, 0, 0, v.n, 1, 10, false
+            FROM (VALUES (900001, true, NULL, NULL, NULL, NULL, 3), (900002, false, 'active', 'sales', 'app', 'web', 3)) AS v (id, total, state, db, usr, app, n)
             """, ct);
         var tagId = await ScalarAsync(owner, "INSERT INTO config.query_tags (name) VALUES ('every-route') RETURNING id", ct);
 
