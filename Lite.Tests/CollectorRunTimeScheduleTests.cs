@@ -1172,6 +1172,7 @@ public sealed class CollectorRunTimeStartupSeedTests : IDisposable
     }
 
     private const string ThreeDay = "index_object_stats";
+    private const string Weekly = "index_object_stats";
 
     private static List<string> DueAt(ScheduleManager manager, ServerConnection server, DateTime atUtc) =>
         manager.GetDueCollectorsForServer(server.Id, atUtc).Select(s => s.Name).ToList();
@@ -1277,25 +1278,26 @@ public sealed class CollectorRunTimeStartupSeedTests : IDisposable
             var now = DateTime.UtcNow;
             var runAtMinute = RunAtTwelveHoursOff(now);
             var storageId = RemoteCollectorService.GetServerId(server);
-            /* One slot date back on a 3-day interval: the grid's next slot is a day after the next daily one. */
+            /* Three slot dates back on a weekly interval: older than a daily collector's reach of two days, and the grid's next slot is
+               three days after the next daily one, which a run nobody found would get. */
             var lastRun = CollectorRunTime.SlotUtc(
-                LatestSlotDate(now, runAtMinute, storageId).AddDays(-1), runAtMinute, storageId, CollectorRunTime.LocalIsUtc)
+                LatestSlotDate(now, runAtMinute, storageId).AddDays(-3), runAtMinute, storageId, CollectorRunTime.LocalIsUtc)
                 + TimeSpan.FromMinutes(5);
             var manager = new ScheduleManager(_dir);
             manager.SetScheduleForServer(server.Id, new List<CollectorSchedule>
             {
-                new() { Name = ThreeDay, Enabled = true, FrequencyMinutes = 3 * 1440, RunAt = CollectorRunTime.Format(runAtMinute) },
+                new() { Name = Weekly, Enabled = true, FrequencyMinutes = 7 * 1440, RunAt = CollectorRunTime.Format(runAtMinute) },
             });
-            await LogAsync(duckDb, server, ThreeDay, lastRun, "SUCCESS");
+            await LogAsync(duckDb, server, Weekly, lastRun, "SUCCESS");
             await ResetAsync(duckDb);
 
             /* The tool's answer before the sweep holds a run comes from the log. */
             var data = new LocalDataService(duckDb);
             var toolNext = (await new McpCollectorRunTimes(manager, servers).ReadAsync(
-                data, storageId, await data.GetCollectionHealthAsync(storageId), now))[ThreeDay].NextRunUtc;
+                data, storageId, await data.GetCollectionHealthAsync(storageId), now))[Weekly].NextRunUtc;
             await new RemoteCollectorService(duckDb, servers, manager).EnsureRunTimeReadyAsync(server);
 
-            Assert.Equal(toolNext, FirstSlotTheSweepRuns(manager, server, ThreeDay, runAtMinute, now));
+            Assert.Equal(toolNext, FirstSlotTheSweepRuns(manager, server, Weekly, runAtMinute, now));
         }
         finally
         {
