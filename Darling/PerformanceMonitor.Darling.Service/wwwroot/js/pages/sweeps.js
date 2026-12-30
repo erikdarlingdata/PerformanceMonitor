@@ -31,6 +31,7 @@ import { pageRangePicker, windowOfSpec } from "../page-range.js";
 import { relativeSpec } from "../time-range.js";
 import { showPageWhenSettled } from "../refresh-in-place.js";
 import { getSession, peekSession } from "../views-api.js";
+import { serverNamesForRows } from "../server-names.js";
 
 /* The watch-item state vocabulary — the label each FleetSweepWatchStateMachine state owes an operator. The
    KEYS are the machine's own constants; Darling.Tests.FleetSweepWebFeedTests parses THIS OBJECT and compares
@@ -145,7 +146,10 @@ async function renderDetail(box) {
      no-previous-sweep test is previous_sweep_id == null, which a non-empty string never satisfies.
      Nothing on this page does arithmetic on an id, and the timeline's order is the API's own
      (by swept_at) — keep it that way: an id is a name here, not a number. */
-  const res = await apiGet(selectedSweepId != null ? "/api/sweeps/" + selectedSweepId : "/api/sweeps/latest");
+  const [res, nameOf] = await Promise.all([
+    apiGet(selectedSweepId != null ? "/api/sweeps/" + selectedSweepId : "/api/sweeps/latest"),
+    serverNamesForRows(),
+  ]);
   if (res.kind === "error") {
     if (res.status === 404) {
       /* Absence is not a fault: no sweep yet (fresh install / engine off), or a selected sweep that
@@ -157,7 +161,7 @@ async function renderDetail(box) {
     return;
   }
 
-  mount(box, sweepDocument(res.data));
+  mount(box, sweepDocument(res.data, nameOf));
 }
 
 /** Bands come out of the daily-summary calculator ("Healthy"/"Warning"/"Critical"/"No Data"); "No Data" is
@@ -166,7 +170,7 @@ function sweepBandClass(band) {
   return bandClass(band === "No Data" ? "Unknown" : band);
 }
 
-function sweepDocument(d) {
+function sweepDocument(d, nameOf) {
   const report = d.report && typeof d.report === "object" ? d.report : {};
   const nodes = [];
 
@@ -229,7 +233,8 @@ function sweepDocument(d) {
 
   /* Changes since the previous sweep — the diff is the feature's acceptance test, so it leads. */
   const changes = report.changes || {};
-  const transitions = asArray(changes.band_transitions);
+  const verdicts = Array.isArray(d.verdicts) ? d.verdicts : [];
+  const transitions = asArray(changes.band_transitions).map((t) => ({ ...t, server_id: transitionServerId(t, verdicts) }));
   nodes.push(el("h4", { class: "sweep-section", text: "Changes since previous sweep" }));
   if (report.no_previous_sweep) {
     nodes.push(emptyStrip("First sweep, so there is nothing to compare."));
@@ -238,7 +243,7 @@ function sweepDocument(d) {
   } else {
     if (transitions.length) {
       nodes.push(sweepGrid("transitions", [
-        { key: "server", label: "Server" },
+        serverColumn(nameOf),
         bandColumn("from", "From"),
         bandColumn("to", "To"),
         { key: "reason", label: "Reason", wrap: true, localizeText: true, display: (t) => t.reason || "—" },
@@ -258,7 +263,7 @@ function sweepDocument(d) {
     nodes.push(el("h4", { class: "sweep-section", text: "Would have paged" }));
     nodes.push(whp.length
       ? sweepGrid("would-have-paged", [
-          { key: "server", label: "Server", display: serverText, sortValue: serverText, copyValue: serverText },
+          serverColumn(nameOf),
           { key: "family", label: "Family" },
           evidenceColumn(),
         ], whp)
@@ -266,11 +271,10 @@ function sweepDocument(d) {
   }
 
   /* Per-server verdicts: previous band beside band, reason for every non-Healthy card. */
-  const verdicts = Array.isArray(d.verdicts) ? d.verdicts : [];
   nodes.push(el("h4", { class: "sweep-section", text: "Per-server verdicts" }));
   nodes.push(verdicts.length
     ? sweepGrid("verdicts", [
-        { key: "server", label: "Server" },
+        serverColumn(nameOf),
         bandColumn("previous_band", "Previous", (v) => v.previous_band || "—"),
         bandColumn("band", "Band", (v) => v.band, (v) => v.band_changed),
         { key: "reason", label: "Reason", wrap: true, localizeText: true, display: (v) => v.reason || "—" },
@@ -383,7 +387,7 @@ function timelineRow(s, box, detailBox) {
 async function renderWatchItems(box) {
   mount(box, loadingStrip("Loading watch items…"));
   const query = watchStateShown ? "?state=" + encodeURIComponent(watchStateShown) : "";
-  const res = await apiGet("/api/sweeps/watch-items" + query);
+  const [res, nameOf] = await Promise.all([apiGet("/api/sweeps/watch-items" + query), serverNamesForRows()]);
   if (res.kind === "error") return mount(box, errorStrip(res.message));
 
   const d = res.data || {};
@@ -410,7 +414,7 @@ async function renderWatchItems(box) {
         /* The display name the feed joins from the retained verdict history (#3482); the bare id is
            the degrade for a name the store no longer holds, and the fleet-scope sentinel renders as
            the fleet — it has no server name, and "server 0" would be a fabrication. */
-        { key: "server", label: "Server", display: watchServerText, sortValue: watchServerText, copyValue: watchServerText },
+        serverColumn(nameOf),
         { key: "item", label: "Item", mono: true },
         { key: "state", label: "State", display: (w) => SWEEP_WATCH_STATE_LABELS[w.state] || w.state, cellClass: (w) => watchStateSev(w.state) },
         { key: "position", label: "Position", display: (w) => watchPosition(w, d), copyValue: (w) => watchPosition(w, d), sortValue: (w) => watchPositionRank(w) },
@@ -445,14 +449,21 @@ function watchPosition(w, d) {
   return w.consecutive_hits + " consecutive hit" + (w.consecutive_hits === 1 ? "" : "s") + " in the current run";
 }
 
-/* The server cell's text, also what the column sorts, filters and exports: the fallback label is not in the raw
-   `server` field, so the raw value would sort as null and export blank. */
-function serverText(w) {
-  return w.server || "server " + w.server_id;
+/* The Server column of every table here. The cell's text is also what the column sorts, filters and exports: the address of a
+   shared name (#14157) and the fallback label are not in the raw `server` field. */
+function serverColumn(nameOf) {
+  const text = (row) => {
+    if (row.fleet_scope) return "Fleet";
+    return row.server ? nameOf(row.server_id, row.server) : "server " + row.server_id;
+  };
+  return { key: "server", label: "Server", display: text, sortValue: text, copyValue: text };
 }
 
-function watchServerText(w) {
-  return w.fleet_scope ? "Fleet" : serverText(w);
+/* A stored sweep can hold band changes without a server_id (#14157). The sweep's verdicts give it when exactly one has that name. */
+function transitionServerId(t, verdicts) {
+  if (t.server_id != null) return t.server_id;
+  const named = verdicts.filter((v) => v.server === t.server);
+  return named.length === 1 ? named[0].server_id : null;
 }
 
 /* A number to order the Position column by: the count the sentence is built on (hits, quiet sweeps) after the

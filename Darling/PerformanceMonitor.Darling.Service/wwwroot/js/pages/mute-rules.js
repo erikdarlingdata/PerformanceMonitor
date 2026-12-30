@@ -28,6 +28,7 @@
 import { storeHash, storeHeaders, el, mount, showRefusal, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
 import * as api from "../alerts-api.js";
 import { METRIC_NAMES } from "../metric-names.js";
+import { serverNamesForRows } from "../server-names.js";
 
 /** The editable text scope/pattern fields, in form order, with their labels. `reason` and the expiry follow. */
 export const TEXT_FIELDS = [
@@ -289,7 +290,7 @@ export async function renderMuteRules(main, query) {
   const formBox = el("div", {});
   const listBox = el("div", {});
   mount(main, [headEl, formBox, listBox]);
-  live = { main, headEl, formBox, listBox, canEdit, rules: [] };
+  live = { main, headEl, formBox, listBox, canEdit, rules: [], nameOf: (id, name) => name };
   if (newBtn) newBtn.addEventListener("click", () => openForm({ mode: "create", values: {} }));
 
   /* A deep link from Alert History opens the create form pre-filled, once per distinct query. */
@@ -306,7 +307,8 @@ export async function renderMuteRules(main, query) {
 }
 
 async function refreshList(state) {
-  const res = await readTool("get_mute_rules", { enabled_only: false });
+  const [res, nameOf] = await Promise.all([readTool("get_mute_rules", { enabled_only: false }), serverNamesForRows()]);
+  state.nameOf = nameOf;
   if (res.kind === "error") return mount(state.listBox, errorStrip(res.message));
   if (res.kind === "empty") {
     state.rules = [];
@@ -321,7 +323,7 @@ function drawList(state) {
   const head = ["Status", "Scope", "External source", "Reason", "Schedule", "Starts", "Expires", "Created", state.canEdit ? "" : null]
     .filter((h) => h !== null)
     .map((h) => el("th", { text: h }));
-  const rows = state.rules.map((r) => ruleRow(r, state.canEdit));
+  const rows = state.rules.map((r) => ruleRow(r, state));
   /* #8082: #main clips sideways and the page never scrolls, so a bare table with a long Scope or Reason cell runs past the right edge with Expires, Created
      and the action cell out of reach. In a .table-wrap it scrolls inside its own box, as every other grid does. */
   mount(state.listBox, el("div", { class: "table-wrap" }, [
@@ -346,9 +348,20 @@ export function scheduleCell(r) {
   return r.schedule;
 }
 
-function ruleRow(r, canEdit) {
+/* What a rule covers. A rule for one server of a shared name (#14157) also shows that server's address. A rule without a server_id is
+   matched by name and covers every server of that name. */
+function scopeText(r, nameOf) {
+  const summary = r.match_summary || "Every alert";
+  if (r.server_id == null || !r.server_name) return summary;
+  const label = nameOf(r.server_id, r.server_name);
+  if (label === r.server_name) return summary;
+  const prefix = r.server_name + " ";
+  return summary + " " + (label.startsWith(prefix + "(") ? label.slice(prefix.length) : "(" + label + ")");
+}
+
+function ruleRow(r, { canEdit, nameOf }) {
   const st = statusOf(r);
-  const scope = (r.match_summary || "Every alert") + (actionOf(r.action) === ACTION_DIGEST ? " (to the daily digest)" : "");
+  const scope = scopeText(r, nameOf) + (actionOf(r.action) === ACTION_DIGEST ? " (to the daily digest)" : "");
   const cells = [
     el("td", {}, [el("span", { class: st === "Enabled" ? "status-cell sev-Healthy" : "paused-badge", text: st })]),
     el("td", { text: scope, title: r.server_id != null ? "server_id " + r.server_id : null }),
@@ -397,7 +410,7 @@ async function toggle(r) {
 }
 
 async function remove(r) {
-  if (!window.confirm("Delete this mute rule permanently?\n\n" + (r.match_summary || "Every alert") + "\n\nPausing keeps the rule; deleting cannot be undone.")) return;
+  if (!window.confirm("Delete this mute rule permanently?\n\n" + scopeText(r, live.nameOf) + "\n\nPausing keeps the rule; deleting cannot be undone.")) return;
   const res = await deleteRule(r.id);
   if (res.kind !== "ok" && res.kind !== "notfound") return notify(res.message, true);
   await refreshList(live);

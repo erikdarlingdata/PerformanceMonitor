@@ -181,6 +181,7 @@ public sealed class FleetSweepEngineTests
             .EnumerateArray().ToList();
         var transition = Assert.Single(transitions);
         Assert.Equal("server-a", transition.GetProperty("server").GetString());
+        Assert.Equal(1, transition.GetProperty("server_id").GetInt32());
         Assert.Equal("Healthy", transition.GetProperty("from").GetString());
         Assert.Equal("Critical", transition.GetProperty("to").GetString());
     }
