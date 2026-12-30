@@ -320,6 +320,15 @@ public sealed class DagLinkViewerReadTests
             Assert.Equal("AGWEST", fromForwarder.LocalGroup);
             Assert.Equal("none collected", fromForwarder.DatabasesDisplay);
 
+            /* #14157: a display name two servers share carries the address. */
+            var shared = await viewer.GetDagLinksAsync(() => Task.FromResult(new List<DarlingServer>
+            {
+                new(primaryId, "sql-a.example.com", "Sales Reporting", true, 16),
+                new(forwarderId, "sql-b.example.com", "Sales Reporting", true, 16),
+            }), ct);
+            Assert.Equal("Sales Reporting (sql-a.example.com)", shared.Single(v => v.ServerId == primaryId).ServerName);
+            Assert.Equal("Sales Reporting (sql-b.example.com)", shared.Single(v => v.ServerId == forwarderId).ServerName);
+
             bodySucceeded = true;
         }
         finally

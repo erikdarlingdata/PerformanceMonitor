@@ -91,9 +91,10 @@ const watch = { entry_bar_sweeps: 2, exit_bar_sweeps: 2, items: [
   { server: null, server_id: 0, fleet_scope: true, item: "fleet", state: "pending", consecutive_hits: 1, consecutive_misses: 0, first_seen_at: "2026-01-02T09:30:00", last_seen_at: "2026-01-02T10:00:00", condition: "fleet wide" },
   { server: null, server_id: 9, item: "orphan", state: "open", consecutive_hits: 12, consecutive_misses: 0, first_seen_at: "2026-01-02T09:30:00", last_seen_at: "2026-01-02T10:00:00", condition: "no name" },
 ] };
+let fleet = {};
 globalThis.fetch = async (url) => {
   const u = String(url);
-  const body = u.includes("watch-items") ? watch : u.includes("/api/sweeps/latest") || /\/api\/sweeps\/\d/.test(u) ? sweepDoc : u.includes("/api/sweeps") ? { sweeps: [] } : {};
+  const body = u.includes("/api/fleet") ? fleet : u.includes("watch-items") ? watch : u.includes("/api/sweeps/latest") || /\/api\/sweeps\/\d/.test(u) ? sweepDoc : u.includes("/api/sweeps") ? { sweeps: [] } : {};
   const raw = JSON.stringify(body);
   return { ok: true, status: 200, text: async () => raw, json: async () => body };
 };
@@ -214,6 +215,39 @@ const scenarios = {
     out.serverAsc = cellsOf(watchT, 0);
     out.serverCsv = (() => { tool(watchT, "Export CSV").click(); return csvText(); })();
     out.serverCsv = await out.serverCsv;
+  },
+  /* #14157: servers 1 and 2 share a display name. The last two band changes carry no server_id, as in a stored older sweep. */
+  async sharedNames() {
+    globalThis.location = { hash: "#/sweeps" };
+    fleet = { cards: [
+    { server_id: 1, server_name: "sql-a.example.com", display_name: "Sales Reporting" },
+    { server_id: 2, server_name: "sql-b.example.com", display_name: "Sales Reporting" },
+    { server_id: 3, server_name: "sql-c.example.com", display_name: "Billing" },
+  ] };
+    const verdict = (server_id, server) => ({ server_id, server, band: "Critical", previous_band: "Healthy", band_changed: true });
+    const change = (server_id, server) => ({ ...(server_id == null ? {} : { server_id }), server, from: "Healthy", to: "Critical" });
+    const item = (server_id, server, extra) => ({ server_id, server, item: "cpu", state: "open", consecutive_hits: 1, consecutive_misses: 0, condition: "high", ...extra });
+    Object.assign(sweepDoc, {
+      alerts_enabled: false,
+      verdicts: [verdict(1, "Sales Reporting"), verdict(2, "Sales Reporting"), verdict(3, "Billing")],
+      would_have_paged: [{ server_id: 2, server: "Sales Reporting", family: "cpu" }, { server_id: 3, server: "Billing", family: "cpu" }],
+    });
+    sweepDoc.report.changes.band_transitions = [change(2, "Sales Reporting"), change(3, "Billing"), change(null, "Sales Reporting")];
+    watch.items = [item(1, "Sales Reporting"), item(3, "Billing"), item(0, null, { fleet_scope: true }), item(9, null)];
+    const main = await sweepPage();
+    const grids = { transitions: "From", ledger: "Family", verdicts: "Previous", watch: "Condition" };
+    for (const [name, head] of Object.entries(grids)) {
+      const t = sectionTable(main, head);
+      out[name] = cellsOf(t, 0);
+      tool(t, "Copy all").click(); await flush();
+      out[name + "Copy"] = clip[clip.length - 1].split("\n").slice(1).map((l) => l.split("\t")[0]);
+    }
+    const t = sectionTable(main, "Previous");
+    ths(t)[0].fire("click"); ths(t)[0].fire("click");
+    out.verdictsDesc = cellsOf(t, 0);
+    /* With one verdict of that name in the sweep, a band change without an id is that server's. */
+    sweepDoc.verdicts = [verdict(1, "Sales Reporting"), verdict(3, "Billing")];
+    out.oneVerdict = cellsOf(sectionTable(await sweepPage(), "From"), 0);
   },
   async twoPanels() {
     globalThis.location = { hash: "#/view/dash" };

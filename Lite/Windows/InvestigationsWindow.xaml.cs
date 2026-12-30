@@ -145,7 +145,7 @@ public partial class InvestigationsWindow : Window
             detail.Claimed.Length > 0 ? "claimed " + detail.Claimed : "never claimed",
             r.ReportedAtUtc is null ? "not reported" : "reported " + InvestigationPanelReader.LocalText(r.ReportedAtUtc),
         });
-        DetailHead.Text = "Request on " + r.ServerName + " (" + r.Family + "): " + facts;
+        DetailHead.Text = "Request on " + detail.ServerName + " (" + r.Family + "): " + facts;
         ReportsList.ItemsSource = detail.Reports;
         NoReportsText.Visibility = detail.Reports.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         var hasBrief = detail.Brief is not null;

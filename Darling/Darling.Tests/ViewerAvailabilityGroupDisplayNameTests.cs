@@ -39,4 +39,18 @@ public sealed class ViewerAvailabilityGroupDisplayNameTests
         Assert.StartsWith("As reported by host-a,1433, ", blank.SubtitleDisplay);
         Assert.StartsWith("As reported by host-b,1433, ", unlisted.SubtitleDisplay);
     }
+
+    /// <summary>#14157: two servers with one display name are told apart by the address.</summary>
+    [Fact]
+    public void ACardOfASharedName_CarriesTheAddress_AndAnUnsharedOneDoesNot()
+    {
+        AgTopologyCard[] cards = [CardFor(1, "sql-a.example.com"), CardFor(2, "sql-b.example.com"), CardFor(3, "sql-c.example.com")];
+        ViewerDataService.ApplyDisplayNames(cards,
+        [
+            new DarlingServer(1, "sql-a.example.com", "Sales Reporting", true, 16),
+            new DarlingServer(2, "sql-b.example.com", "Sales Reporting", true, 16),
+            new DarlingServer(3, "sql-c.example.com", "Billing", true, 16),
+        ]);
+        Assert.Equal(["Sales Reporting (sql-a.example.com)", "Sales Reporting (sql-b.example.com)", "Billing"], cards.Select(c => c.ServerName));
+    }
 }

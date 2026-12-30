@@ -92,11 +92,11 @@ public partial class AgentIdentitiesTab : UserControl
 
     private void Fill(AgentIdentitiesRead read, string? pickedServer)
     {
-        IdentitiesGrid.ItemsSource = read.Permissions.Identities.Select(static i => new AgentIdentityViewRow(i)).ToList();
-        var grants = read.Permissions.Identities.SelectMany(static i => i.Grants.Select(g => new AgentGrantViewRow(i, g))).ToList();
+        IdentitiesGrid.ItemsSource = read.Permissions.Identities.Select(i => new AgentIdentityViewRow(i, read.Names)).ToList();
+        var grants = read.Permissions.Identities.SelectMany(i => i.Grants.Select(g => new AgentGrantViewRow(i, g, read.Names))).ToList();
         GrantsGrid.ItemsSource = grants;
-        ChangesGrid.ItemsSource = read.Changes.Select(static c => new AgentGrantChangeViewRow(c)).ToList();
-        AlertsGrid.ItemsSource = read.Alerts.Select(static a => new AgentIdentityAlertViewRow(a)).ToList();
+        ChangesGrid.ItemsSource = read.Changes.Select(c => new AgentGrantChangeViewRow(c, read.Names)).ToList();
+        AlertsGrid.ItemsSource = read.Alerts.Select(a => new AgentIdentityAlertViewRow(a, read.Names)).ToList();
         ActivityGrid.ItemsSource = read.ActivityRows;
         CutText.Text = read.CutText;
         EmptyState.Show(IdentitiesGrid, read.Permissions.Identities.Count == 0,

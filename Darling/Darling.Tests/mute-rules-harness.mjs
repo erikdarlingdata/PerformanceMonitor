@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import vm from "node:vm";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const [pagePath, scenario] = process.argv.slice(-2);
 const source = fs.readFileSync(pagePath, "utf8").replace(/^import .*;[ \t]*\r?$/gm, "").replace(/^export /gm, "");
@@ -250,6 +251,28 @@ const scenarios = {
     loadsMissing: p.valuesOf(original).action,
     stray: p.actionOf("snooze"),
   }),
+  /* #14157: the list as the page draws it, with two servers that share a display name, and what a click on Delete asks. */
+  sharedNames: async () => {
+    const { sharedNames } = await import(pathToFileURL(path.join(path.dirname(pagePath), "..", "server-order.js")).href);
+    const fleet = [["sql-a.example.com", "Sales Reporting"], ["sql-b.example.com", "Sales Reporting"], ["sql-c.example.com", "Billing"]]
+      .map(([server_name, display_name], i) => ({ server_id: i + 1, server_name, display_name }));
+    const rule = (server_id, server_name) => ({ id: "r" + server_id, server_id, server_name, enabled: true,
+      match_summary: "High CPU, on " + server_name + ", db≈Orders" });
+    const asked = [];
+    windowStub.confirm = (text) => { asked.push(text); return false; };
+    Object.assign(context, {
+      api: { getSession: async () => ({ can_edit: true }) },
+      mount: (node, kids) => { node.children = [kids].flat().filter(Boolean); },
+      loadingStrip: (text) => context.el("div", { text }), localTime: String,
+      readTool: async () => ({ kind: "data", data: { mute_rules: [rule(1, "Sales Reporting"), rule(3, "Billing"), rule(null, "Sales Reporting"), rule(3, "Sales Reporting"), rule(9, "Sales Reporting")] } }),
+      serverNamesForRows: async () => sharedNames(fleet),
+    });
+    const main = context.el("main");
+    await context.renderMuteRules(main, "");
+    const rows = find(main, (n) => n.tag === "tbody").children;
+    for (const tr of rows) find(tr, (n) => n.tag === "button" && n.textContent === "Delete").attrs.onClick();
+    return { scopes: rows.map((tr) => tr.children[1].textContent), titles: rows.map((tr) => tr.children[1].attrs.title), asked };
+  },
   writes: () => ({
     exists: j(p.interpretWrite(409, { status: "already_exists", message: "dup", rule_id: "abc" })),
     invalid: j(p.interpretWrite(400, { status: "invalid", message: "'expires_at_utc' must be an ISO-8601 UTC timestamp" })),

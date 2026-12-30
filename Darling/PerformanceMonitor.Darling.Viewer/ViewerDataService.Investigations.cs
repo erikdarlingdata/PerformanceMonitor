@@ -175,7 +175,7 @@ VALUES ($1, $2, $3, $4, $5)";
             {
                 RequestId = reader.GetGuid(0),
                 ServerId = reader.GetInt32(1),
-                ServerName = reader.GetString(2),
+                ServerName = SharedNames.LabelOf(reader.GetInt32(1), reader.GetString(2)),
                 Family = reader.GetString(3),
                 FirstMetric = reader.GetString(4),
                 OpenedAtUtc = reader.GetDateTime(5),
@@ -471,8 +471,15 @@ VALUES ($1, $2, $3, $4, $5)";
     {
         ValidateFeedbackDays(daysBack);
         var store = FeedbackStore();
-        return await SkewAsync(() => store.ListReportedAsync(
-            DateTime.UtcNow.AddDays(-daysBack), null, InvestigationFeedbackListLimit, cancellationToken));
+        return await SkewAsync(async () =>
+        {
+            var (rows, truncated) = await store.ListReportedAsync(
+                DateTime.UtcNow.AddDays(-daysBack), null, InvestigationFeedbackListLimit, cancellationToken);
+            IReadOnlyList<InvestigationFeedbackListRow> labelled = rows
+                .Select(r => r with { ServerName = SharedNames.LabelOf(r.ServerId, r.ServerName) })
+                .ToList();
+            return (labelled, truncated);
+        });
     }
 
     /// <summary>The false-positive counts per alert family over the same window as the feedback list (#5913); the window is

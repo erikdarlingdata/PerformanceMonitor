@@ -145,6 +145,48 @@ UPDATE servers SET display_name = 'Sales OLTP' WHERE server_id = 7;", ct);
         });
     }
 
+    /// <summary>#14157: the Requests and Report feedback lists show the address of a server whose name another server has, and only then.</summary>
+    [Fact]
+    public async Task TheRequestAndFeedbackLists_ShowTheAddress_OfASharedServerNameOnly()
+    {
+        await RunAsRoleAsync("viewer", async (viewer, owner, requestId, ct) =>
+        {
+            await using (var connection = await owner.OpenConnectionAsync(ct))
+            {
+                await DarlingMcpTestData.RegisterServerAsync(connection, 8, "srv-8", ct);
+                await DarlingMcpTestData.RegisterServerAsync(connection, 9, "srv-9", ct);
+            }
+
+            var store = new InvestigationRequestStore(owner, 30, () => DateTime.UtcNow);
+            var second = (await store.OpenOrJoinAsync(Alert(DateTime.UtcNow) with { ServerId = 8 }, ct)).RequestId!.Value;
+            var billing = (await store.OpenOrJoinAsync(Alert(DateTime.UtcNow) with { ServerId = 9 }, ct)).RequestId!.Value;
+            await ExecAsync(owner, @"
+UPDATE servers SET display_name = CASE server_id WHEN 9 THEN 'Billing' ELSE 'Sales Reporting' END;
+UPDATE config.investigation_requests SET server_name = CASE server_id WHEN 9 THEN 'Billing' ELSE 'Sales Reporting' END;", ct);
+            foreach (var id in new[] { requestId, second, billing })
+            {
+                await ReportAsync(owner, id, "real", ct);
+            }
+
+            viewer.SharedNames = SharedServerNames.Of(new[]
+            {
+                (7, "Sales Reporting", "sql-a.example.com"),
+                (8, "Sales Reporting", "sql-b.example.com"),
+                (9, "Billing", "sql-c.example.com"),
+            });
+
+            var requests = (await viewer.GetInvestigationRequestsAsync(null, ct)).ToDictionary(r => r.RequestId, r => r.ServerName);
+            var feedback = (await viewer.GetInvestigationFeedbackListAsync(30, ct)).Rows.ToDictionary(r => r.RequestId, r => r.ServerName);
+            foreach (var shown in new[] { requests, feedback })
+            {
+                Assert.Equal(3, shown.Count);
+                Assert.Contains("sql-a.example.com", shown[requestId], StringComparison.Ordinal);
+                Assert.Contains("sql-b.example.com", shown[second], StringComparison.Ordinal);
+                Assert.Equal("Billing", shown[billing]);
+            }
+        });
+    }
+
     [Fact]
     public async Task AViewerSeat_ReadsEverything_AndEveryWriteRefusesAsReadOnly()
     {

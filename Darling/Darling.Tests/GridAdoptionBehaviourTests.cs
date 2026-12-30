@@ -20,7 +20,7 @@ public sealed class GridAdoptionBehaviourTests
 {
     private static readonly NodeScenarios Scenarios = new(
         "web-grid-adoption-harness.mjs",
-        "composed", "alert", "sweeps", "viz", "twoPanels", "composedInto", "vizEdges", "alertPartial");
+        "composed", "alert", "sweeps", "sharedNames", "viz", "twoPanels", "composedInto", "vizEdges", "alertPartial");
 
     private static JsonElement Run(string scenario)
     {
@@ -101,6 +101,26 @@ public sealed class GridAdoptionBehaviourTests
         Assert.Contains("\r\nFleet,fleet,", Str(r, "serverCsv"));
         Assert.Contains("\r\nserver 9,orphan,", Str(r, "serverCsv"));
         Assert.StartsWith("Server,Item,State,Position,First ever seen,Last seen,Condition / evidence\r\nweb-one,disk,open,3 consecutive hits in the current run,2026-01-02T08:00:00", Str(r, "watchCsv"));
+    }
+
+    /// <summary>#14157: two servers with one display name are told apart by address in every Server column of the page, also in a copy and a sort.</summary>
+    [Fact]
+    public void SweepTables_ShowTheAddress_OfAServerWhoseNameIsShared()
+    {
+        const string A = "Sales Reporting (sql-a.example.com)";
+        const string B = "Sales Reporting (sql-b.example.com)";
+        var r = Run("sharedNames");
+        foreach (var suffix in new[] { "", "Copy" })
+        {
+            Assert.Equal(new[] { A, B, "Billing" }, Arr(r, "verdicts" + suffix));
+            Assert.Equal(new[] { B, "Billing" }, Arr(r, "ledger" + suffix));
+            Assert.Equal(new[] { A, "Billing", "Fleet", "server 9" }, Arr(r, "watch" + suffix));
+            // The last change has no id and two verdicts carry its name.
+            Assert.Equal(new[] { B, "Billing", "Sales Reporting" }, Arr(r, "transitions" + suffix));
+        }
+
+        Assert.Equal(new[] { B, A, "Billing" }, Arr(r, "verdictsDesc"));
+        Assert.Equal(new[] { B, "Billing", A }, Arr(r, "oneVerdict"));
     }
 
     [Fact]

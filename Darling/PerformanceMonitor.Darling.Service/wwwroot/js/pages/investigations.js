@@ -29,6 +29,7 @@ import { VIZ } from "../panels.js";
 import { reportLinksCell } from "./alerts.js";
 import { READ_FIELDS } from "../read-fields.js";
 import { getSession } from "../views-api.js";
+import { serverNamesForRows } from "../server-names.js";
 import { canCloseState, closeRequest, writeAccess, limitLine, SIGN_IN_SENTENCE, CLOSE_REASON_MAX_LENGTH } from "../investigation-writes.js";
 import { el, mount, onPageLeave, loadingStrip, emptyStrip, replyStrip, noticeStrip, listOnlyNote, errorStrip, readErrorStrip, readTool, apiGet, localTime, makeActivatable, rowsUnder } from "../util.js";
 
@@ -61,15 +62,23 @@ export const LIST_LIMIT = 100;
 /** The list's columns, from READ_FIELDS (once, for the page and for a notebook cell). claimed_by is the agent id; lease_until is when its live lease ends (the claim time itself is in the journal). */
 const REQUEST_CATALOG_COLUMNS = READ_FIELDS.list_investigation_requests.table.columns;
 
-/** #8578: the name one request's Server cell and pane heading show: the registry's display name, or server_name for a row that has none. */
-export function serverLabel(row) {
+/* #14157: (server_id, name) => shown name, set by the page's list read. REQUEST_COLUMNS is a constant, so its cells read it from here. */
+let nameOf = (id, name) => name;
+
+/* The registry's display name, or server_name for a row that has none. */
+function plainName(row) {
   return (row && (row.display_name || row.server_name)) || "";
 }
 
-/** #8578: the host name a request was opened with, when it is not the name shown: for the Server cell's title and the pane. Otherwise "". */
+/** #8578: the name one request's Server cell and pane heading show, with the address when another server has the same name. */
+export function serverLabel(row) {
+  const name = plainName(row);
+  return name && nameOf(row.server_id, name);
+}
+
+/** #8578: the host name a request was opened with, when it is not the display name: for the Server cell's title and the pane. Otherwise "". */
 export function openedAsName(row) {
-  const label = serverLabel(row);
-  return row && row.server_name && row.server_name !== label ? String(row.server_name) : "";
+  return row && row.server_name && row.server_name !== plainName(row) ? String(row.server_name) : "";
 }
 
 /* #8578: the Server cell is one line under the stylesheet's name-cell cap (a 60 character host name made the table 1658 px wide in 978), with the
@@ -429,12 +438,14 @@ function renderOneRequest(main, requestId) {
   async function load() {
     const mine = ++pageSeq;
     mount(slot, [loadingStrip("Loading this request…")]);
-    const [res, session, changes] = await Promise.all([
+    const [res, session, changes, names] = await Promise.all([
       readTool("get_investigation_reports", { request_id: requestId }, signal),
       getSession(),
       apiGet("/api/agent-changes?request=" + encodeURIComponent(requestId), signal),
+      serverNamesForRows(),
     ]);
     if (mine !== pageSeq || res.kind === "aborted" || res.kind === "auth") return;
+    nameOf = names;
     if (res.kind === "error") return mount(slot, [readErrorStrip(res.message)]);
     /* An id that is not a request: the read answers not_found with a sentence, which is shown as it is. */
     if (res.kind === "empty") return mount(slot, [replyStrip(res, "No investigation request has this id.")]);
@@ -489,8 +500,9 @@ export function renderInvestigations(main, requestId) {
   async function load() {
     const mine = ++pageSeq;
     mount(body, loadingStrip("Loading investigation requests…"));
-    const res = await readTool("list_investigation_requests", listParams(choices), signal);
+    const [res, names] = await Promise.all([readTool("list_investigation_requests", listParams(choices), signal), serverNamesForRows()]);
     if (mine !== pageSeq || res.kind === "aborted" || res.kind === "auth") return;
+    nameOf = names;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
     if (res.kind === "empty") {
       dropRequest();

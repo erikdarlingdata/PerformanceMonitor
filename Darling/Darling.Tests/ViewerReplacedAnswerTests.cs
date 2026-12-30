@@ -13,6 +13,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -54,6 +55,31 @@ public sealed class ViewerReplacedAnswerTests
     private static IReadOnlyList<ProposalViewRow> Proposals(int count) =>
         ProposalViewRow.ReadList("{\"proposals\":[" + string.Join(",", Enumerable.Range(1, count).Select(n =>
             "{\"proposal_id\":\"" + new Guid(n, 0, 0, new byte[8]) + "\",\"tool\":\"kill_session\",\"state\":\"pending\"}")) + "]}");
+
+    /// <summary>#14157: the three lists tell two servers with one name apart by the address. A removed server keeps its own text.</summary>
+    [Fact]
+    public void AgentChanges_ASharedServerName_CarriesTheAddress() => WithTheme(async data =>
+    {
+        data.SharedNames = SharedServerNames.Of([(1, "Sales Reporting", "sql-a.example.com"), (2, "Sales Reporting", "sql-b.example.com"), (3, "Billing", "sql-c.example.com")]);
+        (int Id, string? Name)[] servers = [(1, "Sales Reporting"), (2, "Sales Reporting"), (3, "Billing"), (9, null)];
+        var changes = servers.Select(s => new AgentChangeRow(s.Id, DateTime.UtcNow, null, s.Id, "agent:a", "why",
+            "{\"kind\":\"mute\",\"tool\":\"t\"}", AgentChangeResult.Done, null, null, null, null) { ServerName = s.Name }).ToList();
+        var refusals = servers.Select(s => new AgentRefusalRow(s.Id, DateTime.UtcNow, null, s.Id, "agent:a", "code", "tool", s.Name)).ToList();
+        var proposals = ProposalViewRow.ReadList("{\"proposals\":[" + string.Join(",", servers.Take(3).Select(s =>
+            "{\"proposal_id\":\"" + new Guid(s.Id, 0, 0, new byte[8]) + "\",\"tool\":\"kill_session\",\"state\":\"pending\",\"server_id\":" + s.Id + ",\"server_name\":\"" + s.Name + "\"}")) + "]}");
+        var tab = new AgentChangesTab
+        {
+            ReadChanges = () => Task.FromResult(new AgentChangesRead(true, changes, refusals)),
+            ReadProposals = () => Task.FromResult<IReadOnlyList<ProposalViewRow>?>(proposals),
+        };
+        tab.Initialize(data, readOnly: false, "alice");
+        await tab.LoadAsync();
+
+        string[] expected = ["Sales Reporting (sql-a.example.com)", "Sales Reporting (sql-b.example.com)", "Billing"];
+        Assert.Equal([.. expected, "Server 9 (removed)"], tab.ChangesGrid.Items.Cast<AgentChangeViewRow>().Select(r => r.Server));
+        Assert.Equal([.. expected, "Server 9 (removed)"], tab.RefusalsGrid.Items.Cast<AgentRefusalViewRow>().Select(r => r.Server));
+        Assert.Equal(expected, tab.ProposalsGrid.Items.Cast<ProposalViewRow>().Select(r => r.Server));
+    });
 
     [Theory]
     [InlineData(false)]

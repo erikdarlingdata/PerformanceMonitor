@@ -92,10 +92,10 @@ public sealed class ViewerMuteRecurrenceTests
         };
         var inside = new DateTime(2026, 11, 2, 23, 0, 0, DateTimeKind.Utc);
         var outside = new DateTime(2026, 11, 2, 12, 0, 0, DateTimeKind.Utc);
-        Assert.EndsWith("(in window now)", MuteScheduleConverter.Display(nightly, inside));
-        Assert.Contains("22:00-02:00", MuteScheduleConverter.Display(nightly, outside));
-        Assert.DoesNotContain("in window now", MuteScheduleConverter.Display(nightly, outside));
-        Assert.Equal("", MuteScheduleConverter.Display(new MuteRule(), inside));
+        Assert.EndsWith("(in window now)", MuteRuleViewRow.ScheduleAt(nightly, inside));
+        Assert.Contains("22:00-02:00", MuteRuleViewRow.ScheduleAt(nightly, outside));
+        Assert.DoesNotContain("in window now", MuteRuleViewRow.ScheduleAt(nightly, outside));
+        Assert.Equal("", MuteRuleViewRow.ScheduleAt(new MuteRule(), inside));
     }
 
     [Fact]

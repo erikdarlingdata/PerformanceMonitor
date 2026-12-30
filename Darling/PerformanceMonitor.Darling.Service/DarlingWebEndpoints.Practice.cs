@@ -898,6 +898,7 @@ public static partial class DarlingWebEndpoints
             requests.Add(new JsonObject
             {
                 ["request_id"] = row.RequestId.ToString(),
+                ["server_id"] = row.ServerId,
                 ["server_name"] = row.ServerName,
                 ["family"] = row.Family,
                 ["first_metric"] = row.FirstMetric,

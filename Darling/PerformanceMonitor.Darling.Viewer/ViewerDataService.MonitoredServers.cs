@@ -475,8 +475,14 @@ GROUP BY s.server_id";
     /// </summary>
     public async Task<List<DarlingServer>> GetManagedServersAsync(CancellationToken cancellationToken = default)
     {
-        return await GetConfigManagedServersAsync(cancellationToken) ?? await GetServersAsync(cancellationToken);
+        var servers = await GetConfigManagedServersAsync(cancellationToken) ?? await GetServersAsync(cancellationToken);
+        SharedNames = SharedServerNames.Of(servers.Select(s => (s.ServerId, s.DisplayName, s.ServerName)));
+        return servers;
     }
+
+    /// <summary>The names two servers share, from the newest <see cref="GetManagedServersAsync"/> read (the sidebar's), for lists that name
+    /// a server per row (#14157). Before that read every row keeps its name.</summary>
+    internal SharedServerNames SharedNames { get; set; } = SharedServerNames.None;
 
     /// <summary>
     /// The servers a tab's server picker offers (#6906): the managed set, not the observed registry.
