@@ -622,6 +622,12 @@ public class ServerSummaryItem : StampedItem
     public string ServerName { get; set; } = "";
     public int ServerId { get; set; }
 
+    /// <summary>Puts the names of the registered server on its card.</summary>
+    internal void TakeNames(ServerConnection server)
+    {
+        ServerName = server.ServerName;
+    }
+
     /// <summary>
     /// True when this card is <paramref name="server"/>'s card. The card was loaded under the server's storage server id
     /// (<see cref="RemoteCollectorService.GetServerId"/>), not the host name, because several monitored databases on one Azure SQL
