@@ -17,15 +17,26 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>A server that agent identities can cover.</summary>
-public sealed record AgentIdentityServer(int ServerId, string ServerName);
+public sealed record AgentIdentityServer(int ServerId, string ServerName)
+{
+    /// <summary>A screen reader announces a picker item by this text (#14135).</summary>
+    public override string ToString() => ServerName;
+}
 
 /// <summary>A scope of the newest capture that could not be read. An empty <see cref="DatabaseName"/> is the server's own permissions.</summary>
 public sealed record AgentUnreadScope(string DatabaseName, bool Carried);
 
 /// <summary>One marked identity on one server with its newest capture there. A null <see cref="CaptureTimeUtc"/> is no capture yet.</summary>
 public sealed record AgentIdentityPermissions(
-    MarkedAgentIdentity Mark, int ServerId, string ServerName, DateTime? CaptureTimeUtc, string? GrantSetHash, bool Absent, int GrantCount,
-    IReadOnlyList<AgentUnreadScope> Unread, IReadOnlyList<AgentGrant> Grants);
+    MarkedAgentIdentity Mark, int ServerId, string ServerName, DateTime? CaptureTimeUtc, string? GrantSetHash, bool Absent, int GrantCount, int RowCount,
+    IReadOnlyList<AgentUnreadScope> Unread, IReadOnlyList<AgentGrant> Grants)
+{
+    /// <summary>True when the limit left out a grant. <see cref="Grants"/> also lists rows that <see cref="GrantCount"/> does not count.</summary>
+    public bool GrantsTruncated => GrantCount > Grants.Count(static g => g.IsRoleOrPermission);
+
+    /// <summary>True when the limit left out any row of <see cref="Grants"/>, a login or database user row included (#14135).</summary>
+    public bool RowsTruncated => RowCount > Grants.Count;
+}
 
 /// <summary>The marks and captures of a scope. The totals, and <see cref="Captured"/>, also cover what the limits left out.</summary>
 public sealed record AgentPermissionsRead(int MarkCount, int IdentityCount, bool Captured, IReadOnlyList<AgentIdentityPermissions> Identities);
@@ -57,8 +68,8 @@ internal sealed partial class AgentIdentityStore
     /// <summary>Change rows captured before this instant may be deleted, whatever window a read asks for.</summary>
     internal static DateTime ChangesRetainedFromUtc() => DateTime.UtcNow.AddHours(-MaxHoursBack);
 
-    /* These rows say how a scope was read, or that the catalog does not have the identity. They are no grants. */
-    private static readonly string[] s_notGrants = [AgentGrant.Absent, AgentGrant.Unread, AgentGrant.NoDatabaseUser];
+    /* These rows say how a scope was read, or that the catalog does not have the identity. The grant list leaves them out. */
+    private static readonly string[] s_notListed = [AgentGrant.Absent, AgentGrant.Unread, AgentGrant.NoDatabaseUser];
 
     /// <summary>
     /// The marks that apply to <paramref name="servers"/>, each with its newest capture. <paramref name="serverId"/> is the one server the
@@ -239,10 +250,10 @@ LIMIT {limit.ToString(CultureInfo.InvariantCulture)}", Unspecified(startUtc), Un
     private static AgentIdentityPermissions Permissions(MarkedAgentIdentity mark, AgentIdentityServer server, AgentPermissionGate.Capture? capture)
     {
         var rows = capture?.Grants ?? [];
-        var grants = rows.Where(static g => !s_notGrants.Contains(g.RowType)).ToList();
+        var grants = rows.Where(static g => !s_notListed.Contains(g.RowType)).ToList();
         return new AgentIdentityPermissions(
             mark, server.ServerId, server.ServerName, capture is null ? null : Utc(capture.Time), capture?.Hash,
-            rows.Any(static g => g.RowType == AgentGrant.Absent), grants.Count,
+            rows.Any(static g => g.RowType == AgentGrant.Absent), grants.Count(static g => g.IsRoleOrPermission), grants.Count,
             rows.Where(static g => g.RowType == AgentGrant.Unread).OrderBy(static g => g.DatabaseName, StringComparer.Ordinal)
                 .Select(static g => new AgentUnreadScope(g.DatabaseName, g.PermissionState == AgentGrant.Carried)).ToList(),
             grants);

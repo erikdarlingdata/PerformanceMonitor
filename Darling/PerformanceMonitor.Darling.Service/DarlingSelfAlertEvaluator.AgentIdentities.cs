@@ -207,7 +207,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
             else if (!marks.TryGetValue(mark, out var alerted) || now - alerted >= AgentAdministrativeRepeat)
             {
-                lines.AddRange(held.Select(g => new AgentAlertLine(identity.PrincipalName, "Holds: " + g.Describe())));
+                lines.AddRange(held.Select(g => new AgentAlertLine(identity.PrincipalName, $"Holds {g.Describe()}.")));
                 due.Add(mark);
             }
         }

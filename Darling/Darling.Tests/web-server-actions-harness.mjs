@@ -129,7 +129,7 @@ try {
     const urls = [];
     let answerSecond;
     const grant = { row_type: "database_role", description: "database role db_owner in database app", database_name: "app", administrative: true };
-    const seen = { server_name: "SRV1", principal_name: "agent", identity_id: 41 };
+    const seen = { server_name: "SRV1", principal_name: "agent", identity_id: 41, kind: "user_without_login" };
     const activityUrls = [];
     const ran = (n) => ({ ...seen, activity_id: n, event_time: "2026-03-02T12:00:0" + n + "Z", event_type: "batch", database_name: "app", request_tag: "42", duration_ms: 1.5, row_count: 3, statement_text: "SELECT " + n });
     const activity = (url) => url.includes("before=") ? { window_end: "W", next_before: null, events: [ran(1)] }
@@ -153,7 +153,7 @@ try {
       };
       if (urls.length === 2) await new Promise((r) => { answerSecond = r; });
       /* The third answer is a cut list whose shown identity has a capture and no grant. */
-      if (urls.length === 3) Object.assign(answer, { captured: true, identity_count: 101, identities: [{ ...answer.identities[1], capture_time: "2026-03-02T12:00:00Z" }] });
+      if (urls.length === 3) Object.assign(answer, { captured: true, identity_count: 101, identities: [{ ...answer.identities[1], capture_time: "2026-03-02T12:00:00Z", grants_truncated: false, rows_truncated: true }] });
       return { status: 200, ok: true, text: async () => JSON.stringify(answer), headers: { get: () => "application/json" } };
     };
     const tables = () => body.every((n) => n.className === "stub-table").length;
@@ -163,6 +163,7 @@ try {
     out.drawn = JSON.parse(JSON.stringify(globalThis.drawn));
     out.cut = strips().join(" ");
     out.covered = { ...globalThis.emptyTexts };
+    out.headings = body.every((n) => n.tag === "h3").map((n) => n.textContent);
     const more = () => body.every((n) => n.tag === "button" && n.textContent === "Load more");
     await Promise.all(more()[0].listeners.click.map((fn) => fn({})));
     out.activityPaged = JSON.parse(JSON.stringify(globalThis.drawn.activity));
@@ -188,6 +189,7 @@ try {
     await tab.repaint();
     out.cutGrants = globalThis.emptyTexts.grants;
     out.cutChanges = globalThis.emptyTexts.changes;
+    out.cutRows = strips().join(" ");
   };
   /* #14086: the picked identity is missing from the next list, first because the list is cut and then because the picked server has no such mark. */
   scenarios.agentIdentityKept = async () => {
@@ -219,6 +221,26 @@ try {
     await pick(selects()[0], "7");
     out.otherServer = selects()[1].value;
     out.activityUrls = activityUrls;
+  };
+  /* #14135: the picked server has no mark, and its activity answer has a note that no collector ran. */
+  scenarios.agentIdentityNoMark = async () => {
+    const hints = { window_truncated: true, truncation_note: "The Agent Activity collector did not run in this range, so nothing was watched." };
+    globalThis.fetch = async (url) => {
+      const onServer = String(url).includes("server_id=7");
+      const answer = String(url).includes("/api/agent-activity")
+        ? { status: "empty", message: onServer ? "No agent identity is marked on SRV1, so its capture is off. No agent activity is stored." : "No agent activity is stored.", hints: onServer ? hints : undefined }
+        : { days: 30, servers: [{ server_id: 7, server_name: "SRV1" }], mark_count: 0, identity_count: 0, identities: [], changes: [], alerts: [] };
+      return { status: 200, ok: true, text: async () => JSON.stringify(answer), headers: { get: () => "application/json" } };
+    };
+    const page = await import(pathToFileURL(path.join(scratch, "pages", "admin-agent-identities.js")).href);
+    const tab = { ...ctx, repaint: () => page.buildAgentIdentities(body, ++generation, tab) };
+    await tab.repaint();
+    out.caption = strips()[0];
+    out.all = { ...globalThis.emptyTexts };
+    const select = body.every((n) => n.tag === "select")[0];
+    select.value = "7";
+    await Promise.all(select.listeners.change.map((fn) => fn({})));
+    out.picked = { ...globalThis.emptyTexts };
   };
   await scenarios[scenario]();
   console.log(JSON.stringify(out));

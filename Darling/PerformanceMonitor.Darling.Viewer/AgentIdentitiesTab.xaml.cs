@@ -24,7 +24,14 @@ public partial class AgentIdentitiesTab : UserControl
     private ViewerDataService? _dataService;
     private bool _filling;
 
-    public AgentIdentitiesTab() => InitializeComponent();
+    public AgentIdentitiesTab()
+    {
+        InitializeComponent();
+        ReadIdentities = serverId => _dataService!.ReadAgentIdentitiesAsync(serverId);
+    }
+
+    /// <summary>The read of every list. Settable for tests.</summary>
+    internal Func<int?, Task<AgentIdentitiesRead>> ReadIdentities { get; set; }
 
     /// <summary>The sentence of a failed read, for the host's status line.</summary>
     public event Action<string>? Status;
@@ -37,11 +44,13 @@ public partial class AgentIdentitiesTab : UserControl
             return;
         var load = _order.Begin();
         var timer = new ViewerLoadTimer();
+        if (IdentitiesGrid.ItemsSource is null)
+            Clear();
         try
         {
             var picked = ServerPicker.SelectedItem as AgentIdentityServer ?? s_allServers;
             var read = await ViewerServerTab.Timed(timer, "agent identities read",
-                _dataService.ReadAgentIdentitiesAsync(ReferenceEquals(picked, s_allServers) ? null : picked.ServerId));
+                ReadIdentities(ReferenceEquals(picked, s_allServers) ? null : picked.ServerId));
             if (!_order.IsNewest(load))
                 return;
             Show(read, picked);
@@ -65,11 +74,11 @@ public partial class AgentIdentitiesTab : UserControl
 
     internal void Show(AgentIdentitiesRead read, AgentIdentityServer picked)
     {
-        FillServers(read.Servers, picked);
-        Fill(read);
+        var shown = FillServers(read.Servers, picked);
+        Fill(read, ReferenceEquals(shown, s_allServers) ? null : shown.ServerName);
     }
 
-    /// <summary>Takes the rows of the last picked server off the screen, so a read that is slow or fails leaves none under the new name.</summary>
+    /// <summary>Shows the loading text in place of any rows, so a read that is slow or fails leaves none of the last picked server's under the new name.</summary>
     private void Clear()
     {
         CutText.Text = "";
@@ -81,7 +90,7 @@ public partial class AgentIdentitiesTab : UserControl
         }
     }
 
-    private void Fill(AgentIdentitiesRead read)
+    private void Fill(AgentIdentitiesRead read, string? pickedServer)
     {
         IdentitiesGrid.ItemsSource = read.Permissions.Identities.Select(static i => new AgentIdentityViewRow(i)).ToList();
         var grants = read.Permissions.Identities.SelectMany(static i => i.Grants.Select(g => new AgentGrantViewRow(i, g))).ToList();
@@ -91,16 +100,17 @@ public partial class AgentIdentitiesTab : UserControl
         ActivityGrid.ItemsSource = read.ActivityRows;
         CutText.Text = read.CutText;
         EmptyState.Show(IdentitiesGrid, read.Permissions.Identities.Count == 0,
-            read.Permissions.MarkCount > 0 ? "No marked identity applies to a SQL Server that Darling reads." : "No agent identity is marked.");
+            read.Permissions.MarkCount > 0 ? "No marked identity applies to a SQL Server that Darling reads." : AgentIdentitiesRead.NoMarkText(pickedServer));
         /* An identity past the cut can hold grants, so a cut list speaks only for the ones it shows. */
         EmptyState.Show(GrantsGrid, grants.Count == 0,
             read.Permissions.IdentityCount > read.Permissions.Identities.Count ? "No grant is stored for the identities shown." : "No grant is stored.");
-        EmptyState.Show(ChangesGrid, read.Changes.Count == 0, read.ChangesEmptyText);
+        EmptyState.Show(ChangesGrid, read.Changes.Count == 0, read.ChangesEmptyText(pickedServer));
         EmptyState.Show(AlertsGrid, read.Alerts.Count == 0, "No agent identity alert in the last 30 days, not counting dismissed ones.");
-        EmptyState.Show(ActivityGrid, read.Activity.Count == 0, read.ActivityEmptyText);
+        EmptyState.Show(ActivityGrid, read.Activity.Count == 0, read.ActivityEmptyText(pickedServer));
     }
 
-    private void FillServers(IReadOnlyList<AgentIdentityServer> servers, AgentIdentityServer picked)
+    /// <summary>Fills the picker and returns the item it shows.</summary>
+    private AgentIdentityServer FillServers(IReadOnlyList<AgentIdentityServer> servers, AgentIdentityServer picked)
     {
         _filling = true;
         try
@@ -114,12 +124,15 @@ public partial class AgentIdentitiesTab : UserControl
                 items.Add(shown = picked);
             ServerPicker.ItemsSource = items;
             ServerPicker.SelectedItem = shown;
+            return shown;
         }
         finally
         {
             _filling = false;
         }
     }
+
+    private void ListsScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
 
     private async void ServerPicker_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {

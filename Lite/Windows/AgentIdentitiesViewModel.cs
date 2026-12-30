@@ -228,15 +228,16 @@ internal sealed class AgentIdentitiesViewModel(
         Failed = false;
         var cutIdentities = permissions.IdentityCount > permissions.Identities.Count;
         CutText = Cut(read, cutIdentities);
-        IdentitiesEmptyText = permissions.MarkCount > 0 ? "No marked identity applies to a SQL Server that Lite reads." : "No agent identity is marked.";
+        var noMark = ReferenceEquals(picked, AllServers) ? "No agent identity is marked." : $"No agent identity is marked on {picked.ServerName}.";
+        IdentitiesEmptyText = permissions.MarkCount > 0 ? "No marked identity applies to a SQL Server that Lite reads." : noMark;
         /* An identity past the cut can hold grants, so a cut list speaks only for the ones it shows. */
         GrantsEmptyText = cutIdentities ? "No grant is stored for the identities shown." : "No grant is stored.";
-        ChangesEmptyText = NoChanges(permissions, cutIdentities);
+        ChangesEmptyText = NoChanges(permissions, cutIdentities, noMark);
     }
 
     /// <summary>Why the change list has no rows. Without a capture nothing was compared, so it is not an all-clear.</summary>
-    private static string NoChanges(AgentPermissionsRead permissions, bool cutIdentities) =>
-        permissions.MarkCount == 0 ? "No agent identity is marked."
+    private static string NoChanges(AgentPermissionsRead permissions, bool cutIdentities, string noMark) =>
+        permissions.MarkCount == 0 ? noMark
         : !permissions.Captured ? "No capture is stored yet, so changes are unknown."
         : "No grant change is recorded in the last 30 days."
             + (cutIdentities ? " An identity with no capture yet is not covered, and only the identities shown were checked for one."
@@ -250,9 +251,13 @@ internal sealed class AgentIdentitiesViewModel(
             cut.Add($"the first {read.Permissions.Identities.Count} of {read.Permissions.IdentityCount} identities");
         }
 
-        if (read.Permissions.Identities.Any(static i => i.GrantCount > i.Grants.Count))
+        if (read.Permissions.Identities.Any(static i => i.GrantsTruncated))
         {
             cut.Add("only part of the grants");
+        }
+        else if (read.Permissions.Identities.Any(static i => i.RowsTruncated))
+        {
+            cut.Add("only part of the login and user rows");
         }
 
         if (read.Changes.Count > MaxRows)
@@ -269,6 +274,12 @@ internal sealed class AgentIdentitiesViewModel(
     }
 }
 
+/// <summary>One choice of the kind picker. The picker shows <see cref="ToString"/>.</summary>
+internal sealed record MarkKindChoice(string Kind)
+{
+    public override string ToString() => AgentIdentityViewRow.KindLabel(Kind);
+}
+
 public sealed class AgentIdentityViewRow(AgentIdentityPermissions row)
 {
     internal long Id => row.Mark.Identity.IdentityId;
@@ -276,8 +287,8 @@ public sealed class AgentIdentityViewRow(AgentIdentityPermissions row)
     public string Server => row.ServerName;
     public string Identity => row.Mark.Identity.PrincipalName;
     public long IdentityId => row.Mark.Identity.IdentityId;
-    public string Kind => row.Mark.Identity.Kind;
-    public string MarkedOn => EveryServer ? "every server" : "this server";
+    public string Kind => KindLabel(row.Mark.Identity.Kind);
+    public string Scope => EveryServer ? "every server" : "this server";
     public string State => row.CaptureTimeUtc is null ? "No capture yet" : row.Absent ? "Not in the catalog" : "Captured";
     public DateTime? CapturedAtUtc => row.CaptureTimeUtc;
     public string CapturedDisplay => Time(row.CaptureTimeUtc);
@@ -289,6 +300,15 @@ public sealed class AgentIdentityViewRow(AgentIdentityPermissions row)
         (u.DatabaseName.Length == 0 ? "server permissions" : u.DatabaseName) + (u.Carried ? " (earlier grants shown)" : " (never read)")));
 
     public string Note => row.Mark.Note ?? "";
+
+    /// <summary>The words for a stored kind. A user without a login and a contained user are different principals.</summary>
+    internal static string KindLabel(string kind) => kind switch
+    {
+        AgentIdentity.Login => "Login",
+        AgentIdentity.UserWithoutLogin => "User without login",
+        AgentIdentity.ContainedUser => "Contained user",
+        _ => kind,
+    };
 
     internal static string Time(DateTime? utc) => utc is { } t ? InvestigationPanelReader.LocalText(t) : "";
 }

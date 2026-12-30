@@ -441,7 +441,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 97;
+    internal const int CurrentSchemaVersion = 98;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -2774,6 +2774,21 @@ public partial class DuckDbInitializer : IDisposable
             catch (Exception ex)
             {
                 _logger?.LogWarning("Migration to v97 encountered an error (non-fatal): {Error}", ex.Message);
+            }
+        }
+
+        if (fromVersion < 98)
+        {
+            /* v98 (#14137, Lite only): the names of route keys that may be left over in Credential Manager. A new empty table, so a failed
+               CREATE is retried by the table statements that follow. Leftovers from before v98 have no name here and stay. */
+            _logger?.LogInformation("Running migration to v98: adding notification_route_key_leftovers");
+            try
+            {
+                await ExecuteNonQueryAsync(connection, Schema.CreateNotificationRouteKeyLeftoversTable);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning("Migration to v98 encountered an error (non-fatal): {Error}", ex.Message);
             }
         }
     }

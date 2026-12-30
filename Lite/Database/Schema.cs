@@ -468,8 +468,8 @@ CREATE TABLE IF NOT EXISTS query_tag_state (
        be read later turns that channel OFF for the route instead of falling through to the app-wide URL (#5366).
        The *_secret_gen columns (#5775) hold, per channel, the random generation token of the Credential Manager key the
        row reads (NotificationRoute_<id>_<Channel>_<gen>). A save writes the new value under a new token first and moves the
-       row to it with one UPDATE, so a crash between the two leaves the row and the key it points at in agreement; a key no
-       row points at is swept at start. NULL with the flag set means the destination is unreadable.
+       row to it with one UPDATE, so a crash between the two leaves the row and the key it points at in agreement; a key this
+       database wrote that no row points at is swept at start (notification_route_key_leftovers). NULL with the flag set means the destination is unreadable.
        smtp_recipients is a plain list of addresses, not a secret, and is stored as the app-wide recipients are
        (a plain setting). Ids are assigned in C# (max + 1) under the write lock, like server_tags.
        Two CHECKs, which DuckDB enforces at INSERT/UPDATE: at most one scope, and the '*' (every metric) match is legal
@@ -500,6 +500,15 @@ CREATE TABLE IF NOT EXISTS notification_routes (
     generic_signing_until TIMESTAMP,
     CHECK (scope_server_id IS NULL OR scope_tag_id IS NULL),
     CHECK (metric_match <> '*' OR scope_server_id IS NOT NULL OR scope_tag_id IS NOT NULL)
+)";
+
+    /* #14137 (schema v98): the names, never the values, of Credential Manager keys this database wrote that may be left over.
+       The start's sweep deletes only these, because the keys of every database of the Windows user sit side by side there.
+       A reset or rebuild that loses the table only leaves a key behind, which harms nobody. */
+    public const string CreateNotificationRouteKeyLeftoversTable = @"
+CREATE TABLE IF NOT EXISTS notification_route_key_leftovers (
+    key_name VARCHAR PRIMARY KEY,
+    route_id INTEGER NOT NULL
 )";
 
     /* #5820 (schema v69): the six tables of Level 1 investigations, the Lite twins of Darling's V184 tables (plus
@@ -773,6 +782,7 @@ CREATE TABLE IF NOT EXISTS agent_alert_marks (
         yield return CreateServerTagsTable;
         yield return CreateServerTagMapTable;
         yield return CreateNotificationRoutesTable;
+        yield return CreateNotificationRouteKeyLeftoversTable;
         yield return CreateMcpSlowCallsTable;
 
         foreach (var statement in ObjectUsageChainTableStatements())
