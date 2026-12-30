@@ -351,12 +351,17 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         var owner = new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner");
         var hidden = new AgentGrant(AgentGrant.Unread, "hr");
         await CaptureAsync(connection, fleetMark, Start, ct, Login, Reader, owner, hidden);
-        await CaptureAsync(connection, fleetMark, Start.AddHours(1), ct, Login, owner, hidden);
+        var select = new AgentGrant(AgentGrant.DatabasePermission, "app", "SELECT", "GRANT", "OBJECT_OR_COLUMN", "dbo", "t");
+        await CaptureAsync(connection, fleetMark, Start.AddHours(1), ct,
+            [Login, owner, select, hidden, .. Enumerable.Range(1, 5).Select(static n => new AgentGrant(AgentGrant.NoDatabaseUser, $"a{n}"))]);
 
-        /* One grant fits: the administrative one is listed and the count still says two. */
+        /* One grant fits: the administrative one is listed and the count still says three. A database without the user is no grant. */
         var held = Assert.Single((await ReadAsync(limit: 1))["identities"]!.AsArray())!;
         Assert.Equal("2026-03-02T13:00:00", ((string?)held["capture_time"])![..19]);
-        Assert.Equal((2L, true), ((long)held["grant_count"]!, (bool)held["grants_truncated"]!));
+        Assert.Equal((3L, true), ((long)held["grant_count"]!, (bool)held["grants_truncated"]!));
+        var whole = Assert.Single((await ReadAsync(limit: 3))["identities"]!.AsArray())!;
+        Assert.Equal(["db_owner", "0x01", "t"], whole["grants"]!.AsArray().Select(static g => (string?)g!["object_name"]));
+        Assert.False((bool)whole["grants_truncated"]!);
         Assert.Equal("db_owner", (string?)Assert.Single(held["grants"]!.AsArray())!["object_name"]);
         var unread = Assert.Single(held["unread_databases"]!.AsArray())!;
         Assert.Equal(("hr", false), ((string?)unread["database"], (bool)unread["carried"]!));

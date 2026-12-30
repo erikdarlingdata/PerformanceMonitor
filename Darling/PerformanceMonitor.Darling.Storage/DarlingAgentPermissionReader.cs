@@ -67,6 +67,9 @@ public static class DarlingAgentPermissionReader
     private const string CoveredServers =
         "sv.is_enabled AND (sv.engine_kind IS NULL OR sv.engine_kind = 'sqlserver') AND sv.sql_engine_edition IS DISTINCT FROM 5";
 
+    /* The rows that say how a scope was read, or that the catalog does not have the identity. They are no grants. */
+    private const string NotGrants = "'" + AgentGrant.Absent + "', '" + AgentGrant.Unread + "', '" + AgentGrant.NoDatabaseUser + "'";
+
     /* A mark for the server wins over a mark for every server of the same principal, as AgentIdentityStore.ReadForServerAsync picks. */
     private const string PairsCte = @"
 WITH pairs AS
@@ -116,7 +119,7 @@ LEFT JOIN LATERAL
 (
     SELECT max(s.grant_set_hash) AS grant_set_hash,
            bool_or(s.row_type = 'absent') AS absent,
-           count(*) FILTER (WHERE s.row_type NOT IN ('absent', 'unread')) AS grant_count,
+           count(*) FILTER (WHERE s.row_type NOT IN (" + NotGrants + @")) AS grant_count,
            array_agg(s.database_name ORDER BY s.database_name) FILTER (WHERE s.row_type = 'unread') AS unread_names,
            array_agg(s.permission_state ORDER BY s.database_name) FILTER (WHERE s.row_type = 'unread') AS unread_states
     FROM collect.agent_permission_snapshots AS s
@@ -155,10 +158,10 @@ JOIN collect.agent_permission_snapshots AS s
   ON  s.server_id = n.server_id
   AND s.identity_id = n.identity_id
   AND s.collection_time = n.collection_time
-WHERE s.row_type NOT IN ('absent', 'unread')
+WHERE s.row_type NOT IN (" + NotGrants + @")
 ORDER BY (s.object_name IN ('sysadmin', 'db_owner') OR s.permission_name = 'CONTROL SERVER') DESC,
          CASE s.row_type
-             WHEN 'principal' THEN 0 WHEN 'login_enabled' THEN 0 WHEN 'server_role' THEN 1 WHEN 'server_permission' THEN 2
+             WHEN 'principal' THEN 0 WHEN 'login_name' THEN 0 WHEN 'login_enabled' THEN 0 WHEN 'server_role' THEN 1 WHEN 'server_permission' THEN 2
              WHEN 'database_role' THEN 3 WHEN 'database_user' THEN 4 ELSE 5
          END,
          s.server_id, s.identity_id, s.database_name, s.schema_name, s.object_name, s.column_name, s.permission_name, s.permission_state
