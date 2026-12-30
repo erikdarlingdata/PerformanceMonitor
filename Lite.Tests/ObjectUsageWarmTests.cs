@@ -67,19 +67,26 @@ public sealed class ObjectUsageWarmTests : IClassFixture<SharedDuckDbFixture>, I
         for (var i = 0; i < count; i++)
         {
             var collected = _interval.AddMinutes(10 * (i + 1));
-            using var readLock = _duckDb.AcquireReadLock();
-            using var connection = _duckDb.CreateConnection();
-            await connection.OpenAsync(TestContext.Current.CancellationToken);
-            using var cmd = connection.CreateCommand();
-            cmd.CommandText = @"INSERT INTO query_store_stats
-                (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
-                 execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text)
-                VALUES ($1,$2,$3,$4,$5,$6,1,'Regular','Adhoc',$7,$8,$9,$10,$10,$11)";
-            void P(object? v) => cmd.Parameters.Add(new DuckDBParameter { Value = v ?? DBNull.Value });
-            P(_nextId--); P(collected); P(_serverId); P(ServerName); P(Database); P(firstQueryId + i); P(4 + i); P(collected); P(801); P(_interval);
-            P($"SELECT * FROM dbo.vWarm{firstQueryId + i}_{_tag} WHERE a = 1");
-            await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            await InsertStatementAsync(firstQueryId + i, collected, _interval, executions: 4 + i);
         }
+    }
+
+    private string TextOf(int queryId) => $"SELECT * FROM dbo.vWarm{queryId}_{_tag} WHERE a = 1";
+
+    private async Task InsertStatementAsync(int queryId, DateTime collected, DateTime intervalStart, int executions = 1)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"INSERT INTO query_store_stats
+            (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
+             execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text)
+            VALUES ($1,$2,$3,$4,$5,$6,1,'Regular','Adhoc',$7,$8,$9,$10,$10,$11)";
+        void P(object? v) => cmd.Parameters.Add(new DuckDBParameter { Value = v ?? DBNull.Value });
+        P(_nextId--); P(collected); P(_serverId); P(ServerName); P(Database); P(queryId); P(executions); P(collected); P(801); P(intervalStart);
+        P(TextOf(queryId));
+        await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     private async Task<JsonElement> CallAsync(QueryTextScanCache scans) =>
@@ -194,6 +201,125 @@ public sealed class ObjectUsageWarmTests : IClassFixture<SharedDuckDbFixture>, I
             _serverId, DateTime.UtcNow.AddDays(-McpObjectUsageTools.MaxDaysBack), TimeSpan.FromMinutes(5), kept, stop.Token));
 
         Assert.Equal(0, kept.Scans);
+    }
+
+    [Fact]
+    public async Task AWriter_GetsTheLockBetweenTwoSlices_AndTheNextSliceReadsWhatItWrote()
+    {
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var older = now - LocalDataService.ObjectUsageWarmSlice - TimeSpan.FromDays(1);
+        await InsertStatementAsync(1001, now.AddHours(-1), now.AddHours(-1));
+        await InsertStatementAsync(1002, older, older);
+        var slices = 0;
+        var service = new LocalDataService(_duckDb)
+        {
+            WarmSliceReadForTests = async (_, held) =>
+            {
+                if (++slices > 1)
+                {
+                    return held;
+                }
+
+                using (_duckDb.AcquireWriteLock(TimeSpan.FromSeconds(5)))
+                {
+                }
+
+                await InsertStatementAsync(1003, older, older);
+                return held;
+            },
+        };
+
+        var warm = await service.WarmObjectUsageParseCacheAsync(
+            _serverId, now.AddDays(-McpObjectUsageTools.MaxDaysBack), TimeSpan.FromMinutes(5), new QueryTextScanCache(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, warm.Texts);
+        Assert.Equal(3, warm.Parsed);
+    }
+
+    [Fact]
+    public async Task AQueryInSeveralSlices_CountsAndParsesOnce_AndBothEndsOfTheRangeAreRead()
+    {
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var windowStart = now.AddDays(-McpObjectUsageTools.MaxDaysBack);
+        for (var i = 0; i < 3; i++)
+        {
+            var collected = now.AddHours(-1) - (i * LocalDataService.ObjectUsageWarmSlice);
+            await InsertStatementAsync(1001, collected, collected);
+        }
+
+        await InsertStatementAsync(1002, now.AddMinutes(10), now);
+        await InsertStatementAsync(1003, windowStart.AddHours(-23), windowStart.AddHours(1));
+        await InsertStatementAsync(1004, windowStart.AddHours(-25), windowStart.AddHours(1));
+        var kept = new QueryTextScanCache();
+
+        var warm = await _dataService.WarmObjectUsageParseCacheAsync(
+            _serverId, windowStart, TimeSpan.FromMinutes(5), kept, TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, warm.Texts);
+        Assert.Equal(3, warm.Parsed);
+        Assert.False(warm.StoppedByBudget);
+        Assert.False(warm.StoppedByCharCap);
+
+        foreach (var found in new[] { 1001, 1002, 1003 })
+        {
+            kept.GetOrScan(TextOf(found));
+        }
+
+        Assert.Equal(3, kept.Scans);
+    }
+
+    [Fact]
+    public async Task TheSizeCap_StopsTheReading_SoNoOlderSliceIsRead()
+    {
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        for (var i = 0; i < 3; i++)
+        {
+            var collected = now.AddHours(-1) - (i * LocalDataService.ObjectUsageWarmSlice);
+            await InsertStatementAsync(1001 + i, collected, collected);
+        }
+
+        var slices = 0;
+        var service = new LocalDataService(_duckDb)
+        {
+            ObjectUsageWarmMaxChars = TextOf(1001).Length + 1,
+            WarmSliceReadForTests = (_, held) =>
+            {
+                slices++;
+                return Task.FromResult(held);
+            },
+        };
+
+        var warm = await service.WarmObjectUsageParseCacheAsync(
+            _serverId, now.AddDays(-McpObjectUsageTools.MaxDaysBack), TimeSpan.FromMinutes(5), new QueryTextScanCache(), TestContext.Current.CancellationToken);
+
+        Assert.True(warm.StoppedByCharCap);
+        Assert.Equal(1, warm.Texts);
+        Assert.Equal(1, warm.Parsed);
+        Assert.Equal(2, slices);
+    }
+
+    [Fact]
+    public async Task ASlice_GrowsAfterAShortHold_AndShrinksAfterALongOne_DownToADay()
+    {
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var windowStart = now.AddDays(-McpObjectUsageTools.MaxDaysBack);
+        await InsertStatementAsync(1001, windowStart.AddHours(-23), windowStart.AddHours(1));
+        var holds = new Queue<double>([2.5, 2.5, 2.5, 2.5, 0.5, 1.5]);
+        var days = new List<double>();
+        var service = new LocalDataService(_duckDb)
+        {
+            WarmSliceReadForTests = (slice, _) =>
+            {
+                days.Add(slice.TotalDays);
+                return Task.FromResult(TimeSpan.FromSeconds(holds.TryDequeue(out var held) ? held : 0.5));
+            },
+        };
+
+        var warm = await service.WarmObjectUsageParseCacheAsync(
+            _serverId, windowStart, TimeSpan.FromMinutes(5), new QueryTextScanCache(), TestContext.Current.CancellationToken);
+
+        Assert.Equal([7, 3.5, 1.75, 1, 1, 2, 2, 4, 8], days.Take(9));
+        Assert.Equal(1, warm.Texts);
     }
 
     /// <summary>The service's log lines, kept by level.</summary>

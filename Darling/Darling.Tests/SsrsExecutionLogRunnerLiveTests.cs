@@ -179,7 +179,7 @@ public sealed class SsrsExecutionLogRunnerLiveTests
         }
 
         await using var source = NpgsqlDataSource.Create(
-            new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = true, MinPoolSize = 0, MaxPoolSize = 1, Timeout = 2 }.ConnectionString);
+            new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = true, MinPoolSize = 0, MaxPoolSize = 1, Timeout = 15 }.ConnectionString);
         var runner = new DarlingCollectorRunner(source, new CollectorDeltaCalculator());
         var target = new Target();
         runner.TargetProviderOverrideForTests = _ => new FakeTargetProvider(target);

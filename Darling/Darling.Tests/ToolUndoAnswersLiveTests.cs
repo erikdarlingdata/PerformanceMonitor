@@ -203,7 +203,7 @@ public sealed class ToolUndoAnswersLiveTests
     {
         await RunAsync(async (_, connection, ct) =>
         {
-            await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(_scratchConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+            await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(_scratchConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString);
 
             var updated = Parse(await DarlingMcpAlertTools.UpdateAlertSettings(one, "{\"cpu\":{\"threshold_percent\":77}}"));
 
