@@ -1587,6 +1587,35 @@ VALUES ($1, $2, $3, 'StripGridServer', 'TestDb', 1, 1, 'Regular', $2, 1, 1000, 2
         Assert.Equal(new[] { (1, 4) }, ((TimeRangeSlicerControl)tab.FindName("QueryStoreSlicer")).DrawnRuns); // the store holds no run, so the last row ends it
     });
 
+    /// <summary>#14126: another range takes the banner of a grid with its rows. A chart keeps its lines, so its banner stays.</summary>
+    [Theory]
+    [InlineData("QueryStatsGrid", "QueryStatsWindowTruncatedBanner", true)]
+    [InlineData("SchedulerIssuesGrid", "SchedulerIssuesWindowTruncatedBanner", true)]
+    [InlineData("DeadlockGrid", "LockWaitTrendTruncationBanner", false)]
+    [InlineData("LatchStatsGrid", "LatchStatsWindowTruncatedBanner", false)]
+    public async Task AnotherRange_TakesTheBannerOfTheGrid(string gridName, string bannerName, bool goes) => await WithTabAsync(tab =>
+    {
+        var show = typeof(ServerTab).GetMethod("ShowPickedChoice", Private)!;
+        var grid = (DataGrid)tab.FindName(gridName);
+        var banner = (TextBlock)tab.FindName(bannerName);
+        for (var node = LogicalTreeHelper.GetParent(grid); node is not null; node = LogicalTreeHelper.GetParent(node))
+        {
+            if (node is TabItem page) page.IsSelected = true;
+        }
+
+        show.Invoke(tab, null);
+        grid.ItemsSource = new[] { new object() };
+        banner.Visibility = Visibility.Visible;
+
+        show.Invoke(tab, null);
+        Assert.Equal(Visibility.Visible, banner.Visibility); // the same range keeps both
+
+        tab.SetTimeRange(TimeRangeSpec.FixedRange(Day, Day.AddDays(1)));
+        show.Invoke(tab, null);
+        Assert.Equal((true, goes ? Visibility.Collapsed : Visibility.Visible), (EmptyState.IsShowingLoading(grid), banner.Visibility));
+        return Task.CompletedTask;
+    });
+
     private async Task WithTabAsync(Func<ServerTab, Task> body)
     {
         await _duckDb.InitializeFromTemplateAsync();
