@@ -336,3 +336,4 @@
 {"run_id":52798812236,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/317-notes-facts","head_sha":"98f25695ea7f59f299ba90b97f4d983ad559b67d","pr":14142,"fork":false,"conclusion":"success","created_at":"2026-12-30T17:07:16Z","finished_at":"2026-12-30T17:08:07Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":52798812236,"attempt":1,"created_at":"2026-12-30T17:07:16Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":52797813467,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"0aa9354bef80763de3758201810a5e4e833ede85","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-30T17:01:52Z","finished_at":"2026-12-30T17:10:13Z","failed_jobs":[],"failed":[],"logs":"none"}
+{"kind":"classes","run_id":52797813467,"attempt":1,"created_at":"2026-12-30T17:01:52Z","classes_ran":null,"skipped_artifacts":0}
