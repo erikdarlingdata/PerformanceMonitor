@@ -213,11 +213,11 @@ public sealed class ObjectUsageWarmTests : IClassFixture<SharedDuckDbFixture>, I
         var slices = 0;
         var service = new LocalDataService(_duckDb)
         {
-            WarmSliceReadForTests = async () =>
+            WarmSliceReadForTests = async (_, held) =>
             {
                 if (++slices > 1)
                 {
-                    return;
+                    return held;
                 }
 
                 using (_duckDb.AcquireWriteLock(TimeSpan.FromSeconds(5)))
@@ -225,6 +225,7 @@ public sealed class ObjectUsageWarmTests : IClassFixture<SharedDuckDbFixture>, I
                 }
 
                 await InsertStatementAsync(1003, older, older);
+                return held;
             },
         };
 
@@ -281,10 +282,10 @@ public sealed class ObjectUsageWarmTests : IClassFixture<SharedDuckDbFixture>, I
         var service = new LocalDataService(_duckDb)
         {
             ObjectUsageWarmMaxChars = TextOf(1001).Length + 1,
-            WarmSliceReadForTests = () =>
+            WarmSliceReadForTests = (_, held) =>
             {
                 slices++;
-                return Task.CompletedTask;
+                return Task.FromResult(held);
             },
         };
 
@@ -295,6 +296,30 @@ public sealed class ObjectUsageWarmTests : IClassFixture<SharedDuckDbFixture>, I
         Assert.Equal(1, warm.Texts);
         Assert.Equal(1, warm.Parsed);
         Assert.Equal(2, slices);
+    }
+
+    [Fact]
+    public async Task ASlice_GrowsAfterAShortHold_AndShrinksAfterALongOne_DownToADay()
+    {
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var windowStart = now.AddDays(-McpObjectUsageTools.MaxDaysBack);
+        await InsertStatementAsync(1001, windowStart.AddHours(-23), windowStart.AddHours(1));
+        var holds = new Queue<double>([2.5, 2.5, 2.5, 2.5, 0.5, 1.5]);
+        var days = new List<double>();
+        var service = new LocalDataService(_duckDb)
+        {
+            WarmSliceReadForTests = (slice, _) =>
+            {
+                days.Add(slice.TotalDays);
+                return Task.FromResult(TimeSpan.FromSeconds(holds.TryDequeue(out var held) ? held : 0.5));
+            },
+        };
+
+        var warm = await service.WarmObjectUsageParseCacheAsync(
+            _serverId, windowStart, TimeSpan.FromMinutes(5), new QueryTextScanCache(), TestContext.Current.CancellationToken);
+
+        Assert.Equal([7, 3.5, 1.75, 1, 1, 2, 2, 4, 8], days.Take(9));
+        Assert.Equal(1, warm.Texts);
     }
 
     /// <summary>The service's log lines, kept by level.</summary>

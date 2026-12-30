@@ -25,12 +25,26 @@ public partial class LocalDataService
     /// more text than that keeps the rest for the first reader instead of holding it all in memory here (#9885).</summary>
     internal long ObjectUsageWarmMaxChars { get; init; } = 32_000_000;
 
-    /// <summary>The span of <c>collection_time</c> one warm statement reads under the read lock (#14146). Every statement opens each
-    /// archive file, so a shorter slice costs more in total.</summary>
+    /// <summary>The span of <c>collection_time</c> the first warm statement reads under the read lock (#14146); <see cref="NextWarmSlice"/>
+    /// sets the later ones.</summary>
     internal static readonly TimeSpan ObjectUsageWarmSlice = TimeSpan.FromDays(7);
 
-    /// <summary>Test seam (#14146): runs after a slice's read lock is released and before its texts are parsed. Production leaves it null.</summary>
-    internal Func<Task>? WarmSliceReadForTests { get; init; }
+    /// <summary>Test seam (#14146): runs after a slice's read lock is released and before its texts are parsed. It gets the slice's length
+    /// and the time the lock was held, and returns the time to count as held. Production leaves it null.</summary>
+    internal Func<TimeSpan, TimeSpan, Task<TimeSpan>>? WarmSliceReadForTests { get; init; }
+
+    /// <summary>The next slice's length. Every statement opens each archive file, so short slices cost more in total: a slice read in
+    /// under a second doubles, one over two seconds halves, down to a day.</summary>
+    private static TimeSpan NextWarmSlice(TimeSpan slice, TimeSpan held)
+    {
+        if (held < TimeSpan.FromSeconds(1))
+        {
+            return slice * 2;
+        }
+
+        var shorter = slice / 2;
+        return held <= TimeSpan.FromSeconds(2) ? slice : shorter > TimeSpan.FromDays(1) ? shorter : TimeSpan.FromDays(1);
+    }
 
     /// <summary>
     /// The statement texts one server collected in one slice of the window, one per (database, query), newest first (#9885).
@@ -79,7 +93,8 @@ ORDER BY
         var oldest = window.AddDays(-1);
         /* The newest slice is open at the top: a server's clock can run ahead of this machine's. */
         var until = DateTime.SpecifyKind(DateTime.MaxValue.Date, DateTimeKind.Unspecified);
-        var from = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) - ObjectUsageWarmSlice;
+        var slice = ObjectUsageWarmSlice;
+        var from = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) - slice;
         while (true)
         {
             if (from < oldest)
@@ -88,9 +103,11 @@ ORDER BY
             }
 
             var texts = new List<string>();
+            long lockedAt;
             using (var connection = await OpenConnectionAsync(timer: null, cancellationToken))
             using (var command = connection.CreateCommand())
             {
+                lockedAt = Stopwatch.GetTimestamp();
                 /* The wait for the lock counts: a slice whose texts nothing would parse is not read. */
                 if (!firstSlice && Stopwatch.GetElapsedTime(started) >= budget)
                 {
@@ -130,9 +147,10 @@ ORDER BY
                 }
             }
 
+            var held = Stopwatch.GetElapsedTime(lockedAt);
             if (WarmSliceReadForTests is { } sliceRead)
             {
-                await sliceRead();
+                held = await sliceRead(slice, held);
             }
 
             var scansBefore = cache.Scans;
@@ -156,7 +174,8 @@ ORDER BY
 
             firstSlice = false;
             until = from;
-            from = until - ObjectUsageWarmSlice;
+            slice = NextWarmSlice(slice, held);
+            from = until - slice;
             await _duckDb.YieldToPollingWriterAsync(cancellationToken);
         }
 
