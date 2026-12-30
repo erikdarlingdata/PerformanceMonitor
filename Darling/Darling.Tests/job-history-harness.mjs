@@ -97,7 +97,7 @@ globalThis.document = withDocumentListeners({
 
 const fetches = [];
 let historyBody = "{}";
-const serversBody = JSON.stringify({ servers: [{ server_name: "srv-a", display_name: "Server A", engine_kind: "sqlserver" }, { server_name: "srv-b" }, { server_name: "pg-c", engine_kind: "postgres" }, { server_name: "pg-d", engine_kind: "aurora-postgres" }] });
+let serversBody = JSON.stringify({ servers: [{ server_name: "srv-a", display_name: "Server A", engine_kind: "sqlserver" }, { server_name: "srv-b" }, { server_name: "pg-c", engine_kind: "postgres" }, { server_name: "pg-d", engine_kind: "aurora-postgres" }] });
 globalThis.fetch = async (url, init) => {
   fetches.push({ url: String(url), signal: init && init.signal ? true : false });
   const body = String(url).includes("/api/read/list_servers") ? serversBody : historyBody;
@@ -437,6 +437,14 @@ try {
   // Back to the fleet: the pick is not carried over, and the union is offered again.
   await pickServer("", run);
   out.categoryChoices = { fleet: fleetCats, noRuns: noRunsCats, oneServer: oneServerCats, pickedSent, backToFleet: catOptions(), fleetCategorySent: historyCalls().pop().q.category || null };
+
+  /* #14104: two servers with one display name. */
+  serversBody = JSON.stringify({ servers: [{ server_name: "sql-a", display_name: "Orders", engine_kind: "sqlserver" }, { server_name: "sql-b", display_name: "Orders", engine_kind: "sqlserver" }] });
+  const twins = new FakeNode("div");
+  twins.isRoot = true;
+  renderJobHistory(twins);
+  await settle();
+  out.sameName = byLabel(twins, "Server").children.filter((o) => o.attrs.value.startsWith("sql-")).map((o) => o.textContent);
 
   out.columns = JOB_HISTORY_COLUMNS.map((c) => c.label);
   console.log(JSON.stringify(out));
