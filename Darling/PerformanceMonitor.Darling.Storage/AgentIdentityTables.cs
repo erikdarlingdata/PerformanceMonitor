@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS collect.agent_alert_marks (
 public sealed record MarkedAgentIdentity(AgentIdentity Identity, int? ServerId, string MarkedBy, DateTime MarkedAtUtc, string? Note);
 
 /// <summary>A login whose sampled sessions carry an agent-like program name.</summary>
-public sealed record SuggestedAgentLogin(string LoginName, string ProgramName, DateTime LastSeenUtc);
+public sealed record SuggestedAgentLogin(string LoginName, string ProgramName, DateTime LastSeenUtc, string? DatabaseName);
 
 /// <summary>Reads and writes the agent identity marks (#14039).</summary>
 public static class AgentIdentityStore
@@ -273,7 +273,7 @@ marked AS MATERIALIZED
               AND   n.identity_id = h.identity_id
           )
 )
-SELECT DISTINCT ON (q.login_name) q.login_name, q.program_name, q.collection_time
+SELECT DISTINCT ON (q.login_name) q.login_name, q.program_name, q.collection_time, NULLIF(q.database_name, '')
 FROM collect.query_snapshots AS q
 WHERE q.server_id = $1
 AND   q.collection_time > $2
@@ -311,7 +311,8 @@ LIMIT 200");
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            logins.Add(new SuggestedAgentLogin(reader.GetString(0), reader.GetString(1), DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc)));
+            logins.Add(new SuggestedAgentLogin(reader.GetString(0), reader.GetString(1), DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc),
+                reader.IsDBNull(3) ? null : reader.GetString(3)));
         }
 
         return logins;

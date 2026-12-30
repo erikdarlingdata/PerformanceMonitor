@@ -396,8 +396,8 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
     [Fact]
     public Task AMarkedContainedUser_DoesNotHideTheUserOfThatName_InAnotherDatabase() => RunAsync(async (store, connection, ct) =>
     {
-        async Task<IEnumerable<string>> SuggestedAsync(DateTime since) =>
-            (await AgentIdentityStore.SuggestAsync(store, ServerId, since, 30, ct)).Select(static l => l.LoginName);
+        async Task<IEnumerable<(string, string?)>> SuggestedAsync(DateTime since) =>
+            (await AgentIdentityStore.SuggestAsync(store, ServerId, since, 30, ct)).Select(static l => (l.LoginName, l.DatabaseName));
 
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO collect.agent_alert_marks (server_id, mark_key, alerted_at) VALUES ($1, 'baseline', $2)", ServerId, DateTime.SpecifyKind(Start.AddDays(-2), DateTimeKind.Unspecified));
@@ -412,12 +412,14 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         Assert.Empty(await PassAsync(harness, evaluator, store, Start.AddMinutes(5), ct));
 
         await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(6), ct, "second_db");
-        Assert.Equal(["agent_user"], await SuggestedAsync(Start));
-        Assert.Contains("agent_user", Assert.Single(await PassAsync(harness, evaluator, store, Start.AddMinutes(10), ct)).DetailText, StringComparison.Ordinal);
+        Assert.Equal([("agent_user", "second_db")], await SuggestedAsync(Start));
+        var fired = Assert.Single(await PassAsync(harness, evaluator, store, Start.AddMinutes(10), ct));
+        Assert.Contains("agent_user", fired.DetailText, StringComparison.Ordinal);
+        Assert.Contains("New login in database second_db with", fired.DetailText, StringComparison.Ordinal);
 
         /* A sample that names no database matches no contained user. */
         await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(20), ct);
-        Assert.Equal(["agent_user"], await SuggestedAsync(Start.AddMinutes(15)));
+        Assert.Equal([("agent_user", null)], await SuggestedAsync(Start.AddMinutes(15)));
 
         /* The marked user is dropped, so a later user of its name in the same database is another one. */
         await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(50), ct, "first_db");
@@ -425,7 +427,7 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
             new AgentGrant(AgentGrant.Absent), new AgentGrant(AgentGrant.NoDatabaseUser, "first_db"), new AgentGrant(AgentGrant.NoDatabaseUser, "second_db"));
         Assert.Empty(await SuggestedAsync(Start.AddMinutes(45)));
         await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddHours(2), ct, "first_db");
-        Assert.Equal(["agent_user"], await SuggestedAsync(Start.AddMinutes(45)));
+        Assert.Equal([("agent_user", "first_db")], await SuggestedAsync(Start.AddMinutes(45)));
     });
 
     [Fact]

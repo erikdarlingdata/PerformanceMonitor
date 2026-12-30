@@ -239,7 +239,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return new([], []);
         }
 
-        var lines = logins.Select(static l => new AgentAlertLine(l.LoginName, $"New login with an agent-like program name: {ReportFailureAlert.Display(l.ProgramName)}. It is not marked."))
+        var lines = logins.Select(static l => new AgentAlertLine(
+                l.LoginName,
+                $"New login{(l.DatabaseName is null ? "" : $" in database {ReportFailureAlert.Display(l.DatabaseName)}")} with an agent-like program name: {ReportFailureAlert.Display(l.ProgramName)}. It is not marked."))
             .ToList();
         return new(lines, keys);
     }
