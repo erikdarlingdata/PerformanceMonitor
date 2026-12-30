@@ -412,8 +412,7 @@ public sealed class MuteRulesBehaviourTests
         {
             var texts = r.GetProperty(list).EnumerateArray().Select(e => e.GetString()!).ToArray();
             Assert.Equal(3, texts.Length);
-            Assert.Contains("Sales Reporting", texts[0]);
-            Assert.Contains("sql-a.example.com", texts[0]);
+            Assert.Contains("Sales Reporting (sql-a.example.com)", texts[0]);
             Assert.DoesNotContain("sql-b.example.com", texts[0]);
             Assert.Contains("Billing", texts[1]);
             Assert.DoesNotContain("example.com", texts[1]);

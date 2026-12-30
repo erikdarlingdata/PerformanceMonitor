@@ -141,6 +141,7 @@ globalThis.fetch = async (url, init) => {
     const body = wanted && all ? { ...all, changes: all.changes.filter((c) => String(c.request_id).toLowerCase() === wanted.toLowerCase()) } : all;
     return { status: 200, ok: true, text: async () => JSON.stringify(body) };
   }
+  if (u.split("?")[0] === "/api/admin/servers") return { status: 200, ok: true, text: async () => JSON.stringify({ servers: bodies.fleet.cards }) };
   if (u.split("?")[0] === "/api/fleet") return { status: 200, ok: true, text: async () => JSON.stringify(bodies.fleet) };
   const tool = u.split("/api/read/")[1].split("?")[0];
   if (tool === "get_investigation_reports" && detailGate) {

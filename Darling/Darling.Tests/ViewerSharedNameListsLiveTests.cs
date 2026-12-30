@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -72,7 +73,9 @@ public sealed class ViewerSharedNameListsLiveTests
         await viewer.GetManagedServersAsync(ct);
         await viewer.InsertMuteRuleAsync(Rule("only-b", 8, "Sales Reporting"), ct);
         await viewer.InsertMuteRuleAsync(Rule("both", null, "Sales Reporting"), ct);
-        await viewer.InsertMuteRuleAsync(Rule("billing", 9, "Billing"), ct);
+        var nightly = Rule("billing", 9, "Billing");
+        (nightly.RecurStartTime, nightly.RecurEndTime, nightly.RecurTimeZone) = (new TimeOnly(22, 0), new TimeOnly(2, 0), "UTC");
+        await viewer.InsertMuteRuleAsync(nightly, ct);
 
         StaTestThread.Run(() => WithThemeAsync(async () =>
         {
@@ -91,7 +94,14 @@ public sealed class ViewerSharedNameListsLiveTests
                     new Dictionary<string, string> { ["only-b"] = SalesB, ["both"] = "Sales Reporting", ["billing"] = "Billing" }, shown);
                 var matches = grid.Items.Cast<object>().ToDictionary(row => Cell(row, "Reason"), row => Cell(row, "Matches"));
                 Assert.Contains(SalesB, matches["only-b"], StringComparison.Ordinal);
+                Assert.DoesNotContain("#", matches["only-b"], StringComparison.Ordinal);
                 Assert.DoesNotContain("sql-", matches["both"], StringComparison.Ordinal);
+
+                /* A click on a header sorts by the column's sort path. */
+                var schedule = grid.Columns.Single(c => (string)c.Header == "Schedule").SortMemberPath;
+                grid.Items.SortDescriptions.Add(new SortDescription(schedule, ListSortDirection.Descending));
+                grid.UpdateLayout();
+                Assert.Equal("billing", Cell(grid.Items[0], "Reason"));
             }
             finally
             {

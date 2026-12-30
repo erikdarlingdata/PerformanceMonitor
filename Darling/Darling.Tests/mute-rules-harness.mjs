@@ -257,7 +257,7 @@ const scenarios = {
     const fleet = [["sql-a.example.com", "Sales Reporting"], ["sql-b.example.com", "Sales Reporting"], ["sql-c.example.com", "Billing"]]
       .map(([server_name, display_name], i) => ({ server_id: i + 1, server_name, display_name }));
     const rule = (server_id, server_name) => ({ id: "r" + server_id, server_id, server_name, enabled: true,
-      match_summary: "on " + server_name + (server_id == null ? "" : " (#" + server_id + ")") });
+      match_summary: "High CPU, on " + server_name + ", db≈Orders" });
     const asked = [];
     windowStub.confirm = (text) => { asked.push(text); return false; };
     Object.assign(context, {

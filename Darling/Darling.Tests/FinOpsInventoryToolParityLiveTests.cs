@@ -199,6 +199,16 @@ public sealed class FinOpsInventoryToolParityLiveTests
         using var doc = JsonDocument.Parse(await DarlingMcpFinOpsInventoryTools.GetFinOpsInventory(postgres, "server_inventory", 50, cancellationToken: ct));
         var names = doc.RootElement.GetProperty("servers").EnumerateArray().Select(s => s.GetProperty("server").GetString()).ToArray();
         Assert.Equal(new[] { "Billing", Alpha, Beta }, names);
+
+        /* A third server whose own name is the first one's connection key. */
+        using (var c = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await c.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE collect.servers SET display_name = $1 WHERE server_name = $2", Alpha, Gamma);
+        }
+
+        using var clash = JsonDocument.Parse(await DarlingMcpFinOpsInventoryTools.GetFinOpsInventory(postgres, "server_inventory", 50, cancellationToken: ct));
+        Assert.Equal(new[] { Alpha, Gamma, Beta }, clash.RootElement.GetProperty("servers").EnumerateArray().Select(s => s.GetProperty("server").GetString()));
     }
 
     [Fact]

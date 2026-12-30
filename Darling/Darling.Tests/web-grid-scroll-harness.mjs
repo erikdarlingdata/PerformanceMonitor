@@ -231,6 +231,16 @@ const scenarios = {
     const rows = page.querySelectorAll(".sweep-row");
     out.detailIsB = detailText() === "Sweep at " + localTime(sweeps[1].swept_at);
     out.activeIsB = rows.length === 2 && !rows[0].className.includes("active") && rows[1].className.includes("active");
+
+    held.length = 0;
+    hold = true;
+    rows[0].fire("click"); // the reader picks A, then B before A's answer is in
+    hold = false;
+    rows[1].fire("click");
+    await flush();
+    held.forEach((release) => release());
+    await flush();
+    out.lateAnswerIsDropped = detailText() === "Sweep at " + localTime(sweeps[1].swept_at);
   },
   /* #7393: the shipped FinOps page (pages/finops.js) on its Locking & Contention tab over stubbed reads. A poll builds the next page while
      the old one stays on screen, so the page on screen must keep its signal, its reads and its Escape key for as long as it is on screen;

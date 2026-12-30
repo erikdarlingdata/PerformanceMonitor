@@ -82,12 +82,11 @@ public sealed class WebServerActionsBehaviourTests
 
     /// <summary>#14157: the labels come from the sidebar's fleet answer, or from one fleet read when the sidebar has none yet.</summary>
     [Fact]
-    public void TheNamesForRows_AreTheSame_WithAndWithoutASidebarRead()
+    public void TheNamesForRows_CountADisabledServer_AndFallBackToTheFleet()
     {
         var names = Run("namesForRows");
-        Assert.Equal(SharedLabels, Texts(names.GetProperty("beforeSidebar")));
-        Assert.Equal(SharedLabels, Texts(names.GetProperty("afterSidebar")));
-        Assert.Equal((1, 1), (names.GetProperty("readsBefore").GetInt32(), names.GetProperty("fleetReads").GetInt32()));
+        Assert.Equal(SharedLabels, Texts(names.GetProperty("withADisabledServer")));
+        Assert.Equal(SharedLabels, Texts(names.GetProperty("fromTheFleet")));
     }
 
     /// <summary>#14040: the Agent Identities tab tells a missing capture and an unread scope apart from holding nothing, says what is cut, and reads the picked server.</summary>

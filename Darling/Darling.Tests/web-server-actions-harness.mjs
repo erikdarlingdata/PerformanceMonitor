@@ -242,7 +242,8 @@ try {
     await Promise.all(select.listeners.change.map((fn) => fn({})));
     out.picked = { ...globalThis.emptyTexts };
   };
-  /* #14157: two servers share a display name. What each tab shows for them, and the text of its confirm step. */
+  /* #14157: two servers share a display name, and the second one is disabled, so the fleet read leaves it out. What each tab shows for them,
+     and the text of its confirm step. */
   const cards = [
     { server_id: 1, server_name: "sql-a.example.com", display_name: "Sales Reporting" },
     { server_id: 2, server_name: "sql-b.example.com", display_name: "Sales Reporting" },
@@ -250,13 +251,11 @@ try {
   ];
   const perServer = (more) => cards.map((c, i) => ({ server_id: c.server_id, server_name: c.display_name, ...more(i) }));
   const answers = (byPath) => {
-    out.fleetReads = 0;
     globalThis.fetch = async (url, init) => {
       const u = String(url);
-      if (u.includes("/api/fleet")) out.fleetReads++;
       if (init && init.method === "PUT") out.putUrl = u.slice(u.indexOf("/api/"));
       const path = Object.keys(byPath).find((p) => u.includes(p));
-      return { status: 200, ok: true, text: async () => JSON.stringify(path ? byPath[path] : { cards }), headers: { get: () => "application/json" } };
+      return { status: 200, ok: true, text: async () => JSON.stringify(path ? byPath[path] : u.includes("/api/admin/servers") ? { servers: cards } : { cards: cards.filter((c) => c.server_id !== 2) }), headers: { get: () => "application/json" } };
     };
   };
   const shown = (...tables) => { out.shown = Object.fromEntries(tables.map((t) => [t, globalThis.drawn[t].map((r) => r.server)])); };
@@ -300,14 +299,12 @@ try {
     shown("identities", "grants", "changes", "alerts", "activity");
   };
   scenarios.namesForRows = async () => {
-    answers({});
-    const load = (name) => import(pathToFileURL(path.join(scratch, name)).href);
-    const { serverNamesForRows } = await load("server-names.js");
+    const { serverNamesForRows } = await import(pathToFileURL(path.join(scratch, "server-names.js")).href);
     const labels = async () => { const nameOf = await serverNamesForRows(); return cards.map((c) => nameOf(c.server_id, c.display_name)); };
-    out.beforeSidebar = await labels();
-    out.readsBefore = out.fleetReads;
-    (await load("server-order.js")).rememberFleet(cards, null);
-    out.afterSidebar = await labels();
+    answers({});
+    out.withADisabledServer = await labels();
+    answers({ "/api/admin/servers": {}, "/api/fleet": { cards } });
+    out.fromTheFleet = await labels();
   };
   await scenarios[scenario]();
   console.log(JSON.stringify(out));
