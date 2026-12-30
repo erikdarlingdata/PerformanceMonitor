@@ -440,7 +440,7 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
             var before = await runner.GetCollectorStateAsync(listener.ServerId, AgentActivityCollector.Instance.Name, ct);
             var unreadable = (isPeerRead ? direct : listener).ServerId;
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.collector_state RENAME TO collector_state_kept");
-            await DarlingMcpTestData.ExecAsync(connection, ct, $@"
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
 CREATE FUNCTION collect.refuse_state() RETURNS text LANGUAGE plpgsql VOLATILE AS $f$ BEGIN RAISE EXCEPTION 'refused'; END $f$");
             await DarlingMcpTestData.ExecAsync(connection, ct, $@"
 CREATE VIEW collect.collector_state AS
