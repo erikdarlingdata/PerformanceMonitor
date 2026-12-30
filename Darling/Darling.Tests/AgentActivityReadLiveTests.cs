@@ -327,6 +327,47 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
         Assert.Empty((await StoredAsync())[AgentActivityCollector.InstanceStateKey]);
     });
 
+    /// <summary>#14115: the stored name of a listener registration can be another replica than the one the drop reaches.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ADropOfAListenerWithNoMark_LeavesTheSessionOfTheReplicaItReached(bool isRemoved) => RunAsync(async (store, connection, ct) =>
+    {
+        var listener = new MonitoredServer { Name = "listener", Host = "agent-listener", ReadOnlyIntent = true };
+        var direct = new MonitoredServer { Name = "direct", Host = "agent-direct" };
+        var runtime = new ServerRuntime
+        {
+            Config = listener, ConnectionString = MonitoredServerConnection.BuildConnectionString(listener), Target = new CollectorTargetInfo(),
+            StorageName = listener.StorageName, ServerId = listener.ServerId,
+        };
+        var runner = new DarlingCollectorRunner(
+            store, new CollectorDeltaCalculator(), databaseScope: (_, _) => new List<string>(), separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
+        var connections = new DropConnections { Reached = "SQL-B" };
+        runner.AttentionSessionDropForTests = (_, _, _) => Task.CompletedTask;
+        runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
+        var registry = new MonitoredServerRegistryState();
+        registry.Publish(isRemoved ? [direct] : [listener, direct]);
+        var worker = WorkerFor(registry, store);
+        worker.ScheduleOverridesForTest = [new(listener.ServerId, AgentActivityCollector.Instance.Name, null, null, Enabled: false)];
+        await AgentIdentityStore.MarkAsync(store, direct.ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        Task StampAsync(MonitoredServer server, string collector, string key, string name) => runner.SaveCollectorStateAsync(
+            server.ServerId, collector, new Dictionary<string, string> { [key] = ServerEpoch.Serialize(new(new DateTime(2030, 1, 1), name)) }, ct);
+        Task DropAsync() => isRemoved
+            ? worker.DropRemovedServerSessionsAsync([new(listener, runtime, LongQueryTraceApplied: false)], runner, ct)
+            : worker.DropAgentActivitySessionWhenOffAsync(new DarlingWorker.ServerLoopState { Config = listener, Runtime = runtime }, runner, Now, ct);
+        await StampAsync(listener, ServerEpoch.IdentityCarrierCollectors[0], ServerEpoch.IdentityStateKey, "SQL-A");
+        await StampAsync(direct, ServerEpoch.IdentityCarrierCollectors[0], ServerEpoch.IdentityStateKey, "SQL-B");
+
+        await DropAsync();
+        Assert.Empty(connections.Drops);
+
+        /* The stamp of its own run is enough to know that the marked registration is on another instance. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collector_state WHERE server_id = $1", direct.ServerId);
+        await StampAsync(direct, AgentActivityCollector.Instance.Name, AgentActivityCollector.StampStateKey, "SQL-C");
+        await DropAsync();
+        Assert.Single(connections.Drops);
+    });
+
     internal static DarlingWorker WorkerFor(MonitoredServerRegistryState registry, NpgsqlDataSource store, ILogger? logger = null) =>
         new(logger is null ? NullLogger<DarlingWorker>.Instance : new ForwardingLogger(logger), NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(), registry, new CollectorRuntimeState(),
             new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator())
@@ -350,7 +391,7 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
         var config = new MonitoredServer { Name = "off", Host = "agent-off" };
         var peer = new MonitoredServer { Name = "peer", Host = "agent-off", ReadOnlyIntent = true };
         var runner = new DarlingCollectorRunner(store, new CollectorDeltaCalculator(), installId: () => "0a1b2c3d");
-        var connections = new DropConnections();
+        var connections = new DropConnections { Reached = "SAME" };
         runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
         var registry = new MonitoredServerRegistryState();
         registry.Publish([config, peer]);
@@ -379,7 +420,8 @@ CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), 
 
         worker.ScheduleOverridesForTest = [new(config.ServerId, AgentActivityCollector.Instance.Name, null, null, Enabled: false)];
         await worker.DropAgentActivitySessionWhenOffAsync(state, runner, Now, ct);
-        Assert.Empty(connections.Opened);
+        Assert.Empty(connections.Drops);
+        connections.Opened.Clear();
 
         /* The peer's mark goes. A refused drop is tried again five minutes later, and one that worked is not repeated. */
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config.agent_identities WHERE server_id = $1", peer.ServerId);

@@ -7,6 +7,10 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,6 +19,7 @@ using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -26,6 +31,7 @@ public sealed class AgentActivityRunnerLiveSqlTests
 {
     private const int Lower = 140871;
     private const int Higher = 140872;
+    private const int Third = 140873;
 
     [Fact]
     public async Task TwoRegistrationsOfOneInstance_ShareTheSession_AndStoreAStatementOnce()
@@ -81,6 +87,88 @@ public sealed class AgentActivityRunnerLiveSqlTests
         await live.RunAsync(Lower);
 
         Assert.True(await live.SessionExistsAsync(), "The registration with no mark dropped the session of the marked one.");
+    }
+
+    /// <summary>#14115: a registration that no other collector stamped has the stamp of its own agent activity run.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AlternatingRuns_KeepOneSessionWithBothLogins_WhenARegistrationHasNoStampFromAnotherCollector(bool higherIsStamped)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, null);
+        await live.RegisterAsync(Higher, higherIsStamped ? await live.InstanceAsync() : null);
+        await live.RegisterAsync(Third, "ANOTHER_INSTANCE");
+        var second = "no_such_agent_" + live.Suffix;
+        await live.MarkAsync(Lower, live.Login);
+        await live.MarkAsync(Higher, second);
+        await live.MarkAsync(Third, "no_such_agent_elsewhere_" + live.Suffix);
+
+        await live.RunAsync(Lower);
+        if (!higherIsStamped)
+        {
+            /* A registration that has never run is not known until its first run. */
+            await live.RunAsync(Higher);
+        }
+
+        var (id, logins) = await live.SessionAsync();
+        Assert.Equal([live.Login, second], logins);
+        foreach (var serverId in new[] { Higher, Lower, Higher, Lower })
+        {
+            await live.RunAsync(serverId);
+            Assert.Equal(id, (await live.SessionAsync()).Id);
+        }
+    }
+
+    /// <summary>#14115: through a listener, the stored name can be another replica than the one this run reached.</summary>
+    [Fact]
+    public async Task ARunWithNoMark_KeepsTheSessionOfTheReplicaItReached_UntilNoRegistrationThereHasAMark()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, "ANOTHER_REPLICA");
+        await live.RegisterAsync(Higher, await live.InstanceAsync());
+        await live.RegisterAsync(Third, "ANOTHER_REPLICA");
+        await live.MarkAsync(Higher, live.Login);
+        await live.RunAsync(Higher);
+        var before = await live.SessionAsync();
+
+        await live.RunAsync(Lower);
+        Assert.True(await live.SessionExistsAsync(), "The listener registration dropped the session of the replica's own registration.");
+        Assert.Equal(before.Id, (await live.SessionAsync()).Id);
+
+        await live.StoreAsync("DELETE FROM config.agent_identities");
+        await live.MarkAsync(Third, live.Login);
+        await live.RunAsync(Lower);
+        Assert.False(await live.SessionExistsAsync(), "A mark on another instance kept the session.");
+    }
+
+    /// <summary>#14115: a listener run leaves its stamp on the replica its file read reaches, so the replica's own registration stores the rest.</summary>
+    [Fact]
+    public async Task ASharedLogin_IsStoredOnce_WhenTheListenerRoutesItsFileReadToAnotherReplica()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, await live.InstanceAsync());
+        await live.RegisterAsync(Higher, await live.InstanceAsync());
+        await live.MarkAsync(Lower, live.Login);
+        await live.MarkAsync(Higher, live.Login);
+        await live.RunAsync(Higher);
+        await live.RunAsync(Lower);
+        await live.RunAsync(Higher);
+
+        await live.AgentBatchAsync(live.Login, "split");
+        live.Runner.TargetProviderOverrideForTests = static _ => new OtherReplica();
+        await live.RunAsync(Lower);
+        live.Runner.TargetProviderOverrideForTests = null;
+        await live.RunAsync(Higher);
+        Assert.Equal(1L, await live.StoredAsync("split", $"server_id = {Higher}"));
+
+        /* The listener comes back to the replica and finds the statement in its files. */
+        await live.RunAsync(Lower);
+        await live.RunAsync(Higher);
+        Assert.Equal(1L, await live.StoredAsync("split"));
     }
 
     [Fact]
@@ -245,6 +333,83 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
     }
 
     /// <summary>A scratch store, a runner with its own install id, and a login on the SQL Server. Disposing removes all of them.</summary>
+    /// <summary>The other replica of a listener: it reports its own name, and has no session and no files.</summary>
+    private sealed class OtherReplica : ITargetProvider
+    {
+        public CollectorTargetEngine Engine => CollectorTargetEngine.SqlServer;
+
+        public DbConnection CreateConnection(string connectionString) => new Connection();
+
+        public DbCommand CreateCommand(CollectorQuery query, DbConnection connection, int commandTimeoutSeconds) => new Command { CommandText = query.Text };
+
+        public CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout) => CollectorTargetFault.Unclassified;
+
+        public string WithDatabase(string connectionString, string databaseName) =>
+            SqlServerTargetProvider.Instance.WithDatabase(connectionString, databaseName);
+
+        public (string ConnectionString, CollectorQuery Query) BuildDatabaseListPlan(
+            string connectionString, IReadOnlyList<string>? excludedDatabases, IReadOnlyList<string>? databaseScope) =>
+            throw new NotSupportedException();
+
+        private sealed class Connection : DbConnection
+        {
+            [AllowNull]
+            public override string ConnectionString { get; set; } = string.Empty;
+            public override string Database => string.Empty;
+            public override string DataSource => string.Empty;
+            public override string ServerVersion => string.Empty;
+            public override ConnectionState State => ConnectionState.Open;
+            public override void ChangeDatabase(string databaseName) { }
+            public override void Close() { }
+            public override void Open() { }
+            protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => throw new NotSupportedException();
+            protected override DbCommand CreateDbCommand() => new Command();
+        }
+
+        private sealed class Command : DbCommand
+        {
+            private readonly SqlCommand _parameters = new();
+
+            [AllowNull]
+            public override string CommandText { get; set; } = string.Empty;
+            public override int CommandTimeout { get; set; }
+            public override CommandType CommandType { get; set; }
+            public override bool DesignTimeVisible { get; set; }
+            public override UpdateRowSource UpdatedRowSource { get; set; }
+            protected override DbConnection? DbConnection { get; set; }
+            protected override DbParameterCollection DbParameterCollection => _parameters.Parameters;
+            protected override DbTransaction? DbTransaction { get; set; }
+            public override void Cancel() { }
+            public override int ExecuteNonQuery() => 0;
+            public override object? ExecuteScalar() => null;
+            public override void Prepare() { }
+            protected override DbParameter CreateDbParameter() => new SqlParameter();
+
+            protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
+            {
+                var rows = new DataTable();
+                if (CommandText == AgentActivityXeSession.InstanceStampSql)
+                {
+                    rows.Columns.Add("instance_name", typeof(string));
+                    rows.Columns.Add("server_start_time", typeof(DateTime));
+                    rows.Rows.Add("OTHER_REPLICA", new DateTime(2030, 1, 1));
+                }
+
+                return rows.CreateDataReader();
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    _parameters.Dispose();
+                }
+
+                base.Dispose(disposing);
+            }
+        }
+    }
+
     private sealed class Live : IAsyncDisposable
     {
         private readonly string _connectionString;
@@ -345,6 +510,31 @@ FROM (VALUES {(name is null ? $"('{AgentGrant.Absent}', '')" : $"('{AgentGrant.P
         {
             await using var command = new SqlCommand($"SELECT COUNT_BIG(*) FROM sys.server_event_sessions AS ses WHERE ses.name = N'{Session}';", _admin);
             return (long)(await command.ExecuteScalarAsync(_ct))! == 1;
+        }
+
+        public async Task<string> InstanceAsync()
+        {
+            await using var command = new SqlCommand("SELECT @@SERVERNAME;", _admin);
+            return (string)(await command.ExecuteScalarAsync(_ct))!;
+        }
+
+        /// <summary>The catalog id of the running session, which a replaced session does not keep, and the logins it captures.</summary>
+        public async Task<(int Id, IReadOnlyList<string> Logins)> SessionAsync()
+        {
+            await using var command = new SqlCommand($@"
+SELECT
+    ses.event_session_id,
+    sese.predicate
+FROM sys.dm_xe_sessions AS dxs
+JOIN sys.server_event_sessions AS ses
+  ON ses.name = dxs.name
+JOIN sys.server_event_session_events AS sese
+  ON sese.event_session_id = ses.event_session_id
+WHERE dxs.name = N'{Session}'
+AND   sese.name = N'{AgentActivityXeSession.BatchEvent}';", _admin);
+            await using var reader = await command.ExecuteReaderAsync(_ct);
+            Assert.True(await reader.ReadAsync(_ct), "The session does not run.");
+            return (reader.GetInt32(0), AgentActivityXeSession.LoginNamesIn(reader.GetString(1)));
         }
 
         public async Task<long> StoredAsync(string marker, string filter = "true")

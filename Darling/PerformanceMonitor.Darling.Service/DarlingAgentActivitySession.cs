@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -42,15 +43,11 @@ internal static class DarlingAgentActivitySession
     /// <paramref name="lastFilters"/> is the filter this registration's last run left, then those of the instance's other registrations.
     /// </summary>
     internal static async Task<AgentActivityEnsure> EnsureAsync(
-        string connectionString, string displayName, string? sessionName, IReadOnlyList<AgentLogin> logins, IReadOnlyList<string?> lastFilters, bool isAwsRds, ILogger? logger,
-        CancellationToken cancellationToken)
+        DbConnection connection, string? instance, string displayName, string? sessionName, IReadOnlyList<AgentLogin> logins, IReadOnlyList<string?> lastFilters,
+        bool isAwsRds, ILogger? logger, CancellationToken cancellationToken)
     {
         var name = sessionName ?? throw new InvalidOperationException(AgentActivityXeSession.NoSessionNameMessage);
         var loginNames = logins.Select(static l => l.LoginName).ToList();
-        await using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
-
-        var instance = await InstanceNameAsync(connection, cancellationToken);
         var (session, dropped) = await ProbeAsync(connection, name, cancellationToken);
         var file = AgentActivityXeSession.TargetFile(name, isAwsRds);
         var step = AgentActivityXeSession.StepFor(session, file, loginNames);
@@ -113,9 +110,19 @@ internal static class DarlingAgentActivitySession
         public ValueTask DisposeAsync() => connection.DisposeAsync();
     }
 
-    private static async Task<string?> InstanceNameAsync(SqlConnection connection, CancellationToken cancellationToken)
+    /// <summary>The name and start time of the instance a connection reached (#14115).</summary>
+    internal static async Task<ServerEpoch.Stamp> InstanceStampAsync(DbConnection connection, CancellationToken cancellationToken)
     {
-        await using var command = new SqlCommand(AgentActivityXeSession.InstanceNameSql, connection) { CommandTimeout = 60 };
+        await using var command = CommandFor(connection, AgentActivityXeSession.InstanceStampSql);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0)
+            ? new ServerEpoch.Stamp(reader.IsDBNull(1) ? null : reader.GetDateTime(1), reader.GetString(0))
+            : default;
+    }
+
+    private static async Task<string?> InstanceNameAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        await using var command = CommandFor(connection, AgentActivityXeSession.InstanceNameSql);
         return await command.ExecuteScalarAsync(cancellationToken) as string;
     }
 
@@ -127,20 +134,16 @@ internal static class DarlingAgentActivitySession
     }
 
     /// <summary>The name of the login that has a sid, or null when the instance has none.</summary>
-    internal static async Task<string?> LoginNameAsync(string connectionString, byte[] sid, CancellationToken cancellationToken)
+    internal static async Task<string?> LoginNameAsync(DbConnection connection, byte[] sid, CancellationToken cancellationToken)
     {
-        await using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand(AgentActivityXeSession.LoginNameSql, connection) { CommandTimeout = 60 };
+        await using var command = CommandFor(connection, AgentActivityXeSession.LoginNameSql);
         command.Parameters.Add(new SqlParameter("@sid", SqlDbType.VarBinary, 85) { Value = sid });
         return await command.ExecuteScalarAsync(cancellationToken) as string;
     }
 
     /// <summary>The file the running session writes to and the server's time, or null when it does not run.</summary>
-    internal static async Task<AgentSessionPosition?> CurrentPositionAsync(string connectionString, string sessionName, CancellationToken cancellationToken)
+    internal static async Task<AgentSessionPosition?> CurrentPositionAsync(DbConnection connection, string sessionName, CancellationToken cancellationToken)
     {
-        await using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
         await using var command = CatalogCommand(connection, AgentActivityXeSession.CurrentPositionSql, sessionName);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) && AgentLoginPeriod.FileNumber(reader.GetString(0)) is { } file
@@ -148,15 +151,23 @@ internal static class DarlingAgentActivitySession
             : null;
     }
 
-    private static SqlCommand CatalogCommand(SqlConnection connection, string sql, string sessionName)
+    private static DbCommand CommandFor(DbConnection connection, string sql)
     {
-        var command = new SqlCommand(sql, connection) { CommandTimeout = 60 };
+        var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.CommandTimeout = 60;
+        return command;
+    }
+
+    private static DbCommand CatalogCommand(DbConnection connection, string sql, string sessionName)
+    {
+        var command = CommandFor(connection, sql);
         command.Parameters.Add(new SqlParameter("@session_name", SqlDbType.NVarChar, 128) { Value = sessionName });
         return command;
     }
 
     private static async Task RunStepAsync(
-        SqlConnection connection, AgentActivitySessionStep step, string name, List<string> loginNames, bool isAwsRds, CancellationToken cancellationToken)
+        DbConnection connection, AgentActivitySessionStep step, string name, List<string> loginNames, bool isAwsRds, CancellationToken cancellationToken)
     {
         if (step is AgentActivitySessionStep.Create or AgentActivitySessionStep.Recreate)
         {
@@ -177,7 +188,7 @@ internal static class DarlingAgentActivitySession
     }
 
     private static async Task<(AgentActivitySessionState? Session, long? DroppedEvents)> ProbeAsync(
-        SqlConnection connection, string name, CancellationToken cancellationToken)
+        DbConnection connection, string name, CancellationToken cancellationToken)
     {
         Dictionary<string, string?>? predicates = null;
         var isRunning = false;
@@ -211,9 +222,9 @@ internal static class DarlingAgentActivitySession
         return (new AgentActivitySessionState(predicates, targets, isRunning), dropped);
     }
 
-    private static async Task ExecuteAsync(SqlConnection connection, string statement, CancellationToken cancellationToken)
+    private static async Task ExecuteAsync(DbConnection connection, string statement, CancellationToken cancellationToken)
     {
-        await using var command = new SqlCommand(statement, connection) { CommandTimeout = 60 };
+        await using var command = CommandFor(connection, statement);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 }
