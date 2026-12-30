@@ -31,6 +31,10 @@ public partial class ServerTab : UserControl
         }
 
         FirstPaint.Show(content);
+        foreach (var texts in RangeGridTexts())
+        {
+            texts.HideWhileLoading();
+        }
 
         /* The card's line is always shown above its grid, so it holds the same word instead of an empty band. */
         if (IsUnder(SkippedCyclesSummary, content) && string.IsNullOrEmpty(SkippedCyclesSummary.Text))
@@ -38,6 +42,40 @@ public partial class ServerTab : UserControl
             SkippedCyclesSummary.Text = SkippedCyclesUnreadText;
         }
     }
+
+    private IReadOnlyList<GridTexts>? _rangeGridTexts;
+
+    /// <summary>#14126: the grids with the texts over them that describe the range of their rows. A banner that stands only over a chart is
+    /// not listed: the chart keeps its lines until its read draws.</summary>
+    private IReadOnlyList<GridTexts> RangeGridTexts() => _rangeGridTexts ??=
+    [
+        new([QuerySnapshotsGrid], ActiveQueriesWindowTruncatedBanner),
+        new([QueryStatsGrid], QueryStatsWindowTruncatedBanner),
+        new([ProcedureStatsGrid], ProcStatsWindowTruncatedBanner),
+        new([ProcedureStatsGrid], ProcStatsLeftOutBanner),
+        new([QueryStoreGrid], QueryStoreWindowTruncatedBanner),
+        new([PlanCorrectionGrid], PlanCorrectionsWindowTruncatedBanner),
+        new([QueryStoreRegressionsGrid], QueryStoreRegressionsCapNote),
+        new([BlockedProcessReportGrid], BlockedProcessReportsWindowTruncatedBanner),
+        new([DeadlockGrid], DeadlocksWindowTruncatedBanner),
+        new([LatchStatsGrid], LatchStatsWindowTruncatedBanner),
+        new([SpinlockStatsGrid], SpinlockStatsWindowTruncatedBanner),
+        new([CollectionLogGrid], CollectionLogWindowTruncatedBanner),
+        new([SchedulerIssuesGrid], SchedulerIssuesWindowTruncatedBanner),
+        new([SevereErrorsGrid], SevereErrorsWindowTruncatedBanner),
+        new([MemoryConditionsGrid], MemoryConditionsWindowTruncatedBanner),
+        new([MemoryBrokerGrid], MemoryBrokerWindowTruncatedBanner),
+        new([MemoryNodeOomGrid], MemoryNodeOomWindowTruncatedBanner),
+        new([SignificantWaitsGrid], SignificantWaitsWindowTruncatedBanner),
+        new([CpuTasksGrid], CpuTasksWindowTruncatedBanner),
+        new([IoIssuesGrid], IoIssuesWindowTruncatedBanner),
+        new([DefaultTraceGrid], DefaultTraceWindowTruncatedBanner),
+        new([SystemHealthEntriesGrid], SystemHealthEntriesWindowTruncatedBanner),
+        new([ServerConfigChangesGrid], ServerConfigChangesWindowTruncatedBanner),
+        new([DatabaseConfigChangesGrid], DatabaseConfigChangesWindowTruncatedBanner),
+        new([TraceFlagChangesGrid], TraceFlagChangesWindowTruncatedBanner),
+        new([LongQueryCompletionsGrid], LongQueriesWindowTruncatedBanner),
+    ];
 
     /// <summary>What a person has picked now: the range, the databases and the query tag. A range that slides with now stays the same choice.</summary>
     private ComparisonChoice PickedChoice => CurrentComparisonChoice with { Compare = 0 };
