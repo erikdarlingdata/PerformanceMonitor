@@ -57,18 +57,17 @@ public partial class CollectorScheduleEditorWindow : Window
     public CollectorScheduleEditorWindow(
         ScheduleManager scheduleManager,
         ServerManager serverManager,
-        string serverId,
-        string serverDisplayName)
+        ServerConnection server)
     {
         AskLeave = AskLeaveInABox;
         InitializeComponent();
         _scheduleManager = scheduleManager;
         _serverManager = serverManager;
-        _serverId = serverId;
+        _serverId = server.Id;
         _isEditingDefault = false;
 
-        Title = $"Collector Schedules: {serverDisplayName}";
-        HeaderText.Text = $"Collector Schedules: {serverDisplayName}";
+        Title = $"Collector Schedules: {server.DisplayName}";
+        HeaderText.Text = Title;
         SubHeaderText.Text = "This server's custom schedule.";
 
         SetupCopyFromServerCombo();

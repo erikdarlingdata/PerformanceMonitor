@@ -56,7 +56,7 @@ public sealed class CollectorScheduleEditorUnsavedTests
                 }
 
                 var window = forServer
-                    ? new CollectorScheduleEditorWindow(schedules, servers, ServerId, "Sales")
+                    ? new CollectorScheduleEditorWindow(schedules, servers, new ServerConnection { Id = ServerId, DisplayName = "Sales" })
                     : new CollectorScheduleEditorWindow(schedules, servers);
                 var harness = new Harness { Dir = dir, Schedules = schedules, Window = window };
                 window.ShowSaveMessage = harness.Messages.Add;

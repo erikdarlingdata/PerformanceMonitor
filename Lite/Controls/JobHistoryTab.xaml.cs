@@ -154,7 +154,7 @@ public partial class JobHistoryTab : UserControl
     /// Puts one load's rows on the grid. Synchronous on purpose: <see cref="JobHistoryLoadSteps.BindWhenCurrentAsync{T}"/> runs it
     /// straight after the last supersede check, with nothing awaited between (#5703).
     /// </summary>
-    private void BindRows(List<JobHistoryRow> all, IReadOnlyDictionary<int, ServerClock> readClocks)
+    internal void BindRows(List<JobHistoryRow> all, IReadOnlyDictionary<int, ServerClock> readClocks)
     {
         foreach (var (id, readClock) in readClocks)
         {
