@@ -131,7 +131,7 @@ $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($existing) {
     if ($existing.Status -ne 'Stopped') {
         Write-Host 'Stopping the service (a clean stop checkpoints the bundled store)...'
-        Stop-Service -Name $serviceName -Force
+        Stop-Service -Name $serviceName -Force -NoWait
         (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(6))
     }
 
