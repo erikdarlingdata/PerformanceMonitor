@@ -438,12 +438,14 @@ function renderOneRequest(main, requestId) {
   async function load() {
     const mine = ++pageSeq;
     mount(slot, [loadingStrip("Loading this request…")]);
-    const [res, session, changes] = await Promise.all([
+    const [res, session, changes, names] = await Promise.all([
       readTool("get_investigation_reports", { request_id: requestId }, signal),
       getSession(),
       apiGet("/api/agent-changes?request=" + encodeURIComponent(requestId), signal),
+      serverNamesForRows(),
     ]);
     if (mine !== pageSeq || res.kind === "aborted" || res.kind === "auth") return;
+    nameOf = names;
     if (res.kind === "error") return mount(slot, [readErrorStrip(res.message)]);
     /* An id that is not a request: the read answers not_found with a sentence, which is shown as it is. */
     if (res.kind === "empty") return mount(slot, [replyStrip(res, "No investigation request has this id.")]);

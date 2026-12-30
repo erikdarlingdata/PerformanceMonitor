@@ -119,12 +119,6 @@ WHERE request_id = $1
 ORDER BY event_time, journal_id
 LIMIT 500";
 
-    /// <summary>The server of each request in $1.</summary>
-    public const string InvestigationRequestServerIdsSelectSql = @"
-SELECT request_id, server_id
-FROM config.investigation_requests
-WHERE request_id = ANY($1)";
-
     /// <summary>The notes, pending first, then newest first. $1 is the state filter (NULL for every state).</summary>
     public const string InvestigationNotesSelectSql = @"
 SELECT n.note_id, n.server_id, s.server_name, n.metric_name, n.note_text, n.author, n.source_request_id, n.state,
@@ -481,33 +475,11 @@ VALUES ($1, $2, $3, $4, $5)";
         {
             var (rows, truncated) = await store.ListReportedAsync(
                 DateTime.UtcNow.AddDays(-daysBack), null, InvestigationFeedbackListLimit, cancellationToken);
-            var serverIds = await ReadRequestServerIdsAsync(rows.Select(r => r.RequestId).ToArray(), cancellationToken);
             IReadOnlyList<InvestigationFeedbackListRow> labelled = rows
-                .Select(r => r with { ServerName = SharedNames.LabelOf(serverIds.TryGetValue(r.RequestId, out var id) ? id : null, r.ServerName) })
+                .Select(r => r with { ServerName = SharedNames.LabelOf(r.ServerId, r.ServerName) })
                 .ToList();
             return (labelled, truncated);
         });
-    }
-
-    /// <summary>The server of each request, which the feedback list's rows do not carry.</summary>
-    private async Task<Dictionary<Guid, int>> ReadRequestServerIdsAsync(Guid[] requestIds, CancellationToken cancellationToken)
-    {
-        var ids = new Dictionary<Guid, int>();
-        if (requestIds.Length == 0)
-        {
-            return ids;
-        }
-
-        await using var command = _dataSource.CreateCommand(InvestigationRequestServerIdsSelectSql);
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = requestIds });
-        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            ids[reader.GetGuid(0)] = reader.GetInt32(1);
-        }
-
-        return ids;
     }
 
     /// <summary>The false-positive counts per alert family over the same window as the feedback list (#5913); the window is

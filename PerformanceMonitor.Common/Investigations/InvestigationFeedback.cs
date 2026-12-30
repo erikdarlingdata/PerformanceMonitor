@@ -183,7 +183,8 @@ public sealed record InvestigationFeedbackListRow(
     string RootCause,
     string? Summary,
     IReadOnlyList<InvestigationFeedbackRow> Feedback,
-    IReadOnlyList<InvestigationReportCorrection>? Corrections = null);
+    IReadOnlyList<InvestigationReportCorrection>? Corrections = null,
+    int? ServerId = null);
 
 /// <summary>
 /// How often one alert family's investigations were false positives (#5913). A request counts when it holds a report.

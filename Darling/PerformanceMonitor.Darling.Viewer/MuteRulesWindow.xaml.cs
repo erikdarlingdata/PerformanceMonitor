@@ -159,7 +159,7 @@ public partial class MuteRulesWindow : Window
 
     private async void DeleteRule_Click(object sender, RoutedEventArgs e)
     {
-        if (SelectedRule is not { } selected)
+        if (RulesGrid.SelectedItem is not MuteRuleViewRow selected)
         {
             return;
         }
@@ -174,7 +174,7 @@ public partial class MuteRulesWindow : Window
 
         try
         {
-            await _dataService.DeleteMuteRuleAsync(selected.Id);
+            await _dataService.DeleteMuteRuleAsync(selected.Rule.Id);
             await LoadRulesAsync();
         }
         catch (Exception ex)
@@ -246,7 +246,7 @@ public sealed class MuteRuleViewRow
 
     public string? MetricName => Rule.MetricName;
 
-    public string Summary => Rule.Summary;
+    public string Summary => Rule.SummaryNaming(ServerName);
 
     public string? Reason => Rule.Reason;
 

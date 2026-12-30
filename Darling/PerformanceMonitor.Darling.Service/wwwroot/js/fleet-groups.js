@@ -81,18 +81,18 @@ export function tagAncestorNames(forest) {
 }
 
 /* Name/tag filter, matching the desktop apps' ServerOverviewFilter rule: an empty term matches everything,
-   otherwise a case-insensitive substring of the display name, the instance name, the two as a shared name's
-   label writes them ("name (address)", server-order.js distinctLabels), any of the server's tag
+   otherwise a case-insensitive substring of the display name, the instance name, the `label` the page shows for the
+   server when it shares its display name (server-order.js distinctLabels), any of the server's tag
    names (#2020), or the name of any tag above one of its tags (#7984, `ancestorNames` from tagAncestorNames) — so
    `prod` finds sql-prod-01, everything tagged Production and everything tagged under Production, as on the desktop. */
-export function cardMatches(c, q, ancestorNames) {
+export function cardMatches(c, q, ancestorNames, label) {
   const needle = (q || "").trim().toLowerCase();
   if (!needle) return true;
   const has = (s) => (s || "").toLowerCase().includes(needle);
   return (
     has(c.display_name) ||
     has(c.server_name) ||
-    has(c.display_name + " (" + c.server_name + ")") ||
+    has(label) ||
     (c.tags || []).some((t) => has(t.name) || ((ancestorNames && ancestorNames.get(t.id)) || []).some(has))
   );
 }
@@ -101,6 +101,7 @@ export function cardMatches(c, q, ancestorNames) {
 /**
  * The sidebar's server list as an ordered row model, so the page only paints it. `opts`:
  *   term        the search box text (matched by cardMatches; empty matches everything)
+ *   labelOf     (card) => the name the page shows for the server, which the term finds too
  *   grouped     false: one flat list; true: Favourites, then the tag tree depth-first, then Untagged
  *   sortFn      the card order (the sidebar passes favourites-first by display name)
  *   isFavorite  (card) => bool
@@ -116,7 +117,7 @@ export function cardMatches(c, q, ancestorNames) {
  */
 export function sidebarRows(cards, forest, opts) {
   const ancestors = tagAncestorNames(forest || []);
-  const matched = cards.filter((c) => cardMatches(c, opts.term, ancestors));
+  const matched = cards.filter((c) => cardMatches(c, opts.term, ancestors, opts.labelOf && opts.labelOf(c)));
   const sortFn = opts.sortFn;
   if (!opts.grouped) {
     return { rows: matched.slice().sort(sortFn).map((card) => ({ kind: "server", card, depth: 0 })), empty: matched.length === 0 };
