@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -34,7 +35,7 @@ internal static class AgentIdentityServers
             }
         }
 
-        return covered;
+        return covered.OrderBy(static s => s.ServerName, StringComparer.Ordinal).ThenBy(static s => s.ServerId).ToList();
     }
 
     /// <summary>The name of every registered server, disabled ones too, because their marks and changes are still listed.</summary>

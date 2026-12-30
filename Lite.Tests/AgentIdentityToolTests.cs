@@ -27,6 +27,8 @@ namespace PerformanceMonitorLite.Tests;
 public sealed class AgentIdentityToolTests : IAsyncLifetime
 {
     private static readonly AgentGrant Login = new(AgentGrant.Principal, ClassDesc: "SQL_LOGIN", ObjectName: "0x01");
+    /* The first read of a database is a baseline, so a test of a later grant there captures this user first. */
+    private static readonly AgentGrant User = new(AgentGrant.DatabaseUser, "app", ObjectName: "agent");
     private static readonly AgentGrant Reader = new(AgentGrant.DatabaseRole, "app", ObjectName: "db_datareader");
     private static readonly AgentGrant Owner = new(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner");
     private static readonly AgentGrant Select = new(AgentGrant.DatabasePermission, "app", "SELECT", "GRANT", "OBJECT_OR_COLUMN", "dbo", "orders");
@@ -153,9 +155,9 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
     public async Task TheChangesRead_PagesThroughOneCaptureTime_WithoutALossOrARepeat()
     {
         var identity = await MarkAsync("agent", _alpha);
-        Capture(identity, _now.AddDays(-3), Login);
-        Capture(identity, _now.AddDays(-2), Login, Reader, Owner, Select);
-        Capture(identity, _now.AddDays(-1), Login, Reader, Owner);
+        Capture(identity, _now.AddDays(-3), Login, User);
+        Capture(identity, _now.AddDays(-2), Login, User, Reader, Owner, Select);
+        Capture(identity, _now.AddDays(-1), Login, User, Reader, Owner);
 
         var seen = new List<string>();
         string? before = null;
@@ -241,14 +243,14 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
     public async Task TheViewModel_ClearsTheListsOnASwitch_AndAFailedReadLeavesNoneBehind()
     {
         var identity = await MarkAsync("agent", _alpha);
-        Capture(identity, _now.AddDays(-2), Login);
-        Capture(identity, _now.AddDays(-1), Login, Owner);
+        Capture(identity, _now.AddDays(-2), Login, User);
+        Capture(identity, _now.AddDays(-1), Login, User, Owner);
         var fail = false;
         var model = new AgentIdentitiesViewModel(
             _store, () => fail ? throw new InvalidOperationException("no store") : AgentIdentityServers.CoveredAsync(_servers, _data), () => AgentIdentityServers.Names(_servers));
         await model.LoadAsync();
         Assert.Equal("Appeared", Assert.Single(model.Changes!).Change);
-        Assert.Equal(2, model.Grants!.Count);
+        Assert.Equal(3, model.Grants!.Count);
 
         var cleared = false;
         model.Changed += () => cleared |= model is { Identities: null, Grants: null, Changes: null, Alerts: null, Suggestions: null, Failed: false };
