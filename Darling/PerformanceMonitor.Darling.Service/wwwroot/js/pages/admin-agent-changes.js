@@ -18,6 +18,7 @@
 
 import { VIZ } from "../panels.js";
 import { el, mount, showRefusal, errorStrip, emptyStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { serverNamesForRows } from "../server-names.js";
 
 export const AGENT_CHANGE_COLUMNS = [
   { key: "when", label: "When", format: "time" },
@@ -58,19 +59,20 @@ export function agentResultText(change) {
   return "result unknown";
 }
 
-/** The Server column (#6310): the registry's name the read sends, else the id marked removed, else empty. */
-export function agentServerText(row) {
-  if (row && typeof row.server_name === "string" && row.server_name) return row.server_name;
+/** The Server column (#6310): the registry's name the read sends, else the id marked removed, else empty.
+    `nameOf` gives the shown server name, see serverNamesForRows. */
+export function agentServerText(row, nameOf = (id, name) => name) {
+  if (row && typeof row.server_name === "string" && row.server_name) return nameOf(row.server_id, row.server_name);
   return row && Number.isInteger(row.server_id) ? "Server " + row.server_id + " (removed)" : "";
 }
 
 /** The rows of the changes grid from the list read's body. */
-export function agentChangeRows(data) {
+export function agentChangeRows(data, nameOf) {
   const changes = data && Array.isArray(data.changes) ? data.changes : [];
   return changes.map((c) => ({
     called_id: c.called_id,
     when: c.called_at_utc,
-    server: agentServerText(c),
+    server: agentServerText(c, nameOf),
     kind: agentKindText(c.kind),
     tool: c.tool || null,
     actor: c.actor,
@@ -84,9 +86,9 @@ export function agentChangeRows(data) {
 }
 
 /** The refusals as rows: what an agent asked for and the code it was told. */
-export function agentRefusalRows(data) {
+export function agentRefusalRows(data, nameOf) {
   const refusals = data && Array.isArray(data.refusals) ? data.refusals : [];
-  return refusals.map((r) => ({ when: r.at_utc, server: agentServerText(r), tool: r.tool || null, actor: r.actor, code: r.code || null }));
+  return refusals.map((r) => ({ when: r.at_utc, server: agentServerText(r, nameOf), tool: r.tool || null, actor: r.actor, code: r.code || null }));
 }
 
 /** An undo's answer in plain words: { message, isError, reread }. A refusal (409) keeps the store's own sentence. */
@@ -135,7 +137,7 @@ export function agentStateText(state) {
 
 /** Build the tab. `ctx` carries admin.js's own helpers: { getSession, failure, isCurrent(generation), repaint() }. */
 export async function buildAgentChanges(body, generation, ctx) {
-  const res = await apiGet("/api/agent-changes");
+  const [res, nameOf] = await Promise.all([apiGet("/api/agent-changes"), serverNamesForRows()]);
   if (!ctx.isCurrent(generation)) return;
   buttons.clear();
   const nodes = [];
@@ -156,7 +158,7 @@ export async function buildAgentChanges(body, generation, ctx) {
   nodes.push(captionStrip(notice));
   nodes.push(switchBar(data.enabled !== false, canDecide, ctx));
   if (pendingSwitch && canDecide) nodes.push(switchPanel(ctx));
-  const rows = agentChangeRows(data);
+  const rows = agentChangeRows(data, nameOf);
   const columns = AGENT_CHANGE_COLUMNS.concat(canDecide ? [{
     key: "undo", label: "Undo", csv: false, copy: false,
     render: (row) => (row && row.can_undo ? button({
@@ -169,7 +171,7 @@ export async function buildAgentChanges(body, generation, ctx) {
     }) : null),
   }] : []);
   nodes.push(VIZ.table({ changes: rows }, { rowsKey: "changes", columns, emptyText: "No agent has changed anything." }));
-  const refusals = agentRefusalRows(data);
+  const refusals = agentRefusalRows(data, nameOf);
   nodes.push(el("h3", { text: "Refusals" }));
   nodes.push(refusals.length === 0 ? emptyStrip("No agent change was refused.") : VIZ.table({ refusals }, {
     rowsKey: "refusals",

@@ -55,7 +55,7 @@ try {
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   fs.writeFileSync(path.join(scratch, "panels.js"),
     'import { el } from "./util.js";\n' +
-    'export const VIZ = { table(data, opts) { const rows = data[opts.rowsKey]; (globalThis.drawn ||= {})[opts.rowsKey] = rows; (globalThis.emptyTexts ||= {})[opts.rowsKey] = opts.emptyText; const col = opts.columns.find((c) => c.key === "change" && c.render);\n' +
+    'export const VIZ = { table(data, opts) { const rows = data[opts.rowsKey]; (globalThis.drawn ||= {})[opts.rowsKey] = rows; (globalThis.emptyTexts ||= {})[opts.rowsKey] = opts.emptyText; const col = opts.columns.find((c) => (c.key === "change" || c.key === "undo") && c.render);\n' +
     '  return el("div", { class: "stub-table" }, rows.map((r) => el("div", { class: "stub-row", "data-key": r.action_key }, col ? [col.render(r)] : []))); } };\n');
   fs.writeFileSync(path.join(scratch, "pages", "admin.js"), "export const unused = 1;\n");
 
@@ -241,6 +241,73 @@ try {
     select.value = "7";
     await Promise.all(select.listeners.change.map((fn) => fn({})));
     out.picked = { ...globalThis.emptyTexts };
+  };
+  /* #14157: two servers share a display name. What each tab shows for them, and the text of its confirm step. */
+  const cards = [
+    { server_id: 1, server_name: "sql-a.example.com", display_name: "Sales Reporting" },
+    { server_id: 2, server_name: "sql-b.example.com", display_name: "Sales Reporting" },
+    { server_id: 3, server_name: "sql-c.example.com", display_name: "Billing" },
+  ];
+  const perServer = (more) => cards.map((c, i) => ({ server_id: c.server_id, server_name: c.display_name, ...more(i) }));
+  const answers = (byPath) => {
+    out.fleetReads = 0;
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes("/api/fleet")) out.fleetReads++;
+      if (init && init.method === "PUT") out.putUrl = u.slice(u.indexOf("/api/"));
+      const path = Object.keys(byPath).find((p) => u.includes(p));
+      return { status: 200, ok: true, text: async () => JSON.stringify(path ? byPath[path] : { cards }), headers: { get: () => "application/json" } };
+    };
+  };
+  const shown = (...tables) => { out.shown = Object.fromEntries(tables.map((t) => [t, globalThis.drawn[t].map((r) => r.server)])); };
+  scenarios.sharedServerActions = async () => {
+    answers({
+      "/api/servers/": { status: "set", message: "Force plans on Sales Reporting is now on.", server_name: "Sales Reporting" },
+      "/api/server-actions": { can_decide: true, servers: perServer(() => ({ engine_kind: "sqlserver", actions: [{ action: "a", valid: true, enabled: false }] })) },
+    });
+    await mod.buildServerActions(body, ++generation, ctx);
+    shown("switches");
+    click(buttons()[1]);
+    await settle();
+    out.confirm = body.every((n) => n.getAttribute("role") === "alertdialog")[0].textContent;
+    click(buttons().find((b) => b.textContent === "Turn it on"));
+    await settle();
+    out.outcome = strips()[0];
+  };
+  scenarios.sharedAgentChanges = async () => {
+    answers({ "/api/agent-changes": {
+      can_decide: true, enabled: true,
+      changes: perServer((i) => ({ called_id: i, kind: "session_kill", can_undo: true })),
+      refusals: perServer(() => ({ code: "off" })),
+    } });
+    const page = await import(pathToFileURL(path.join(scratch, "pages", "admin-agent-changes.js")).href);
+    await page.buildAgentChanges(body, ++generation, ctx);
+    shown("changes", "refusals");
+    globalThis.window = { confirm: (text) => { out.confirm = text; return false; } };
+    click(button("Undo agent change 1"));
+  };
+  scenarios.sharedAgentIdentities = async () => {
+    const named = (more) => perServer((i) => ({ principal_name: "agent", identity_id: i, ...more }));
+    answers({
+      "/api/agent-activity": { events: named({}) },
+      "/api/agent-identities": {
+        days: 30, mark_count: 3, identity_count: 3, servers: cards.map((c) => ({ server_id: c.server_id, server_name: c.display_name, address: c.server_name })),
+        identities: named({ grants: [{ description: "role" }], unread_databases: [] }), changes: named({}), alerts: named({}),
+      },
+    });
+    const page = await import(pathToFileURL(path.join(scratch, "pages", "admin-agent-identities.js")).href);
+    await page.buildAgentIdentities(body, ++generation, ctx);
+    shown("identities", "grants", "changes", "alerts", "activity");
+  };
+  scenarios.namesForRows = async () => {
+    answers({});
+    const load = (name) => import(pathToFileURL(path.join(scratch, name)).href);
+    const { serverNamesForRows } = await load("server-names.js");
+    const labels = async () => { const nameOf = await serverNamesForRows(); return cards.map((c) => nameOf(c.server_id, c.display_name)); };
+    out.beforeSidebar = await labels();
+    out.readsBefore = out.fleetReads;
+    (await load("server-order.js")).rememberFleet(cards, null);
+    out.afterSidebar = await labels();
   };
   await scenarios[scenario]();
   console.log(JSON.stringify(out));
