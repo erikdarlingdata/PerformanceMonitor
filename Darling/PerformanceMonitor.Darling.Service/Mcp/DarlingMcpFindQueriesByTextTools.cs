@@ -1410,7 +1410,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                     }
 
                     /* #14133: the texts can arrive after the last look at the match, and then only the next call reads by them. */
-                    return digests is null && match?.Task is { IsCompletedSuccessfully: true, Result: { Count: <= ProbeDigestCap } }
+                    return !matchSettled && match?.Task is { IsCompletedSuccessfully: true, Result: { Count: <= ProbeDigestCap } }
                         ? "The matching texts were found just as this search stopped. Repeat the same search: it then reads the samples by those texts."
                         : "Use a longer, more specific pattern, or name a server with server_name (and database_name) to search it directly.";
                 },
