@@ -160,6 +160,7 @@ public static class AlertFamily
         ["Long-Running Job"] = AgentJobs,
         ["Agent Not Running"] = AgentJobs,
         ["Agent Alert Gaps"] = AgentJobs,
+        ["Agent Alert Fired"] = AgentJobs,
 
         /* ---- self-monitor: the monitor's own health (DarlingSelfAlertEvaluator) ---- */
         ["Collection Stopped"] = SelfMonitor,

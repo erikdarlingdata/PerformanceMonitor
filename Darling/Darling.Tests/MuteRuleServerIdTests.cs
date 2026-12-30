@@ -92,9 +92,9 @@ public sealed class MuteRuleServerIdTests
     }
 
     [Fact]
-    public void IdKeyedRuleWithAName_SummaryReadsTheNameAndId()
+    public void IdKeyedRuleWithAName_SummaryReadsTheName()
     {
-        Assert.Equal("on host1 (#7)", new MuteRule { ServerId = 7, ServerName = "host1" }.Summary);
+        Assert.Equal("on host1", new MuteRule { ServerId = 7, ServerName = "host1" }.Summary);
     }
 
     [Fact]

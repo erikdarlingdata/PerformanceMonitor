@@ -15,6 +15,8 @@ using System.Threading.Tasks;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Investigations;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Windows;
 using Xunit;
 
@@ -60,15 +62,69 @@ public sealed class DuckDbInvestigationNoteStoreTests : IDisposable
 
     /// <summary>Opens a request of <paramref name="family"/>, has agent-a report it and propose <paramref name="note"/>, and
     /// returns the request id. The moved clock keeps proposals in the order they were made.</summary>
-    private async Task<Guid> ProposeAsync(string family, string note, DateTime at)
+    private async Task<Guid> ProposeAsync(string family, string note, DateTime at, ServerConnection? server = null)
     {
         _now = at;
-        var id = (await _store.OpenOrJoinAsync(Alert(at, family), Ct)).RequestId!.Value;
+        var alert = Alert(at, family);
+        if (server is not null)
+        {
+            alert = alert with { ServerId = RemoteCollectorService.GetServerId(server), ServerName = server.DisplayNameWithIntent };
+        }
+
+        var id = (await _store.OpenOrJoinAsync(alert, Ct)).RequestId!.Value;
         var claim = await _store.ClaimAsync(id, "agent-a", Ct);
         Assert.Equal(InvestigationSubmitOutcome.Reported, await _store.SubmitAsync(
             new InvestigationReportSubmission(id, claim.ClaimId!.Value, "agent-a", 1, "real", "a long blocking chain", true,
                 "summary", "[{\"tool\":\"get_blocking\"}]") with { ProposedNote = note }, Ct));
         return id;
+    }
+
+    private static readonly ServerConnection[] Servers =
+    [
+        new() { Id = "a", ServerName = "sql-a.example.com", DisplayName = "Sales Reporting" },
+        new() { Id = "b", ServerName = "sql-b.example.com", DisplayName = "Sales Reporting" },
+        new() { Id = "c", ServerName = "sql-c.example.com", DisplayName = "Billing" },
+    ];
+
+    private static SharedServerNames Labels() => ServerConnection.SharedNames(Servers, s => s.DisplayNameWithIntent);
+
+    /// <summary>#14157: the investigations list and the head of one request tell two servers with one name apart.</summary>
+    [Fact]
+    public async Task InvestigationsOfServersThatShareAName_ShowTheAddress()
+    {
+        var ids = new[]
+        {
+            await ProposeAsync("blocking", "note a", T0, Servers[0]),
+            await ProposeAsync("resources", "note b", T0.AddMinutes(1), Servers[1]),
+            await ProposeAsync("jobs", "note c", T0.AddMinutes(2), Servers[2]),
+        };
+        var reader = new InvestigationPanelReader(_store, () => _now, Labels);
+
+        var listed = (await reader.ListAsync(null, null, Ct)).Requests.ToDictionary(r => r.RequestId, r => r.ServerName);
+        Assert.Contains("sql-a.example.com", listed[ids[0]]);
+        Assert.Contains("sql-b.example.com", listed[ids[1]]);
+        Assert.Equal("Billing", listed[ids[2]]);
+
+        foreach (var id in ids)
+        {
+            Assert.Equal(listed[id], (await reader.ReadDetailAsync(id, Ct))!.ServerName);
+        }
+    }
+
+    /// <summary>#14157: the pending notes tell two servers with one name apart.</summary>
+    [Fact]
+    public async Task PendingNotesOfServersThatShareAName_ShowTheAddress()
+    {
+        await ProposeAsync("blocking", "note a", T0, Servers[0]);
+        await ProposeAsync("resources", "note b", T0.AddMinutes(1), Servers[1]);
+        await ProposeAsync("jobs", "note c", T0.AddMinutes(2), Servers[2]);
+
+        var shown = (await PendingNotesPage.ReadAsync(_store, Ct)).Notes
+            .Select(note => new PendingNoteRow(note, Labels())).ToDictionary(r => r.NoteText, r => r.ServerDisplay);
+
+        Assert.Contains("sql-a.example.com", shown["note a"]);
+        Assert.Contains("sql-b.example.com", shown["note b"]);
+        Assert.Equal("Billing", shown["note c"]);
     }
 
     private string? Scalar(string sql)

@@ -807,7 +807,9 @@ LIMIT 1";
         int LongRunningJobMaxMinutes = 0,
         /* #1119 (V363): the Report Failure switch and its lookback in minutes, NOT NULL in the store. APPENDED, same reason. Carried as stored. */
         bool ReportFailureEnabled = false,
-        int ReportFailureLookbackMinutes = ReportFailureAlert.DefaultLookbackMinutes);
+        int ReportFailureLookbackMinutes = ReportFailureAlert.DefaultLookbackMinutes,
+        /* #14043 (V422): the Agent Alert Fired switch, NOT NULL in the store. APPENDED, same reason. */
+        bool AgentAlertFiredEnabled = false);
 
     /// <summary>The single global alert-settings row (id=1), the viewer's <c>AlertSettingsSelectSql</c>. Columns are in the
     /// order the service reads them (<c>StoreConfigProvider</c>). <c>AlertSettingsColumnReadLiveTests</c>
@@ -855,7 +857,8 @@ SELECT enabled, cpu_enabled, cpu_threshold_percent, cpu_mode, blocking_enabled, 
        severe_error_enabled,
        wait_pileup_enabled, wait_pileup_warning_requests, wait_pileup_critical_requests, wait_pileup_window_minutes,
        long_running_job_max_minutes,
-       report_failure_enabled, report_failure_lookback_minutes
+       report_failure_enabled, report_failure_lookback_minutes,
+       agent_alert_fired_enabled
 FROM config_alert_settings
 WHERE id = 1";
 
@@ -951,7 +954,9 @@ WHERE id = 1";
             /* #10153 (V342): the Wait Pile-up switch, bars and window at 108-111. */
             reader.GetBoolean(108), reader.GetInt32(109), reader.GetInt32(110), reader.GetInt32(111), reader.GetInt32(112),
             /* #1119 (V363): the Report Failure switch and lookback at 113-114. */
-            reader.GetBoolean(113), reader.GetInt32(114));
+            reader.GetBoolean(113), reader.GetInt32(114),
+            /* #14043 (V422): the Agent Alert Fired switch at 115. */
+            reader.GetBoolean(115));
     }
 
     /* ─────────────────────── delivery cooldown (a SECOND config table) ─────────────────────── */

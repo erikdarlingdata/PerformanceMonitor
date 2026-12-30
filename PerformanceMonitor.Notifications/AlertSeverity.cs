@@ -152,6 +152,8 @@ internal static class AlertSeverity
             "Collection Gap At Start" => ("#D97706", "WARNING", "\U0001F7E0"),
             /* #6874: fires Warning at its one site. */
             "Agent Alert Gaps" => ("#D97706", "WARNING", "\U0001F7E0"),
+            /* #14043: fires Warning, or Critical for the errors the Severe Error alert calls critical. */
+            "Agent Alert Fired" => ("#D97706", "WARNING", "\U0001F7E0"),
             /* #5450: fires Warning at its one site. */
             "Collection Gaps In History" => ("#D97706", "WARNING", "\U0001F7E0"),
             /* #3816: the other two policy families page under their own names, and each name has exactly ONE

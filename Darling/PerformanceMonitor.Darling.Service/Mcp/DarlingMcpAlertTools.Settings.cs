@@ -304,6 +304,8 @@ public sealed partial class DarlingMcpAlertTools
         identity_capacity = new { enabled = s.IdentityCapacityEnabled, warning_percent = s.IdentityCapacityWarningPercent, critical_percent = s.IdentityCapacityCriticalPercent },
         /* #6874: the Agent Alert Gaps alert (SQL Server Agent alert setup has a gap). Off by default. */
         agent_alert_gaps = new { enabled = s.AgentAlertGapsEnabled },
+        /* #14043: the Agent Alert Fired alert (an enabled SQL Server Agent alert fired since the last capture). Off by default. */
+        agent_alert_fired = new { enabled = s.AgentAlertFiredEnabled },
         /* #7041: the scheduled Daily Health Report. Off by default. send_at is a local time of day (HH:mm) in time_zone; time_zone null is the service host's zone; title null is "Daily Health Report". */
         daily_report = new { enabled = s.DailyReportEnabled, send_at = s.DailyReportSendAt, time_zone = s.DailyReportTimeZone, title = s.DailyReportTitle },
         /* #6873: the database protection alerts (a full backup, a log backup or a CHECKDB older than its threshold). Off by default. */

@@ -40,7 +40,7 @@ import {
   rollupTextId,
 } from "../util.js";
 import { VIZ } from "../panels.js";
-import { displayNameFor } from "../server-order.js";
+import { displayNameFor, sharedNames } from "../server-order.js";
 
 /* The empty state is the NORMAL case for most fleets — Always On is opt-in, and the collectors write no rows for
    an instance that hosts no AGs (and never run against Azure SQL Database). Say so plainly rather than implying
@@ -91,7 +91,8 @@ export async function renderAg(main, opts) {
 
   const d = res.data;
   const groups = (d && d.availability_groups) || [];
-  const dagRows = dagLinkRows(d, fleetCards);
+  const nameOf = sharedNames(fleetCards);
+  const dagRows = dagLinkRows(d, fleetCards, nameOf);
   if (!groups.length && !dagRows.length) {
     showPage(main, "ag", [pageHead(d), emptyStrip(NO_AGS_MESSAGE)]);
     return;
@@ -101,7 +102,7 @@ export async function renderAg(main, opts) {
     pageHead(d),
     truncationNote(d),
     groups.length ? rollup(d) : null,
-    ...groups.map((g) => agCard(g, fleetCards, groups)),
+    ...groups.map((g) => agCard(g, fleetCards, groups, nameOf)),
     distributedSection(dagRows, d),
   ]);
 }
@@ -121,7 +122,8 @@ const DAG_COLUMNS = [
 ];
 
 /* The table rows for the API's distributed_ags, or [] when there are none. */
-export function dagLinkRows(d, fleetCards) {
+export function dagLinkRows(d, fleetCards, nameOf) {
+  const shownName = nameOf || sharedNames(fleetCards);
   const dags = (d && Array.isArray(d.distributed_ags) && d.distributed_ags) || [];
   return dags.map((v) => ({
     dag_name: v.dag_name,
@@ -135,7 +137,7 @@ export function dagLinkRows(d, fleetCards) {
     worst_lag: v.worst_secondary_lag_seconds,
     database_count: v.database_count,
     last_commit: v.latest_commit_time,
-    reported_by: displayNameFor(fleetCards || [], v.server_name),
+    reported_by: shownName(v.server_name, displayNameFor(fleetCards, v.server_name)),
     severity: v.severity,
     is_stale: v.is_stale,
   }));
@@ -247,7 +249,7 @@ export function primaryText(g, groups) {
   return g.primary_replica;
 }
 
-function agCard(g, fleetCards, groups) {
+function agCard(g, fleetCards, groups, nameOf) {
   const cls = bandClass(g.severity);
 
   return el("div", { class: "card ag-card " + cls }, [
@@ -260,7 +262,7 @@ function agCard(g, fleetCards, groups) {
         ? el("span", { class: "ag-primary-note", text: "Primary: " + primaryText(g, groups) })
         : el("span", { class: "ag-primary-note muted", text: primaryNote(g) }),
     ]),
-    el("div", { class: "status-line", text: viewSubtitle(g, fleetCards) }),
+    el("div", { class: "status-line", text: viewSubtitle(g, fleetCards, nameOf) }),
     el("div", { class: "ag-replicas" }, (g.replicas || []).map(replicaChip)),
     databaseGrid(g),
   ]);
@@ -274,12 +276,13 @@ export function primaryNote(g) {
 
 /* Whose view this is, and how fresh. The two collector sweeps land independently, so the database grain gets its
    own "as of" whenever it differs from the replica grain. */
-export function viewSubtitle(g, fleetCards) {
+export function viewSubtitle(g, fleetCards, nameOf) {
+  const shownName = nameOf || sharedNames(fleetCards);
   /* #5489: a group past the fleet's offline mark is a memory of the last snapshot, not a current status — say
      so ahead of the "as reported by" line, which keeps the time the snapshot was taken. */
   let text =
     (g.is_stale ? "Stale: no current data. " : "") +
-    "As reported by " + displayNameFor(fleetCards, g.server_name) + ", " + (g.is_stale ? "last collected " : "collected ") + relTime(g.collection_time);
+    "As reported by " + shownName(g.server_name, displayNameFor(fleetCards, g.server_name)) + ", " + (g.is_stale ? "last collected " : "collected ") + relTime(g.collection_time);
   if (g.database_collection_time && g.database_collection_time !== g.collection_time) {
     text += ", databases " + relTime(g.database_collection_time);
   }

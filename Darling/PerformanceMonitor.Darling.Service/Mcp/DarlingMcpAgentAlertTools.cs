@@ -46,6 +46,8 @@ public sealed class DarlingMcpAgentAlertTools
         "While the Severe Error alert would page for the server (alerts and the alert switched on, not muted), these are not missing: severities 20 to 25 and errors 823 and 824 while system_health is collected, " +
         "severity 19 while the default trace is collected and on. " +
         "covered_by_severe_error_alert is true when either source counts. covered_severities and covered_errors list the ones with no Agent alert that it covers, and the missing and no_alerts_defined gaps count only what is left. " +
+        "While the Agent Alert Fired alert would report for the server (alerts and the alert switched on, agent_alerts collected, not muted), covered_by_agent_alert_fired_alert is true and an enabled alert without an operator is not a gap: " +
+        "covered_alerts_without_operator and covered_fired_unnotified name them. That alert reports firings from when it was switched on, so an earlier firing in the window was not sent. A missing or disabled alert stays a gap. " +
         "alerts[] is the newest capture in the window, with fired_in_window from the change in occurrence_count (null with only one capture). " +
         "Reads the agent_alerts collector (every 15 minutes), never a monitored server. Status words: unavailable (no capture in the window), " +
         "precondition (the collector was refused or is switched off for this server), not_collected (Azure SQL Database and Managed Instance have no Agent alerts, and the collector does not run on Amazon RDS).")]
@@ -99,10 +101,10 @@ public sealed class DarlingMcpAgentAlertTools
             }
 
             var notice = await NoticeAsync(emptyAnswer: false);
-            /* #11361: the Severe Error alert covers what its collected sources let it page on for this server. */
-            var severeErrorSources = await SevereErrorCoverage.ReadSourcesAsync(
+            /* #11361, #14043: what the Severe Error and Agent Alert Fired alerts report for this server. */
+            var coverage = await SevereErrorCoverage.ReadAgentAlertCoverageForServerAsync(
                 postgres, resolved.ServerId, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken);
-            var status = AgentAlertStatus.Evaluate(read.Alerts, severeErrorSources);
+            var status = AgentAlertStatus.Evaluate(read.Alerts, coverage);
             return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -117,9 +119,12 @@ public sealed class DarlingMcpAgentAlertTools
                 alert_count = read.Alerts.Count,
                 instance_status = status.Word,
                 gaps = status.Gaps.Select(g => new { code = g.Code, message = g.Message, alerts = g.Alerts, missing = g.Missing }),
-                covered_by_severe_error_alert = severeErrorSources != SevereErrorSources.None,
+                covered_by_severe_error_alert = coverage.SevereErrors != SevereErrorSources.None,
                 covered_severities = status.CoveredSeverities,
                 covered_errors = status.CoveredErrors,
+                covered_by_agent_alert_fired_alert = coverage.FiredAlert,
+                covered_alerts_without_operator = status.CoveredAlertsWithoutOperator,
+                covered_fired_unnotified = status.CoveredFiredUnnotified,
                 alerts = read.Alerts.Select(a => new
                 {
                     alert_id = a.AlertId,

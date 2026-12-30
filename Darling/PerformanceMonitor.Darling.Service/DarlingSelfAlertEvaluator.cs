@@ -1109,8 +1109,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
         Func<AlertMuteContext, string?>? digestWindowReason = null,
         Func<StoreGrowthSettings>? storeGrowthSettings = null,
         Func<bool>? reportFailureEnabled = null,
-        Func<int>? reportFailureLookbackMinutes = null)
+        Func<int>? reportFailureLookbackMinutes = null,
+        Func<bool>? agentAlertFiredEnabled = null)
     {
+        /* #14043: unsupplied behaves like a store at its shipped default: Agent Alert Fired is off. */
+        _agentAlertFiredEnabled = agentAlertFiredEnabled ?? (() => false);
         _digestWindowReason = digestWindowReason;
         /* #1119: unsupplied behaves like a store at its shipped defaults: Report Failure off, a 60-minute lookback. */
         _reportFailureEnabled = reportFailureEnabled ?? (() => false);
@@ -1241,6 +1244,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
         Func<CaptureSessionEnsureReport>? captureSessionsAfterRead = null,
         bool agentActivityEnabled = true)
     {
+        if (engine != CollectorTargetEngine.PostgreSql)
+        {
+            await ForgetAgentAlertFiredWhileOffAsync(postgres, serverId, serverName, cancellationToken);
+        }
+
         if (!_settings.AlertsEnabled)
         {
             return;
@@ -1282,6 +1290,25 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _logger?.LogError(ex, "[{Server}] Collection-health self-alert failed after {ElapsedMs} ms: {Message}", serverName, collectionReadClock.ElapsedMilliseconds, ex.Message);
             _readFailures?.RecordReadFailure(Key(serverId), CollectionSignalsReadName, collectionReadClock.ElapsedMilliseconds);
+        }
+
+        /* Agent Alert Fired (#14043): off by default. It judges captures already stored, so a server that has gone down since still reports them. */
+        if (_agentAlertFiredEnabled() && engine != CollectorTargetEngine.PostgreSql)
+        {
+            var firedReadClock = Stopwatch.StartNew();
+            try
+            {
+                await CheckAgentAlertsFiredAsync(postgres, serverId, serverName, cancellationToken, sweepGeneration: generation);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "[{Server}] Agent-alert-fired self-alert failed after {ElapsedMs} ms: {Message}", serverName, firedReadClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(Key(serverId), AgentAlertFiredReadName, firedReadClock.ElapsedMilliseconds);
+            }
         }
 
         if (!connected)
@@ -1396,13 +1423,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
             {
                 var read = await ReadAgentAlertSetupAsync(postgres, serverId, cancellationToken);
                 agentAlertReadClock.Restart();
-                /* #11361: the Severe Error alert covers what its collected sources let it page on for this server (severity 19 from the default trace, #14009). The
+                /* #11361: the Severe Error alert covers what its collected sources let it page on for this server (severity 19 from the default trace, #14009), and Agent Alert Fired covers alerts without an operator (#14043). The
                    one resolver the other surfaces use, so the alert and the card agree. A capture-less pass judges nothing, so it asks nothing. */
-                var severeErrorSources = read is null
-                    ? SevereErrorSources.None
-                    : await SevereErrorCoverage.ReadSourcesAsync(postgres, serverId, _utcNow(), DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken);
+                var coverage = read is null
+                    ? default
+                    : await SevereErrorCoverage.ReadAgentAlertCoverageForServerAsync(postgres, serverId, _utcNow(), DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken);
                 agentAlertReadClock.Restart();
-                await ApplyAgentAlertSetupAsync(serverId, serverName, read, cancellationToken, sweepGeneration: generation, severeErrorSources: severeErrorSources);
+                await ApplyAgentAlertSetupAsync(serverId, serverName, read, cancellationToken, sweepGeneration: generation, coverage: coverage);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

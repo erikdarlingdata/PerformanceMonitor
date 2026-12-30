@@ -30,6 +30,7 @@
 import { VIZ } from "../panels.js";
 import { keepScroll } from "../refresh-in-place.js";
 import { distinctLabels } from "../server-order.js";
+import { serverNamesForRows } from "../server-names.js";
 import { routeHash, el, mount, titleFromPick, showRefusal, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, isSessionExpired, localizeIsoText, storeHash, splitStoreHash, currentStore } from "../util.js";
 import { getSession } from "../views-api.js";
 import { watchDrafts, askBeforeLeaving, dropSettledAsk } from "../unsaved-edits.js";
@@ -152,6 +153,7 @@ const GROUP_LABELS = {
   log_backup_overdue: "Log backup overdue",
   checkdb_overdue: "CHECKDB overdue",
   agent_alert_gaps: "Agent alert gaps",
+  agent_alert_fired: "Agent alert fired",
   ag: "Availability Groups",
   delivery: "Delivery",
   health_bands: "Health Bands",
@@ -226,7 +228,7 @@ export const SETTING_SECTIONS = [
   {
     title: "Alert Thresholds",
     groups: ["cpu", "blocking", "deadlocks", "poison_wait", "runnable_queue", "client_timeouts", "long_running_query", "tempdb_space", "tempdb_log_space", "tempdb_growth_fit", "instance_restarted", "memory_dumps", "severe_error", "wait_pileup", "low_disk",
-      "self_alerts", "pvs", "file_growth", "long_running_job", "failed_job", "database_state", "agent_alert_gaps", "backup_overdue", "log_backup_overdue", "checkdb_overdue", "identity_capacity", "report_failure", "ag", "delivery"],
+      "self_alerts", "pvs", "file_growth", "long_running_job", "failed_job", "database_state", "agent_alert_gaps", "agent_alert_fired", "backup_overdue", "log_backup_overdue", "checkdb_overdue", "identity_capacity", "report_failure", "ag", "delivery"],
     top: ["alerts_enabled", "notify_connection_changes", "notify_connection_down_at_startup", "connection_refire_minutes",
       "cooldown_minutes"],
     groupFields: { long_running_query: ["enabled", "threshold_minutes", "max_results"] },
@@ -279,6 +281,7 @@ export const GROUP_FIELDS = {
   log_backup_overdue: ["enabled", "threshold_minutes"],
   checkdb_overdue: ["enabled", "threshold_hours"],
   agent_alert_gaps: ["enabled"],
+  agent_alert_fired: ["enabled"],
   ag: ["enabled", "lag_threshold_seconds", "redo_queue_threshold_kb", "disconnect_refire_minutes"],
   delivery: ["mode", "per_event_max", "cooldown_minutes", "send_resolutions"],
   analysis: ["enabled", "interval_minutes", "notifications_enabled", "notify_severity", "notify_cooldown_minutes",
@@ -1707,7 +1710,7 @@ function feedbackForm(r, rerender) {
   ]);
 }
 
-function feedbackCard(r, canEdit, rerender) {
+function feedbackCard(r, nameOf, canEdit, rerender) {
   const lines = (r.feedback || []).map((f) => el("li", { "data-fb-line": r.request_id, text: feedbackLine(f) }));
   /* #10245: the agent's dated corrections to the report, oldest first, each under its own time. The text skips localizeIsoText: it is the agent's, and a date in it stays as written. */
   const corrections = (Array.isArray(r.corrections) ? r.corrections : []).flatMap((c) => [
@@ -1715,7 +1718,7 @@ function feedbackCard(r, canEdit, rerender) {
     el("p", { text: c.text }),
   ]);
   return el("section", { class: "feedback-card", "data-request-id": r.request_id }, [
-    el("h4", { text: r.server_name + " - " + r.family + " - " + r.first_metric }),
+    el("h4", { text: nameOf(r.server_id, r.server_name) + " - " + r.family + " - " + r.first_metric }),
     el("p", { class: "mute-label", text: localizeIsoText("Reported " + r.reported_at_utc + " by " + r.agent_id + ": " + r.report_verdict) }),
     el("p", { text: r.root_cause }),
     ...corrections,
@@ -1736,7 +1739,7 @@ function windowPicker(name, choices, days, pick) {
 }
 
 async function buildFeedback(body, generation) {
-  const [session, res] = await Promise.all([getSession(), apiGet("/api/investigation-feedback?hours_back=" + feedbackDays * 24)]);
+  const [session, res, nameOf] = await Promise.all([getSession(), apiGet("/api/investigation-feedback?hours_back=" + feedbackDays * 24), serverNamesForRows()]);
   if (generation !== renderGeneration) return;
   const bad = failure(res);
   if (bad) return mount(body, bad);
@@ -1760,7 +1763,7 @@ async function buildFeedback(body, generation) {
   nodes.push(el("h3", { class: "section-title", text: "Reports" }));
   if (data.truncated === true) nodes.push(noticeStrip("Showing the newest " + requests.length + " reports; older ones in the window are not listed, and the counts above still cover them."));
   if (!requests.length) nodes.push(emptyStrip("No investigation has reported in this window."));
-  for (const r of requests) nodes.push(feedbackCard(r, canRecord, rerender));
+  for (const r of requests) nodes.push(feedbackCard(r, nameOf, canRecord, rerender));
   mount(body, nodes);
 }
 
@@ -1785,11 +1788,11 @@ export function judgedCases(data) {
   return list.filter((r) => r && typeof r.request_id === "string" && Array.isArray(r.feedback) && r.feedback.length > 0);
 }
 
-function practiceStartForm(cases) {
+function practiceStartForm(cases, nameOf) {
   const select = el("select", { class: "tag-input", "data-practice-case": "1", "aria-label": "Judged case to replay" },
     [el("option", { value: "", text: "(choose a judged case)" })].concat(cases.map((r) => el("option", {
       value: r.request_id,
-      text: (r.server_name || "?") + " - " + (r.family || "?") + " - " + (r.first_metric || "?") + " (" + (r.feedback.length) + " feedback)",
+      text: (nameOf(r.server_id, r.server_name) || "?") + " - " + (r.family || "?") + " - " + (r.first_metric || "?") + " (" + (r.feedback.length) + " feedback)",
     }))));
   select.value = practicePick;
   select.addEventListener("input", () => { practicePick = select.value; });
@@ -1859,9 +1862,9 @@ async function buildPractice(body, generation) {
   if (practiceAccess === "sign-in") nodes.push(captionStrip(SIGN_IN_SENTENCE));
   if (practiceAccess === "off") nodes.push(captionStrip(adminListOnlyNote(session.managed_store === true, "this page lists the scores only", "To start a practice request", true)));
   if (practiceAccess === "yes") {
-    const feedback = await apiGet("/api/investigation-feedback");
+    const [feedback, nameOf] = await Promise.all([apiGet("/api/investigation-feedback"), serverNamesForRows()]);
     if (generation !== renderGeneration) return;
-    nodes.push(practiceStartForm(feedback.kind === "data" ? judgedCases(feedback.data) : []));
+    nodes.push(practiceStartForm(feedback.kind === "data" ? judgedCases(feedback.data) : [], nameOf));
   }
   nodes.push(el("p", { class: "mute-label", "data-practice-window": "1", text: "Practice requests opened in the last " + windowSpan(data.hours_back, 720) + "." }));
   if (!agents.length) nodes.push(emptyStrip("No agent has reported on a practice request in this window."));

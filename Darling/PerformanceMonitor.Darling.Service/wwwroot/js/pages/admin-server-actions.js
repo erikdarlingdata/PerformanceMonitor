@@ -16,6 +16,7 @@
 
 import { VIZ } from "../panels.js";
 import { el, mount, showRefusal, errorStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { serverNamesForRows } from "../server-names.js";
 
 /** The registry's engine word as the page says it: sqlserver is SQL Server and postgres is PostgreSQL. Any other value is shown as it came. */
 export function engineWord(engine) {
@@ -77,8 +78,9 @@ export function serverActionWarning(serverName, action) {
     "Every agent change is journaled, and can be undone where that is possible.";
 }
 
-/** One row per server and per action its engine can run, plus a switch that is on but that the engine cannot run (shown with a note; it can only be turned off). */
-export function serverActionRows(data) {
+/** One row per server and per action its engine can run, plus a switch that is on but that the engine cannot run (shown with a note; it can only be turned off).
+    `nameOf` gives the shown server name, see serverNamesForRows. */
+export function serverActionRows(data, nameOf = (id, name) => name) {
   const servers = data && Array.isArray(data.servers) ? data.servers : [];
   const rows = [];
   for (const s of servers) {
@@ -89,7 +91,7 @@ export function serverActionRows(data) {
       rows.push({
         server_id: s.server_id,
         server_name: s.server_name,
-        server: s.server_name,
+        server: nameOf(s.server_id, s.server_name),
         engine: s.engine_name || (postgres ? "PostgreSQL" : "SQL Server"),
         action: serverActionLabel(a.action),
         action_key: a.action,
@@ -144,7 +146,7 @@ function switchButton(props) {
 
 /** Build the tab. `ctx` carries admin.js's own helpers: { getSession, failure, isCurrent(generation), repaint() }. */
 export async function buildServerActions(body, generation, ctx) {
-  const res = await apiGet("/api/server-actions");
+  const [res, nameOf] = await Promise.all([apiGet("/api/server-actions"), serverNamesForRows()]);
   if (!ctx.isCurrent(generation)) return;
   switchButtons.clear();
   const nodes = [];
@@ -168,14 +170,14 @@ export async function buildServerActions(body, generation, ctx) {
     key: "change", label: "Change", csv: false, copy: false,
     render: (row) => (row ? switchButton({
       class: "btn", type: "button", text: row.enabled ? "Turn off" : "Turn on...",
-      "aria-label": (row.enabled ? "Turn off " : "Turn on ") + row.action + " on " + row.server_name,
+      "aria-label": (row.enabled ? "Turn off " : "Turn on ") + row.action + " on " + row.server,
       onClick: () => (row.enabled ? change(row, false, ctx) : ask(row, ctx)),
     }) : null),
   };
   const columns = canDecide
     ? SERVER_ACTION_COLUMNS.filter((c) => c.key !== "note").concat([changeColumn], SERVER_ACTION_COLUMNS.filter((c) => c.key === "note"))
     : SERVER_ACTION_COLUMNS;
-  nodes.push(VIZ.table({ switches: serverActionRows(data) }, { rowsKey: "switches", columns, emptyText: "No server is registered." }));
+  nodes.push(VIZ.table({ switches: serverActionRows(data, nameOf) }, { rowsKey: "switches", columns, emptyText: "No server is registered." }));
   mount(body, nodes);
 }
 
@@ -191,9 +193,9 @@ async function ask(row, ctx) {
 
 function warningPanel(p, ctx) {
   const row = p.row;
-  return el("div", { class: "notice", role: "alertdialog", "aria-label": "Turn on " + row.action + " on " + row.server_name }, [
-    el("p", { class: "mute-label", text: "Turn on: " + row.action + " on " + row.server_name }),
-    el("p", { text: serverActionWarning(row.server_name, row.action_key) }),
+  return el("div", { class: "notice", role: "alertdialog", "aria-label": "Turn on " + row.action + " on " + row.server }, [
+    el("p", { class: "mute-label", text: "Turn on: " + row.action + " on " + row.server }),
+    el("p", { text: serverActionWarning(row.server, row.action_key) }),
     el("div", { class: "row-actions" }, [
       switchButton({ class: "btn primary", type: "button", text: "Turn it on", onClick: () => change(row, true, ctx) }),
       switchButton({ class: "btn", type: "button", text: "Cancel", onClick: () => { pending = null; ctx.repaint(); } }),
@@ -209,7 +211,9 @@ async function change(row, enabled, ctx) {
   ctx.repaint();
   try {
     const out = serverActionOutcome(await apiWrite("PUT", "/api/servers/" + encodeURIComponent(row.server_id) + "/actions/" + encodeURIComponent(row.action_key), { enabled }));
-    if (out.message) status = { message: out.message, isError: out.isError };
+    /* The service's sentence has the plain name, which two servers can share (#14157). */
+    const shared = row.server === row.server_name ? "" : row.server + ": ";
+    if (out.message) status = { message: shared + out.message, isError: out.isError };
   } catch (e) {
     status = { message: "Could not change the switch: " + (e && e.message ? e.message : String(e)), isError: true };
   } finally {

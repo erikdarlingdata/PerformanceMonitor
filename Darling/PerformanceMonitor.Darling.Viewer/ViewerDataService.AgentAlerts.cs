@@ -55,7 +55,7 @@ public sealed partial class ViewerDataService
         if (read.HasCapture)
         {
             /* #11361: the same resolver as the service's surfaces, so a covered severity reads the same on every one. */
-            var covered = await SevereErrorCoverage.ReadSourcesAsync(
+            var covered = await SevereErrorCoverage.ReadAgentAlertCoverageForServerAsync(
                 _dataSource, server.ServerId, windowEndUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
             var status = AgentAlertStatus.Evaluate(read.Alerts, covered);
             return new ViewerAgentAlertsRead(status.Word, null, status, read);

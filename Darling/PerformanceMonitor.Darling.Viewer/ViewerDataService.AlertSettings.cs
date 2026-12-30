@@ -288,6 +288,25 @@ ON CONFLICT (id) DO UPDATE SET
         return version is int known && known >= SsrsExecutionLogTable.Version;
     }
 
+    /* #14043 (V422): the Agent Alert Fired switch, APPENDED after the Report Failure settings the same way: ordinal 115 in the read, $116 in the upsert. */
+    /// <summary>The alert-settings read for a store at V422 or newer: <see cref="AlertSettingsSelectSqlV363"/> plus the Agent Alert Fired switch at ordinal 115.</summary>
+    public const string AlertSettingsSelectSqlV422 =
+        "SELECT " + AlertSettingsColumns + ", " + LongRunningJobMaxMinutesColumn + ", " + ReportFailureColumns + ", " + AgentAlertFiredSwitch.Column
+        + " FROM config_alert_settings WHERE id = 1";
+
+    /// <summary>The alert-settings upsert for a store at V422 or newer: <see cref="AlertSettingsUpsertSqlV363"/> plus the Agent Alert Fired switch at $116.</summary>
+    public static readonly string AlertSettingsUpsertSqlV422 = AlertSettingsUpsertSqlV363
+        .Replace(", modified_at)", ", " + AgentAlertFiredSwitch.Column + ", modified_at)", StringComparison.Ordinal)
+        .Replace("(now() AT TIME ZONE 'UTC'))", "$116, (now() AT TIME ZONE 'UTC'))", StringComparison.Ordinal)
+        .Replace("modified_at = (now()", AgentAlertFiredSwitch.Column + " = EXCLUDED." + AgentAlertFiredSwitch.Column + ", modified_at = (now()", StringComparison.Ordinal);
+
+    /// <summary>Whether the store has the Agent Alert Fired switch (V422, #14043). A probe that cannot tell reads as "no", the rule above.</summary>
+    public async Task<bool> StoreHasAgentAlertFiredSwitchAsync(CancellationToken cancellationToken = default)
+    {
+        var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
+        return version is int known && known >= AgentAlertFiredSwitch.Version;
+    }
+
     /// <summary>The two <c>cpu_mode</c> values the service honors (it compares case-insensitively against
     /// <see cref="CpuModeSql"/>; anything else is total).</summary>
     public const string CpuModeSql = "sql";
@@ -299,7 +318,8 @@ ON CONFLICT (id) DO UPDATE SET
     {
         var withMaxMinutes = await StoreHasLongRunningJobMaxMinutesAsync(cancellationToken);
         var withReportFailure = await StoreHasReportFailureSettingsAsync(cancellationToken);
-        await using var command = _dataSource.CreateCommand(withReportFailure ? AlertSettingsSelectSqlV363 : withMaxMinutes ? AlertSettingsSelectSqlV352 : AlertSettingsSelectSql);
+        var withAgentAlertFired = await StoreHasAgentAlertFiredSwitchAsync(cancellationToken);
+        await using var command = _dataSource.CreateCommand(withAgentAlertFired ? AlertSettingsSelectSqlV422 : withReportFailure ? AlertSettingsSelectSqlV363 : withMaxMinutes ? AlertSettingsSelectSqlV352 : AlertSettingsSelectSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         return await reader.ReadAsync(cancellationToken) ? ReadAlertSettingsRow(reader) : null;
@@ -313,9 +333,10 @@ ON CONFLICT (id) DO UPDATE SET
 
         var withMaxMinutes = await StoreHasLongRunningJobMaxMinutesAsync(cancellationToken);
         var withReportFailure = await StoreHasReportFailureSettingsAsync(cancellationToken);
-        await using var command = _dataSource.CreateCommand(withReportFailure ? AlertSettingsUpsertSqlV363 : withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql);
+        var withAgentAlertFired = await StoreHasAgentAlertFiredSwitchAsync(cancellationToken);
+        await using var command = _dataSource.CreateCommand(withAgentAlertFired ? AlertSettingsUpsertSqlV422 : withReportFailure ? AlertSettingsUpsertSqlV363 : withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        BindAlertSettingsUpsert(command, row, withMaxMinutes, withReportFailure);
+        BindAlertSettingsUpsert(command, row, withMaxMinutes, withReportFailure, withAgentAlertFired);
         await ExecuteWriteAsync(command, cancellationToken);
     }
 
@@ -325,11 +346,12 @@ ON CONFLICT (id) DO UPDATE SET
     {
         var withMaxMinutes = await StoreHasLongRunningJobMaxMinutesAsync(cancellationToken);
         var withReportFailure = await StoreHasReportFailureSettingsAsync(cancellationToken);
+        var withAgentAlertFired = await StoreHasAgentAlertFiredSwitchAsync(cancellationToken);
         await SaveEditsAsync(
             opened, edited, s_noGroups,
-            withReportFailure ? AlertSettingsSelectSqlV363 : withMaxMinutes ? AlertSettingsSelectSqlV352 : AlertSettingsSelectSql, ReadAlertSettingsRow,
-            withReportFailure ? AlertSettingsUpsertSqlV363 : withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql,
-            (command, row) => BindAlertSettingsUpsert(command, row, withMaxMinutes, withReportFailure),
+            withAgentAlertFired ? AlertSettingsSelectSqlV422 : withReportFailure ? AlertSettingsSelectSqlV363 : withMaxMinutes ? AlertSettingsSelectSqlV352 : AlertSettingsSelectSql, ReadAlertSettingsRow,
+            withAgentAlertFired ? AlertSettingsUpsertSqlV422 : withReportFailure ? AlertSettingsUpsertSqlV363 : withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql,
+            (command, row) => BindAlertSettingsUpsert(command, row, withMaxMinutes, withReportFailure, withAgentAlertFired),
             (_, _, row) =>
             {
                 KeepPairsInOrder(opened, edited, row);
@@ -338,7 +360,7 @@ ON CONFLICT (id) DO UPDATE SET
             cancellationToken);
     }
 
-    private static void BindAlertSettingsUpsert(NpgsqlCommand command, AlertSettingsRow row, bool withMaxMinutes, bool withReportFailure)
+    private static void BindAlertSettingsUpsert(NpgsqlCommand command, AlertSettingsRow row, bool withMaxMinutes, bool withReportFailure, bool withAgentAlertFired)
     {
         BindAlertSettings(command, row);
         if (withMaxMinutes)
@@ -353,6 +375,11 @@ ON CONFLICT (id) DO UPDATE SET
             /* #1119 (V363): $114-$115, bound only when the statement names the columns. The lookback is clamped to the bounds the service reads it with. */
             command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = row.ReportFailureEnabled });                                  // $114
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ReportFailureLookback.Clamp(row.ReportFailureLookbackMinutes) });     // $115
+        }
+
+        if (withAgentAlertFired)
+        {
+            command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = row.AgentAlertFiredEnabled });   // $116, #14043 (V422)
         }
     }
 
@@ -648,6 +675,8 @@ ON CONFLICT (id) DO UPDATE SET
         /* #1119 (V363): the Report Failure switch and lookback at ordinals 113-114, present only when the V363 SELECT ran. */
         ReportFailureEnabled = reader.FieldCount > 113 && reader.GetBoolean(113),
         ReportFailureLookbackMinutes = reader.FieldCount > 114 ? reader.GetInt32(114) : ReportFailureLookback.DefaultMinutes,
+        /* #14043 (V422): the Agent Alert Fired switch at ordinal 115, present only when the V422 SELECT ran. */
+        AgentAlertFiredEnabled = reader.FieldCount > 115 && reader.GetBoolean(115),
     };
 
     /// <summary>Maps the Settings window's CPU-mode combo tag ("Total"/"SqlOnly") to the store value.</summary>
@@ -721,6 +750,9 @@ public sealed class AlertSettingsRow
     /// the store is at V363 or newer (<see cref="ViewerDataService.StoreHasReportFailureSettingsAsync"/>); the defaults mirror the V363 DDL defaults.</summary>
     public bool ReportFailureEnabled { get; set; }
     public int ReportFailureLookbackMinutes { get; set; } = ReportFailureLookback.DefaultMinutes;
+    /// <summary>#14043 (V422): the Agent Alert Fired switch, off by default. Read and written only when the store is at V422 or newer
+    /// (<see cref="ViewerDataService.StoreHasAgentAlertFiredSwitchAsync"/>).</summary>
+    public bool AgentAlertFiredEnabled { get; set; }
     public int CollectionStaleMinutes { get; set; } = 30;
     public int CollectionFailureThreshold { get; set; } = 10;
     public int DiskCriticalFreePercent { get; set; } = 3;
@@ -1057,6 +1089,7 @@ public sealed class AlertSettingsRow
             && WaitPileupWindowMinutes == other.WaitPileupWindowMinutes
             && LongRunningJobMaxMinutes == other.LongRunningJobMaxMinutes
             && ReportFailureEnabled == other.ReportFailureEnabled
-            && ReportFailureLookbackMinutes == other.ReportFailureLookbackMinutes;
+            && ReportFailureLookbackMinutes == other.ReportFailureLookbackMinutes
+            && AgentAlertFiredEnabled == other.AgentAlertFiredEnabled;
     }
 }

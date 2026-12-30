@@ -1553,10 +1553,11 @@ public partial class MainWindow : Window
                 {
                     /* IsCardFor matches a card to its server with GetServerId, so the card is built under that same id. */
                     var serverId = RemoteCollectorService.GetServerId(server);
-                    var summary = await Task.Run(() => _dataService.GetServerSummaryAsync(serverId, server.DisplayNameWithIntent, server.RegisteredAtUtc));
+                    var (serverName, shownName, displayName) = (server.ServerName, server.PickerName, server.DisplayNameWithIntent);
+                    var summary = await Task.Run(() => _dataService.GetServerSummaryAsync(serverId, displayName, server.RegisteredAtUtc));
                     if (summary != null)
                     {
-                        summary.TakeNames(server);
+                        summary.TakeNames(serverName, shownName);
                         summary.Clock = await ReadOverviewClockAsync(serverId, refreshClocks);
                         summary.IsSilenced = _alertStateService.IsServerSilenced(server.Id);
                         summary.IsEnabled = server.IsEnabled;
@@ -2544,7 +2545,8 @@ public partial class MainWindow : Window
        store at Full, as the operator's own window (mcp.dataDetail masks agents over MCP only, so _mcpDataDetail is not used here). */
     private void InvestigationsButton_Click(object sender, RoutedEventArgs e)
     {
-        var reader = new PerformanceMonitorLite.Investigations.InvestigationPanelReader(InvestigationStore);
+        var reader = new PerformanceMonitorLite.Investigations.InvestigationPanelReader(InvestigationStore,
+            sharedNames: () => ServerConnection.SharedNames(_serverManager.GetAllServers(), s => s.DisplayNameWithIntent));
         var agentIdentities = _dataService is { } dataService
             ? new PerformanceMonitorLite.Windows.AgentIdentitiesViewModel(
                 new Database.AgentIdentityStore(_databaseInitializer),

@@ -278,6 +278,67 @@ Without a user in the catalog database, the collection run notes that the login 
 
 The view holds the report path, the user name and, for a failed execution, the report's parameters. Darling stores `parameters` and `additional_info` only for executions whose status is not `rsSuccess`, and judges each `name=value` pair of the parameters with the same filter that withholds sensitive statement text: a pair it names keeps its name and its value becomes `(withheld)`. A parameter whose name contains `pass`, `pwd`, `secret`, `token`, `credential`, `connectionstring`, `connstr`, `apikey`, `accesskey`, `privatekey`, `signingkey` or `encryptionkey`, or whose whole name is `key` (case and the separators `_`, `-`, `.` and space ignored, so `ProductKey` and `KeyDate` stay visible), has its value withheld whatever the value is, because that filter reads SQL text and does not recognise a bare secret. The same filter judges `additional_info` (the execution's `AdditionalInfo` XML, which can carry a data source's connection details) whole: a document it names is stored as `(withheld)`.
 
+### Agent alert for error 825 (optional)
+
+Darling only. Applies to SQL Server with SQL Server Agent. Optional, for the [Agent Alert Fired](alerts.md) alert, which is off by default.
+
+Error 825 means that a read succeeded only after a retry, an early sign of a storage problem. SQL Server does not write it to system_health or to the default trace, so the Severe Error alert cannot see it. Its severity is 10, so an Agent alert for severities 19 to 25 does not catch it either. An Agent alert for the error number counts it, and Darling reads the count.
+
+Turn on Agent Alert Fired first. The script creates the alert without an operator, and without Agent Alert Fired that is a gap of its own (an alert that tells no operator).
+
+An administrator runs the script once on the monitored server, as a member of `sysadmin`. Darling never runs it, and the monitoring login needs no new permission. A second run changes nothing.
+
+```sql
+/* Any alert for error 825 is enough, whatever its name. */
+IF EXISTS
+(
+    SELECT
+        1/0
+    FROM msdb.dbo.sysalerts AS a
+    WHERE a.message_id = 825
+)
+BEGIN
+    PRINT N'An alert for error 825 already exists. Nothing was changed. Check that it is enabled and not limited to one database.';
+END
+ELSE IF EXISTS
+(
+    SELECT
+        1/0
+    FROM msdb.dbo.sysalerts AS a
+    WHERE a.name = N'Error 825 - Read retry'
+)
+BEGIN
+    PRINT N'Another alert already has the name Error 825 - Read retry. Nothing was changed. Use another name in this script.';
+END
+ELSE
+BEGIN
+    EXECUTE msdb.dbo.sp_add_alert
+        @name = N'Error 825 - Read retry',
+        @message_id = 825,
+        @severity = 0,
+        @enabled = 1,
+        @delay_between_responses = 0,
+        @include_event_description_in = 0;
+END;
+```
+
+To remove it:
+
+```sql
+IF EXISTS
+(
+    SELECT
+        1/0
+    FROM msdb.dbo.sysalerts AS a
+    WHERE a.name = N'Error 825 - Read retry'
+    AND   a.message_id = 825
+)
+BEGIN
+    EXECUTE msdb.dbo.sp_delete_alert
+        @name = N'Error 825 - Read retry';
+END;
+```
+
 ### Error log read (CHECKDB)
 
 The CHECKDB part of the protection collector reads the SQL Server error log with `sp_readerrorlog` and `sp_enumerrorlogs`. Both run under `VIEW SERVER STATE`, which the grants above already include, so there is no new grant. A login without `VIEW SERVER STATE` cannot run the protection collector's main query at all. On SQL Server 2022, a login that has only `VIEW SERVER PERFORMANCE STATE` reads the backups but gets the error log read refused (error 27219). The database protection row then shows a `precondition` that names `VIEW SERVER STATE`. See [CHECKDB Overdue and Availability Groups](darling/alerts-and-notifications.md#checkdb-overdue-and-availability-groups).

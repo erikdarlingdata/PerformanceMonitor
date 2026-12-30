@@ -963,6 +963,15 @@ try {
     healthSentenceClasses: findAll(health, (n) => hasClass(n, "stat-sentence")).map((n) => n.textContent),
     healthTiles: findAll(health, (n) => hasClass(n, "stat")).map((n) => n.textContent),
     gapHeadersWithoutAlerts: headersOf(gapsMissing),
+    /* #14043: a reply of an older service lacks the covered fields and keeps the panel's own words. */
+    gapCoverage: [
+      {},
+      { covered_severities: [20, 21], covered_errors: [823], covered_alerts_without_operator: [], covered_fired_unnotified: [] },
+      { covered_alerts_without_operator: ["Error 825"], covered_fired_unnotified: ["Error 825"] },
+    ].map((covered) => {
+      const data = { gaps: [], ...covered };
+      return [gapSpec.noteFrom(data) || "", panels.VIZ.table(data, gapSpec).textContent];
+    }),
     gapHeadersWithAlerts: headersOf(gapsNamed),
     pressure,
     legend,

@@ -215,6 +215,8 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public string DailyReportTitle => Reports.DailyHealthReportSettings.ResolveTitle(_config.Alerts.DailyReportTitle);
     /// <summary>#6874: the Agent Alert Gaps alert's switch. Off by default; not on <see cref="IAlertEngineSettings"/> because Lite has no such alert.</summary>
     public bool AgentAlertGapsEnabled => _config.Alerts.AgentAlertGapsEnabled;
+    /// <summary>#14043: the Agent Alert Fired alert's switch. Off by default; not on <see cref="IAlertEngineSettings"/> because Lite has no such alert.</summary>
+    public bool AgentAlertFiredEnabled => _config.Alerts.AgentAlertFiredEnabled;
     /// <summary>#6873: the three database protection alerts' switches. Off by default; not on <see cref="IAlertEngineSettings"/> because Lite has no such alerts.</summary>
     public bool BackupOverdueEnabled => _config.Alerts.BackupOverdueEnabled;
     public bool LogBackupOverdueEnabled => _config.Alerts.LogBackupOverdueEnabled;

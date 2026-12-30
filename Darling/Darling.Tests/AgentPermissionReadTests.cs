@@ -238,6 +238,33 @@ public sealed class AgentIdentitiesTabTests
         }
     });
 
+    /// <summary>#14157: each of the five lists tells two servers with one name apart by the address.</summary>
+    [Fact]
+    public void EveryList_ShowsTheAddress_ForASharedServerNameOnly() => StaTestThread.Run(() =>
+    {
+        AgentIdentityServer[] servers =
+        [
+            new(1, "Sales Reporting", "sql-a.example.com"), new(2, "Sales Reporting", "sql-b.example.com"), new(3, "Billing", "sql-c.example.com"),
+        ];
+        var grant = new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner");
+        var seen = new DateTime(2026, 3, 2, 12, 0, 0, DateTimeKind.Utc);
+        var held = servers.Select(s => new AgentIdentityPermissions(new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", seen, null,
+            s.ServerId, s.ServerName, seen, "h", false, 1, 1, [], [grant])).ToList();
+        var changes = servers.Select(s => new AgentPermissionChangeRow(s.ServerId, s.ServerId, s.ServerName, 41, "agent", AgentIdentity.Login,
+            new AgentGrantChange(true, grant), true, null, seen)).ToList();
+        var alerts = servers.Select(s => new AgentAlertRow(seen, s.ServerId, s.ServerName, "metric", null, true, false)).ToList();
+        var activity = servers.Select(s => Ran with { ServerId = s.ServerId, ServerName = s.ServerName }).ToList();
+        var tab = new AgentIdentitiesTab();
+        tab.Show(new AgentIdentitiesRead(servers, new AgentPermissionsRead(3, 3, true, held), changes, alerts, activity, NoActivity), new AgentIdentityServer(0, "All servers"));
+
+        string[] expected = ["Sales Reporting (sql-a.example.com)", "Sales Reporting (sql-b.example.com)", "Billing"];
+        Assert.Equal(expected, tab.IdentitiesGrid.Items.Cast<AgentIdentityViewRow>().Select(static r => r.Server));
+        Assert.Equal(expected, tab.GrantsGrid.Items.Cast<AgentGrantViewRow>().Select(static r => r.Server));
+        Assert.Equal(expected, tab.ChangesGrid.Items.Cast<AgentGrantChangeViewRow>().Select(static r => r.Server));
+        Assert.Equal(expected, tab.AlertsGrid.Items.Cast<AgentIdentityAlertViewRow>().Select(static r => r.Server));
+        Assert.Equal(expected, tab.ActivityGrid.Items.Cast<AgentActivityViewRow>().Select(static r => r.Server));
+    });
+
     [Fact]
     public void PickingAServerWhoseReadFails_LeavesNoRowsOfTheLastOne() => StaTestThread.Run(() =>
     {

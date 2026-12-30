@@ -457,6 +457,18 @@ public sealed class WebTileTruthsTests
     }
 
     [Fact]
+    public void AlertSetupGaps_SayWhatDarlingsOwnAlertsCover_AndNeverCallACoveredSetupComplete()
+    {
+        var words = Run().GetProperty("gapCoverage").EnumerateArray().Select(Strings).ToArray();
+        Assert.Equal("", words[0][0]);
+        Assert.Contains("Every severity from 19 to 25", words[0][1], StringComparison.Ordinal);
+        Assert.Equal("Covered by the Severe Error alert: severity 20, 21 and error 823.", words[1][0]);
+        Assert.Contains("Every other required severity and error", words[1][1], StringComparison.Ordinal);
+        Assert.Equal("The Agent Alert Fired alert reports new firings of alerts without an operator: Error 825.", words[2][0]);
+        Assert.Contains("No gaps beside what Darling's own alerts cover.", words[2][1], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MemoryPressureEvents_ShowsWords_AndFillsTheRow()
     {
         var p = Run().GetProperty("pressure");

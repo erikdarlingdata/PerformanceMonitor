@@ -55,6 +55,40 @@ public sealed class WebServerActionsBehaviourTests
         }
     }
 
+    private static readonly string[] SharedLabels = ["Sales Reporting (sql-a.example.com)", "Sales Reporting (sql-b.example.com)", "Billing"];
+
+    private static string?[] Texts(JsonElement list) => list.EnumerateArray().Select(static t => t.GetString()).ToArray();
+
+    /// <summary>#14157: a name two servers share carries the address in every list, confirm step and outcome. A name one server has stays as it is.</summary>
+    [Theory]
+    [InlineData("sharedServerActions", 1)]
+    [InlineData("sharedAgentChanges", 2)]
+    [InlineData("sharedAgentIdentities", 5)]
+    public void ASharedServerName_CarriesItsAddress(string scenario, int tables)
+    {
+        var page = Run(scenario);
+        var shown = page.GetProperty("shown").EnumerateObject().ToArray();
+        Assert.Equal(tables, shown.Length);
+        Assert.All(shown, static t => Assert.Equal(SharedLabels, Texts(t.Value)));
+        foreach (var text in new[] { "confirm", "outcome" })
+        {
+            if (page.TryGetProperty(text, out var said))
+                Assert.Contains("sql-b.example.com", said.GetString(), StringComparison.Ordinal);
+        }
+
+        if (page.TryGetProperty("putUrl", out var put))
+            Assert.Equal("/api/servers/2/actions/a", put.GetString());
+    }
+
+    /// <summary>#14157: the labels come from the sidebar's fleet answer, or from one fleet read when the sidebar has none yet.</summary>
+    [Fact]
+    public void TheNamesForRows_CountADisabledServer_AndFallBackToTheFleet()
+    {
+        var names = Run("namesForRows");
+        Assert.Equal(SharedLabels, Texts(names.GetProperty("withADisabledServer")));
+        Assert.Equal(SharedLabels, Texts(names.GetProperty("fromTheFleet")));
+    }
+
     /// <summary>#14040: the Agent Identities tab tells a missing capture and an unread scope apart from holding nothing, says what is cut, and reads the picked server.</summary>
     [Fact]
     public void TheAgentIdentitiesTab_ShowsWhatIsUnknown_AndReadsThePickedServer()
