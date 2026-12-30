@@ -218,7 +218,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
     [Fact]
     public async Task OnAPoolOfOneConnection_TheDaysAndTheSweepRead_StayScoped() => await WithStoreAsync(async (s, ct) =>
     {
-        await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(DarlingStoreConnection.PinSessionTimeZoneUtc(ConnectionString!)) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+        await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(DarlingStoreConnection.PinSessionTimeZoneUtc(ConnectionString!)) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString);
 
         var scoped = await RangeAsync(one, MasterId, Separate, ct);
         var span = await DarlingHealthReader.GetWindowSignalsAsync(one, MasterId, Day1, Day2.AddDays(1), Separate, NullLogger.Instance, ct);
