@@ -30,43 +30,48 @@ public sealed class ViewerPostgresTabSectionsTests
         new(7, "pg-sections", "pg-sections", true, null, engineKind: MonitoredEngineKind.Postgres, postgresMajorVersion: 17);
 
     [Fact]
-    public async Task WithOneSectionHeld_TheOthersStart_TheCapIsNotPassed_AndOneFailureLeavesTheOthersRunning()
+    public void WithOneSectionHeld_TheOthersStart_TheCapIsNotPassed_AndOneFailureLeavesTheOthersRunning()
     {
-        var held = new TaskCompletionSource();
-        var release = Enumerable.Range(0, 8).Select(_ => new TaskCompletionSource()).ToList();
-        var started = new List<int>();
-        var failed = new List<int>();
-        var running = 0;
-        var peak = 0;
-
-        ViewerServerTab.PgSection Make(int index, Task wait) => new(
-            async () =>
-            {
-                started.Add(index);
-                peak = Math.Max(peak, ++running);
-                try { await wait; }
-                finally { running--; }
-            },
-            _ => failed.Add(index));
-
-        var sections = new List<ViewerServerTab.PgSection> { Make(0, held.Task) };
-        sections.AddRange(release.Select((r, i) => Make(i + 1, r.Task)));
-        var all = ViewerServerTab.RunPgSectionsAsync(sections);
-
-        await WaitUntil(() => started.Count == ViewerServerTab.PgSectionWidth);
-        release[0].SetException(new InvalidOperationException("boom"));
-        foreach (var r in release.Skip(1))
+        /* One thread, as in the Viewer, so the lists and counters need no lock. */
+        StaTestThread.Run(async () =>
         {
-            r.SetResult();
-        }
+            var held = new TaskCompletionSource();
+            var release = Enumerable.Range(0, 8).Select(_ => new TaskCompletionSource()).ToList();
+            var started = new List<int>();
+            var failed = new List<int>();
+            var running = 0;
+            var peak = 0;
 
-        await WaitUntil(() => started.Count == sections.Count);
-        Assert.False(all.IsCompleted);
-        Assert.Equal(ViewerServerTab.PgSectionWidth, peak);
-        Assert.Equal(new[] { 1 }, failed);
+            ViewerServerTab.PgSection Make(int index, Task wait) => new(
+                async () =>
+                {
+                    started.Add(index);
+                    peak = Math.Max(peak, ++running);
+                    try { await wait; }
+                    finally { running--; }
+                },
+                _ => failed.Add(index));
 
-        held.SetResult();
-        await all;
+            var sections = new List<ViewerServerTab.PgSection> { Make(0, held.Task) };
+            sections.AddRange(release.Select((r, i) => Make(i + 1, r.Task)));
+            var all = ViewerServerTab.RunPgSectionsAsync(sections);
+
+            await WaitUntil(() => started.Count == ViewerServerTab.PgSectionWidth);
+            release[0].SetException(new InvalidOperationException("boom"));
+            foreach (var r in release.Skip(1))
+            {
+                r.SetResult();
+            }
+
+            await WaitUntil(() => started.Count == sections.Count);
+            await WaitUntil(() => failed.Count == 1);
+            Assert.False(all.IsCompleted);
+            Assert.Equal(ViewerServerTab.PgSectionWidth, peak);
+            Assert.Equal(new[] { 1 }, failed);
+
+            held.SetResult();
+            await all;
+        });
     }
 
     [Fact]

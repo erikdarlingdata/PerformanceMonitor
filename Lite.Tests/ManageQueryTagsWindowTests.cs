@@ -64,6 +64,8 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
                 window.PriorityBox.Text = priority;
                 save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Assert.False(window.WorkArea.IsEnabled);
+                /* Focus() raises no event on a control that still has the keyboard, so the window's focused element would stay null (#14193). */
+                System.Windows.Input.Keyboard.ClearFocus();
                 System.Windows.Input.FocusManager.SetFocusedElement(window, null);
                 Assert.True(await PumpUntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny), "the save did not finish");
                 Assert.Same(end, System.Windows.Input.FocusManager.GetFocusedElement(window));
