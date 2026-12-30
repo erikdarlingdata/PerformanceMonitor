@@ -11,6 +11,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -215,6 +216,43 @@ public sealed class ViewerFleetSweepsReadTests
         Assert.Equal($"1 of {FleetSweepWatchStateMachine.EntryConsecutiveSweeps} hits to open", rows[0].Position);
         Assert.Equal("server 7", rows[1].Server);
         Assert.Equal($"1 of {FleetSweepWatchStateMachine.ExitConsecutiveSweeps} quiet to close", rows[1].Position);
+    }
+
+    /// <summary>#14157: each list of a sweep shows the address of a server whose name another server has, and only then.</summary>
+    [Fact]
+    public void TheTabsRows_ShowTheAddress_OfASharedServerNameOnly()
+    {
+        var names = SharedServerNames.Of(new[]
+        {
+            (1, "Sales Reporting", "sql-a.example.com"),
+            (2, "Sales Reporting", "sql-b.example.com"),
+            (3, "Billing", "sql-c.example.com"),
+        });
+        var detail = JsonNode.Parse("""
+            {"verdicts": [{"server_id": 1, "server": "Sales Reporting"}, {"server_id": 2, "server": "Sales Reporting"}, {"server_id": 3, "server": "Billing"}],
+             "would_have_paged": [{"server_id": 2, "server": "Sales Reporting"}, {"server_id": 3, "server": "Billing"}, {"server_id": 9}],
+             "report": {"changes": {"band_transitions": [{"server_id": 2, "server": "Sales Reporting"}, {"server": "Sales Reporting"}, {"server": "Billing"}]}}}
+            """)!.AsObject();
+        var a = names.LabelOf(1, "Sales Reporting");
+        var b = names.LabelOf(2, "Sales Reporting");
+        Assert.Contains("sql-b.example.com", b, StringComparison.Ordinal);
+
+        Assert.Equal(new[] { a, b, "Billing" }, FleetSweepsRows.Verdicts(detail, names).Select(r => r.Server));
+        Assert.Equal(new[] { b, "Billing", "server 9" }, FleetSweepsRows.WouldHavePaged(detail, names)!.Select(r => r.Server));
+
+        /* A transition without an id does not say which of two servers with one name it is about. */
+        Assert.Equal(new[] { b, "Sales Reporting", "Billing" }, FleetSweepsRows.Transitions(detail, names).Select(r => r.Server));
+
+        var oneOfThem = JsonNode.Parse("""
+            {"verdicts": [{"server_id": 1, "server": "Sales Reporting"}, {"server_id": 3, "server": "Billing"}],
+             "report": {"changes": {"band_transitions": [{"server": "Sales Reporting"}]}}}
+            """)!.AsObject();
+        Assert.Equal(a, Assert.Single(FleetSweepsRows.Transitions(oneOfThem, names)).Server);
+
+        var watch = JsonNode.Parse("""
+            {"items": [{"server_id": 1, "server": "Sales Reporting"}, {"server_id": 3, "server": "Billing"}, {"server_id": 0, "fleet_scope": true}]}
+            """)!.AsObject();
+        Assert.Equal(new[] { a, "Billing", "Fleet" }, FleetSweepsRows.WatchItems(watch, names).Select(r => r.Server));
     }
 
     [Fact]

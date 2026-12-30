@@ -144,7 +144,7 @@ internal static class FleetSweepsRows
     }
 
     /// <summary>The per-server verdict rows (previous band beside band, the reason for each).</summary>
-    internal static List<FleetSweepVerdictRow> Verdicts(JsonObject detail) =>
+    internal static List<FleetSweepVerdictRow> Verdicts(JsonObject detail, SharedServerNames? names = null) =>
         Objects(detail["verdicts"])
             .Select(v => new FleetSweepVerdictRow(
                 Str(v, "server"),
@@ -154,7 +154,7 @@ internal static class FleetSweepsRows
             .ToList();
 
     /// <summary>The would-have-paged ledger rows; null when the sweep carries no ledger (an alerts-on sweep: no check was made).</summary>
-    internal static List<FleetSweepWouldHavePagedRow>? WouldHavePaged(JsonObject detail) =>
+    internal static List<FleetSweepWouldHavePagedRow>? WouldHavePaged(JsonObject detail, SharedServerNames? names = null) =>
         detail["would_have_paged"] is JsonArray
             ? Objects(detail["would_have_paged"])
                 .Select(w => new FleetSweepWouldHavePagedRow(
@@ -165,7 +165,7 @@ internal static class FleetSweepsRows
             : null;
 
     /// <summary>The band transitions of the embedded report's <c>changes</c> block.</summary>
-    internal static List<FleetSweepTransitionRow> Transitions(JsonObject detail) =>
+    internal static List<FleetSweepTransitionRow> Transitions(JsonObject detail, SharedServerNames? names = null) =>
         Objects(Obj(Obj(detail["report"])["changes"])["band_transitions"])
             .Select(t => new FleetSweepTransitionRow(
                 Str(t, "server"), Str(t, "from"), Str(t, "to"), Str(t, "reason") is { Length: > 0 } r ? LocalTimes(r) : "—"))
@@ -244,7 +244,7 @@ internal static class FleetSweepsRows
     }
 
     /// <summary>The watch-item rows; the position reads against the bars the node carries, never a fixed number.</summary>
-    internal static List<FleetSweepWatchRow> WatchItems(JsonObject node)
+    internal static List<FleetSweepWatchRow> WatchItems(JsonObject node, SharedServerNames? names = null)
     {
         var entryBar = Int(node, "entry_bar_sweeps");
         var exitBar = Int(node, "exit_bar_sweeps");
