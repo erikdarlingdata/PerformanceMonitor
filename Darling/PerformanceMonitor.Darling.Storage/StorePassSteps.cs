@@ -112,14 +112,15 @@ WHERE s.started_at >= $1
 ORDER BY s.started_at DESC, s.step_id DESC
 LIMIT $5";
 
-    /// <summary>The start of a step's newest ok row at or after $3 (naive UTC). $1 pass, $2 step.</summary>
-    private const string NewestOkStartSql = @"
-SELECT MAX(s.started_at)
+    /// <summary>A step's newest row started at or after $3 (naive UTC). $1 pass, $2 step.</summary>
+    private const string NewestRunSql = @"
+SELECT s.started_at, s.outcome
 FROM collect.store_pass_steps AS s
 WHERE s.pass = $1
   AND s.step = $2
   AND s.started_at >= $3
-  AND s.outcome = 'ok'";
+ORDER BY s.started_at DESC, s.step_id DESC
+LIMIT 1";
 
     /// <summary>What a step reports about its work.</summary>
     /// <param name="Built">What the step made, in the unit its log line counts, null when it counts nothing.</param>
@@ -170,18 +171,19 @@ WHERE s.pass = $1
         return new Page(rows, total);
     }
 
-    /// <summary>When the newest ok run of a step started (UTC), or null when none started at or after <paramref name="sinceUtc"/>.
-    /// A row stamped ahead of the clock is returned as it is.</summary>
-    public static async Task<DateTime?> NewestOkStartAsync(
+    /// <summary>When a step's newest run started (UTC), or null when that run was not ok or none started at or after
+    /// <paramref name="sinceUtc"/>. A row stamped ahead of the clock is returned as it is.</summary>
+    public static async Task<DateTime?> NewestRunIfOkAsync(
         NpgsqlDataSource dataSource, string pass, string step, DateTime sinceUtc, CancellationToken cancellationToken)
     {
-        await using var command = dataSource.CreateCommand(NewestOkStartSql);
+        await using var command = dataSource.CreateCommand(NewestRunSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(pass);
         command.Parameters.AddWithValue(step);
         command.Parameters.AddWithValue(Unspecified(sinceUtc));
-        return await command.ExecuteScalarAsync(cancellationToken) is DateTime started
-            ? DateTime.SpecifyKind(started, DateTimeKind.Utc)
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) && reader.GetString(1) == OutcomeOk
+            ? DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc)
             : null;
     }
 

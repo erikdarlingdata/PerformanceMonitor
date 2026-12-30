@@ -99,7 +99,6 @@ public sealed partial class DarlingWorker
         var continueAtUtc = endUtc + PurgeContinuationDelay;
         lock (_purgeTaskLock)
         {
-            _purgeLeftTables = true;
             var sooner = SoonerStamp(_nextPurgeUtc, continueAtUtc);
             if (sooner == _nextPurgeUtc)
             {
@@ -2057,12 +2056,9 @@ public sealed partial class DarlingWorker
     /// <summary>Whether the retention pass has read its last run times from the store. Used only inside the purge slot.</summary>
     private bool _purgeTimesRestored;
 
-    /// <summary>Whether a purge of this process stopped on its time budget. Guarded by <c>_purgeTaskLock</c>.</summary>
-    private bool _purgeLeftTables;
-
     /// <summary>
     /// #14046: reads when the purge and the module map repair last finished, so a restart does not repeat them. When the purge is not
-    /// due, moves <c>_nextPurgeUtc</c> to 24 hours after its start and returns that start. Null means purge at once.
+    /// due, moves <c>_nextPurgeUtc</c> to 24 hours after its start and returns that start. Null means purge and repair at once.
     /// </summary>
     private async Task<DateTime?> RestorePurgeTimesAsync(DateTime nowUtc, NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {
@@ -2072,9 +2068,9 @@ public sealed partial class DarlingWorker
         try
         {
             var sinceUtc = nowUtc - s_purgeInterval;
-            purgeUtc = await StorePassSteps.NewestOkStartAsync(
+            purgeUtc = await StorePassSteps.NewestRunIfOkAsync(
                 postgres, StorePassSteps.RetentionPurgePass, StorePassSteps.PurgeStep, sinceUtc, cancellationToken);
-            repairUtc = await StorePassSteps.NewestOkStartAsync(
+            repairUtc = await StorePassSteps.NewestRunIfOkAsync(
                 postgres, StorePassSteps.RetentionPurgePass, StorePassSteps.ModuleMapRepairStep, sinceUtc, cancellationToken);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -2083,27 +2079,18 @@ public sealed partial class DarlingWorker
             return null;
         }
 
-        _lastModuleMapRepairUtc = repairUtc;
         if (purgeUtc is not { } purgedUtc || CollectorCadence.IntervalElapsed(purgedUtc, nowUtc, s_purgeInterval))
         {
             return null;
         }
 
-        /* The repair runs after the purge in its pass. Counted from its own later start, it would miss the next daily pass by minutes. */
-        if (repairUtc > purgedUtc && repairUtc <= nowUtc)
-        {
-            _lastModuleMapRepairUtc = purgedUtc;
-        }
+        /* Only a repair from this purge's own pass counts, and it counts from the pass start: an older one, or its own later start,
+           would miss the next daily pass and leave more than DarlingModuleMap.DailyRepairSlack between two repairs. */
+        _lastModuleMapRepairUtc = repairUtc > purgedUtc && repairUtc <= nowUtc ? purgedUtc : null;
 
         var nextUtc = purgedUtc + s_purgeInterval;
         lock (_purgeTaskLock)
         {
-            /* A purge_now that ran before this first launch and stopped on its budget left rows to purge. */
-            if (_purgeLeftTables)
-            {
-                return null;
-            }
-
             _nextPurgeUtc = nextUtc;
         }
 
@@ -2120,6 +2107,18 @@ public sealed partial class DarlingWorker
         Detail: summary.StoppedOnBudget
             ? $"stopped on its time budget with {CountText.Plural(summary.TablesLeftOnBudget, "table")} left, {summary.Failures} failed"
             : null);
+
+    /// <summary>#14046: the end of a <c>purge_now</c>. One that stopped on its time budget records a failed purge step, so a restart before
+    /// its follow-up still purges at once. One that finished records nothing: it does less than the daily pass.</summary>
+    internal async Task NoteManualPurgeEndedAsync(PurgeSummary summary, DateTime startedUtc, DateTime endUtc)
+    {
+        NotePurgePassEnded(summary, endUtc);
+        if (summary.StoppedOnBudget)
+        {
+            await PassSteps.RecordAsync(
+                StorePassSteps.RetentionPurgePass, StorePassSteps.PurgeStep, startedUtc, endUtc - startedUtc, PurgeStepCounts(summary));
+        }
+    }
 
     /// <summary>#6044: whether the repair is due. No known run, or a run at least
     /// <see cref="ModuleMapRepairInterval"/> ago, or a clock that stepped back past the stamp. Internal so a test can pin it.</summary>
@@ -2314,6 +2313,7 @@ public sealed partial class DarlingWorker
             ? _ => days
             : name => StoreConfigProvider.ResolveFleetRetentionDays(name, overrides);
         var runLabel = DarlingRetention.BuildManualPurgeLabel(customRetentionDays);
+        var startedUtc = DateTime.UtcNow;
 
         try
         {
@@ -2335,7 +2335,7 @@ public sealed partial class DarlingWorker
                 runLabel, summary.TablesPurged, summary.TotalPurged);
 
             /* #5592: a manual pass the wall budget stopped leaves the same rows behind a scheduled one would. */
-            NotePurgePassEnded(summary, DateTime.UtcNow);
+            await NoteManualPurgeEndedAsync(summary, startedUtc, DateTime.UtcNow);
 
             /* #4427: the sweep above (DarlingRetention.PurgeAsync) no longer drops the three raw tables on a
                TimescaleDB store — they left its drop path entirely. purge_now must not go silent about them:

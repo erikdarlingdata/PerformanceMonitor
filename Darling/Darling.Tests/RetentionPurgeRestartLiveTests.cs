@@ -110,16 +110,36 @@ public sealed class RetentionPurgeRestartLiveTests
         });
     }
 
-    [Fact]
-    public async Task APurgeNowThatStoppedOnItsBudgetBeforeTheFirstLaunch_StillGetsItsPurge()
+    [Theory]
+    [InlineData(StorePassSteps.OutcomeOk, -1445, -1425, 1, 1)]
+    [InlineData(StorePassSteps.OutcomeFailed, -90, -60, 1, 1)]
+    [InlineData(StorePassSteps.OutcomeOk, -10, -1430, 0, 1)]
+    public async Task ARepairIsSkippedOnlyWhenItFollowedAPurgeThatStillCounts(
+        string purgeOutcome, int purgeMinutes, int repairMinutes, long newPurges, long newRepairs)
     {
         await RunAsync(async (store, worker, _, ct) =>
         {
             var now = Now();
-            await SeedAsync(store, Purge, now.AddHours(-2), StorePassSteps.OutcomeOk, ct);
-            worker.NotePurgePassEnded(new PurgeSummary(1, 1, 0, TablesLeftOnBudget: 3), now);
+            await SeedAsync(store, Purge, now.AddMinutes(purgeMinutes), purgeOutcome, ct);
+            await SeedAsync(store, Repair, now.AddMinutes(repairMinutes), StorePassSteps.OutcomeOk, ct);
 
+            var (purges, repairs) = await OkRowsAsync(store, ct);
             await LaunchAsync(worker, store, now, ct);
+            Assert.Equal((purges + newPurges, repairs + newRepairs), await OkRowsAsync(store, ct));
+        });
+    }
+
+    [Fact]
+    public async Task APurgeNowThatStoppedOnItsBudget_IsFinishedAfterARestart()
+    {
+        await RunAsync(async (store, worker, log, ct) =>
+        {
+            var now = Now();
+            await SeedAsync(store, Purge, now.AddHours(-3), StorePassSteps.OutcomeOk, ct);
+            await SeedAsync(store, Repair, now.AddHours(-2), StorePassSteps.OutcomeOk, ct);
+            await worker.NoteManualPurgeEndedAsync(new PurgeSummary(1, 1, 0, TablesLeftOnBudget: 3), now.AddMinutes(-40), now.AddMinutes(-10));
+
+            await LaunchAsync(NewWorker(store, log), store, now, ct);
             Assert.Equal(2L, (await OkRowsAsync(store, ct)).Purges);
         });
     }
@@ -160,6 +180,19 @@ public sealed class RetentionPurgeRestartLiveTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    private static DarlingWorker NewWorker(NpgsqlDataSource store, CapturingTestLogger log)
+    {
+        var worker = new DarlingWorker(
+            new WorkerLogger(log), NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(), new MonitoredServerRegistryState(),
+            new CollectorRuntimeState(), new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator())
+        {
+            StoreForTests = store,
+        };
+        /* A process that just started reports collection pressure, and a purge then waits minutes before its first table. */
+        typeof(DarlingWorker).GetField("_collectionPressure", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(worker, null);
+        return worker;
+    }
+
     private static async Task RunAsync(Func<NpgsqlDataSource, DarlingWorker, CapturingTestLogger, CancellationToken, Task> body)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the retention restart tests.");
@@ -177,15 +210,7 @@ public sealed class RetentionPurgeRestartLiveTests
         {
             await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
             var log = new CapturingTestLogger();
-            var worker = new DarlingWorker(
-                new WorkerLogger(log), NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(), new MonitoredServerRegistryState(),
-                new CollectorRuntimeState(), new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator())
-            {
-                StoreForTests = store,
-            };
-            /* A process that just started reports collection pressure, and a purge then waits minutes before its first table. */
-            typeof(DarlingWorker).GetField("_collectionPressure", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(worker, null);
-            await body(store, worker, log, ct);
+            await body(store, NewWorker(store, log), log, ct);
             succeeded = true;
         }
         finally
