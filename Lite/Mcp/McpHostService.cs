@@ -590,8 +590,8 @@ public sealed class McpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The call-tool filters, in registration order: the unknown-argument guard (#3870), the write confirmation (#9562), the
-    /// <c>identity_id</c> number (#14085, Lite only), the <c>database_name</c> resolution (#9065), the data-detail filter (#5820), then
+    /// The call-tool filters, in registration order: the <c>identity_id</c> number (#14085, Lite only), the unknown-argument guard (#3870), the write
+    /// confirmation (#9562), the <c>database_name</c> resolution (#9065), the data-detail filter (#5820), then
     /// the statement filter (#4348). The others are the same objects in the same order as Darling's host. Lite's write and investigation gates are not filters: an
     /// unserved tool is absent from the served collection. One method so a test can start a server with the real list.
     /// </summary>
@@ -608,11 +608,12 @@ public sealed class McpHostService : BackgroundService
         .AddCallToolFilter(McpCallTimingFilter.Instance)
         /* #12042: a tool's failure while the store is damaged names the damaged file. Inside the timing filter, so the call is still timed as an error. */
         .AddCallToolFilter(McpDamagedStoreFilter.Instance)
+        /* Before the argument guard, which refuses a number for a text parameter. */
+        .AddCallToolFilter(McpIdentityIdFilter.Instance)
         .AddCallToolFilter(McpUnknownArgumentGuard.Instance)
         /* #9562: delete_mute_rule and remove_server ask the user first, when the client negotiated the multi round-trip flow. After the
            argument guard (a call it refuses is never asked about), inside the timing filter (which does not count the question). */
         .AddCallToolFilter(McpWriteConfirmationLite.Filter)
-        .AddCallToolFilter(McpIdentityIdFilter.Instance)
         .AddCallToolFilter(McpDatabaseNameFilter.Using(McpDatabaseNames.CandidatesAsync, lookupDeadline))
         .AddCallToolFilter(McpDataDetailFilter.Instance)
         .AddCallToolFilter(SensitiveStatementOutputFilter.Instance)
