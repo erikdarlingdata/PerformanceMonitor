@@ -1199,8 +1199,6 @@ public sealed class ViewerServerTabFirstRefreshTests
         Assert.DoesNotContain(true, failed);
     }
 
-    /// <summary>The main window, built and never shown. Its XAML asks for theme styles by StaticResource, so the Dark theme sits in the application
-    /// resources for the construction only. The constructor also seeds the process-wide display mode, which is put back.</summary>
     /// <summary>#14148: the Recommendations server box tells two servers with one name apart, in the item and in its tooltip.</summary>
     [Fact]
     public void TheRecommendationsPicker_ShowsTheAddressOfASharedName() => RunThemed(() =>
@@ -1226,6 +1224,8 @@ public sealed class ViewerServerTabFirstRefreshTests
         return Task.CompletedTask;
     });
 
+    /// <summary>The main window, built and never shown. Its XAML asks for theme styles by StaticResource, so the Dark theme sits in the application
+    /// resources for the construction only. The constructor also seeds the process-wide display mode, which is put back.</summary>
     private static MainWindow Shell()
     {
         var mode = ViewerTimeHelper.CurrentDisplayMode;
