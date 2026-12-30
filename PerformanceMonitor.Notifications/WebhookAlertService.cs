@@ -480,12 +480,18 @@ public partial class WebhookAlertService
                 _cooldown.Stamp(decision);
 
                 /* #3430: settles only what this card's roster held, so a pair that folded while the posts were in flight is named by
-                   the next carrier. #14179: a generic body template may leave the roster out, so that channel alone names nobody.
+                   the next carrier. #14179: a generic body template may leave the roster out, and Slack cuts a long list, so an entry
+                   that no delivered message showed is not named.
                    Logged at Information because it is the once-per-window aggregate. */
-                var rosterShown = channelOutcomes.Any(o => o.Value == AlertChannelOutcome.Delivered
-                    && (o.Key != NotificationRouter.GenericChannel || TemplateShowsDetails(delivery.GenericWebhookBodyTemplate)));
-                _repeatBudget.Commit(budget, rosterShown);
-                if (rosterShown && budget.RosterEntryCount > 0)
+                var list = budget.RosterList;
+                var listShown = channelOutcomes.Where(static o => o.Value == AlertChannelOutcome.Delivered).Select(o => o.Key switch
+                {
+                    NotificationRouter.SlackChannel => SlackFieldValueShown(RepeatDeliveryBudget.RosterListFactName, list),
+                    NotificationRouter.GenericChannel when !TemplateShowsDetails(delivery.GenericWebhookBodyTemplate) => 0,
+                    _ => list.Length
+                }).DefaultIfEmpty(0).Max();
+                _repeatBudget.Commit(budget, listShown);
+                if (listShown > 0)
                 {
                     _logger.LogInformation(
                         "Webhook post for {Metric} on {Server} carried {Entries} already-reported incident(s) from other servers",

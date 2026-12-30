@@ -162,8 +162,9 @@ public sealed class RepeatDeliveryBudget
     /// entries. A pair that folded again WHILE that send was in flight stays for the next carrier.
     /// </summary>
     /// <param name="decision">The carrier's decision.</param>
-    /// <param name="rosterShown">False when no message that was delivered showed the roster. The entries are cleared, and nothing is named.</param>
-    public void Commit(Decision decision, bool rosterShown = true)
+    /// <param name="listShown">How many characters of <see cref="Decision.RosterList"/> the delivered messages showed. An entry past them is
+    /// cleared, and not named.</param>
+    public void Commit(Decision decision, int listShown = int.MaxValue)
     {
         if (decision is null)
         {
@@ -179,7 +180,7 @@ public sealed class RepeatDeliveryBudget
         {
             foreach (var carried in decision.Carried)
             {
-                if (rosterShown && carried.Listed)
+                if (carried.ListEnd <= listShown)
                 {
                     carried.Ticket.NameThrough(carried.Folds);
                 }
@@ -257,6 +258,9 @@ public sealed class RepeatDeliveryBudget
         /// </summary>
         public AlertDetailItem? Roster { get; }
 
+        /// <summary>The value of the roster's <see cref="RosterListFactName"/> fact, or empty.</summary>
+        internal string RosterList => Roster?.Fields.Find(static f => f.Label == RosterListFactName).Value ?? string.Empty;
+
         /// <summary>How many folded (server, fingerprint) pairs this decision accounts for — what
         /// <see cref="Roster"/> covers on a carrier, and the metric's live roster size on a fold — so a
         /// caller can log the aggregate without re-reading the item's fields.</summary>
@@ -296,8 +300,9 @@ public sealed class RepeatDeliveryBudget
     /// <param name="Key">The entry's key in the metric's state.</param>
     /// <param name="Ticket">The entry's ticket, which tells it from a later entry with the same key.</param>
     /// <param name="Folds">The entry's fold count when the roster was written.</param>
-    /// <param name="Listed">Whether the roster spells the entry out. Past <see cref="MaxEnumeratedEntries"/> it is only counted.</param>
-    internal readonly record struct CarriedEntry(string Key, EntryTicket Ticket, int Folds, bool Listed);
+    /// <param name="ListEnd">Where the entry ends in the roster's list. Null past <see cref="MaxEnumeratedEntries"/>, where it is only
+    /// counted.</param>
+    internal readonly record struct CarriedEntry(string Key, EntryTicket Ticket, int Folds, int? ListEnd);
 
     /* One metric's aggregate state: when a repeat last posted, and every (server, fingerprint) folded since
        the last carrier named them. Guarded by locking the instance itself (see Evaluate). */
@@ -335,7 +340,7 @@ public sealed class RepeatDeliveryBudget
             return tickets;
         }
 
-        /// <param name="carried">Every entry, with whether the roster spells it out.</param>
+        /// <param name="carried">Every entry, with where the roster's list spells it out.</param>
         public AlertDetailItem? BuildRoster(out IReadOnlyList<CarriedEntry> carried)
         {
             if (_entries.Count == 0)
@@ -361,7 +366,7 @@ public sealed class RepeatDeliveryBudget
                     list.Append(entry.Describe());
                 }
 
-                covered.Add(new CarriedEntry(pair.Key, entry.Ticket, entry.Folds, listed));
+                covered.Add(new CarriedEntry(pair.Key, entry.Ticket, entry.Folds, listed ? list.Length : null));
             }
 
             var item = new AlertDetailItem { Heading = RosterHeading };
