@@ -38,8 +38,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Every web GET route answers on a real migrated store (#14151). The routes come from the endpoint table, so a new route is
-/// covered without an edit here. The login holds the managed <c>web</c> role's grants, as the dashboard's does, so a missing grant
-/// fails too. Most tables are empty: a statement that runs only when an earlier one found rows needs those rows in the seed.
+/// covered without an edit here. The login holds the managed <c>web</c> role's grants, with the admin arm beside it, as on a managed
+/// install, so a missing grant fails too. Most tables are empty: a statement that runs only when an earlier one found rows needs those rows in the seed.
 /// </summary>
 public sealed class EveryWebGetRouteLiveTests
 {
@@ -137,6 +137,7 @@ public sealed class EveryWebGetRouteLiveTests
                 SearchPath = DarlingStoreConnection.StoreSearchPath,
             }.ConnectionString;
             await using var webLogin = NpgsqlDataSource.Create(asWeb);
+            using var adminArm = await AdminArmLive.BuildAsync(owner, scratch, roleName, AdminArmShape.Admin, ct);
 
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -153,7 +154,7 @@ public sealed class EveryWebGetRouteLiveTests
                 await next(http);
             });
             var log = new CapturingTestLogger();
-            DarlingWebEndpoints.MapAll(app, webLogin, new CollectorRuntimeState(), log);
+            DarlingWebEndpoints.MapAll(app, webLogin, new CollectorRuntimeState(), log, adminArm: adminArm);
             await app.StartAsync(ct);
             using var server = app.GetTestServer();
 
