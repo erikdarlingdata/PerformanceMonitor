@@ -358,6 +358,8 @@ try {
       out.servers = serverCells();
       out.triage = bodyRows(main).map((tr) => new URLSearchParams(tr.all("a")[0].attrs.href.split("?")[1]).get("server"));
       let file;
+      document.body = { appendChild: (a) => { a.click = () => {}; }, removeChild: () => {} };
+      URL.revokeObjectURL = () => {};
       URL.createObjectURL = (blob) => { file = blob; return "blob:fake"; };
       button(main, "Export CSV").fire("click"); await tick();
       out.exported = (await file.text()).split(/\r?\n/).slice(1, 5).map((line) => line.split(",")[1]);
