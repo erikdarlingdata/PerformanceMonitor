@@ -123,6 +123,12 @@ public static class CollectionHealthRollupSupport
         NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
         OpenScopeAsync(postgres, FleetReadWorkMemSql, commandTimeoutSeconds, cancellationToken);
 
+    /// <summary>#14091: <see cref="OpenWorkMemReadAsync"/> as one REPEATABLE READ snapshot, for a read whose statements must agree on the
+    /// rows.</summary>
+    public static Task<WorkMemReadScope> OpenWorkMemSnapshotReadAsync(
+        NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        OpenScopeAsync(postgres, FleetReadWorkMemSql, commandTimeoutSeconds, cancellationToken, System.Data.IsolationLevel.RepeatableRead);
+
     /// <summary>#13938: a batch of <see cref="FleetReadWorkMemSql"/> and <paramref name="sql"/>, whose command is the last one. One batch is one
     /// trip and one implicit transaction, which ends with it, so the larger work memory is the read's alone. The rows are the reader's second
     /// result.</summary>
