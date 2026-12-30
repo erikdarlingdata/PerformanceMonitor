@@ -153,9 +153,20 @@ You can also pick a **Fallback route**. A request that nobody claims goes to tha
 
 ### Security requests
 
-The **Agent Permission Escalation**, **Agent Administrative Grant** and **Agent Identity Changed** alerts open requests of the `security` investigation family. They never join an availability request on the same server, or the other way around. The investigation families are `blocking`, `query_performance`, `resources`, `availability`, `jobs`, `self_monitor`, `security` and `other`. `list_investigation_requests` and the Investigations pages filter on them.
+The **Agent Permission Escalation**, **Agent Administrative Grant** and **Agent Identity Changed** alerts open requests of the `security` investigation family. They never join an availability request on the same server, or the other way around. The investigation families are `blocking`, `query_performance`, `resources`, `availability`, `jobs`, `self_monitor`, `security` and `other`. `list_investigation_requests`, the web Investigations page and the Lite Investigations window filter on them. The Darling Viewer shows the family of each request but filters by state only.
 
-A notification route matches a metric name or an alert family, not an investigation family, and these three alerts are in the `performance` alert family. To send security requests to a different agent, add one route for each of the three metric names and give each its own agent, level and limits. To send them to no agent, set the agent level of those routes to 0. A route that names the metric exactly wins over a route for the family or for every metric.
+A notification route matches a metric name or an alert family, not an investigation family, and these three alerts are in the `performance` alert family. To treat security requests apart, add one route for each of the three metric names. Give each route its own level and limits.
+
+A route does not name an agent. To send these requests to a different agent, have that agent wait on the ids of these routes. Have the other agents wait on other routes, because the first claim wins.
+
+To stop these requests, set **Agent investigation** to **Off** on the route that decides. Darling picks that route in this order:
+
+1. It drops each route that is disabled, does not cover the server, or does not accept the alert's severity.
+2. It drops each route set to **Inherit**.
+3. A route for the server comes first, then a route for a tag, then a route for every server.
+4. Within one scope, a route for the exact metric comes before a route for the family or for every metric.
+
+So a route for every server that is **Off** does not stop a request when a server or tag route has a level. For example, a server route for the `performance` family at **Investigate** still opens the request. Add an **Off** route for each of the three metrics at that server or tag too. Let each **Off** route accept every severity.
 
 ### Change Watch requests
 

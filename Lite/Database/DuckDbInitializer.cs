@@ -912,6 +912,11 @@ public partial class DuckDbInitializer : IDisposable
                 await RunMigrationsAsync(connection, existingVersion);
                 _startupMigrationMs += migrationClock.ElapsedMilliseconds;
             }
+            else if (existingVersion == 0)
+            {
+                /* An existing file also reads as 0 when its version row is missing or unreadable, and CREATE IF NOT EXISTS keeps its old CHECK (#14048). */
+                await AcceptSecurityFamilyAsync(connection);
+            }
 
             /* #9994 part 2: the newest-row tables are created after the columns below are healed, not here: their statements copy the column
                types of query_store_stats, so a file stamped without a column the later passes add would fail the whole start on them. */
@@ -2751,30 +2756,36 @@ public partial class DuckDbInitializer : IDisposable
 
         if (fromVersion < 96)
         {
-            /* v96 (#14048, twinning Darling's V420): the family CHECK of investigation_requests accepts security. DuckDB cannot alter a
-               CHECK, so the table is rebuilt with its rows in one transaction. A failure rolls back and holds the stamp at v95 at most,
-               so the next start retries it. */
+            await AcceptSecurityFamilyAsync(connection);
+        }
+    }
+
+    /// <summary>
+    /// v96 (#14048, twinning Darling's V420): the family CHECK of investigation_requests accepts security. DuckDB cannot alter a CHECK,
+    /// so an existing table is rebuilt. A failure holds the stamp at v95 at most, so the next start retries it.
+    /// </summary>
+    private async Task AcceptSecurityFamilyAsync(DuckDBConnection connection)
+    {
+        try
+        {
+            if (!await TableExistsAsync(connection, "investigation_requests"))
+            {
+                return;
+            }
+
             _logger?.LogInformation("Running migration to v96: rebuilding investigation_requests to accept the security family");
-            try
-            {
-                await RebuildInvestigationRequestsAsync(connection);
-            }
-            catch (Exception ex)
-            {
-                _versionHeldBackAt = Math.Min(_versionHeldBackAt ?? 95, 95);
-                _logger?.LogWarning("Migration to v96 encountered an error (non-fatal; the version stays below v96 and the step retries at the next start): {Error}", ex.Message);
-            }
+            await RebuildInvestigationRequestsAsync(connection);
+        }
+        catch (Exception ex)
+        {
+            _versionHeldBackAt = Math.Min(_versionHeldBackAt ?? 95, 95);
+            _logger?.LogWarning("Migration to v96 encountered an error (non-fatal; the version stays below v96 and the step retries at the next start): {Error}", ex.Message);
         }
     }
 
     /// <summary>Recreates investigation_requests from its current statement and copies every row by column name, all or nothing.</summary>
     private async Task RebuildInvestigationRequestsAsync(DuckDBConnection connection)
     {
-        if (!await TableExistsAsync(connection, "investigation_requests"))
-        {
-            return;
-        }
-
         using var transaction = connection.BeginTransaction();
         await ExecuteNonQueryAsync(connection, "CREATE TEMP TABLE investigation_requests_copy AS SELECT * FROM investigation_requests");
         await ExecuteNonQueryAsync(connection, "DROP TABLE investigation_requests");

@@ -36,8 +36,11 @@ public sealed class InvestigationSecurityFamilyMigrationTests : IDisposable
         }
     }
 
-    [Fact]
-    public async Task ASecurityRequest_IsRefusedByAV95Store_AndStoredAfterTheUpgrade()
+    /// <summary>An upgrade that stops between the delete and the insert of the version row leaves <paramref name="versionRow"/> false.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASecurityRequest_IsRefusedByAV95Store_AndStoredAfterTheUpgrade(bool versionRow)
     {
         Directory.CreateDirectory(_root);
         var path = Path.Combine(_root, "v95.duckdb");
@@ -57,7 +60,10 @@ public sealed class InvestigationSecurityFamilyMigrationTests : IDisposable
             Assert.ThrowsAny<DuckDBException>(() => Insert(connection, InvestigationFamily.Security));
             before = Row(connection);
             Run(connection, "DELETE FROM schema_version");
-            Run(connection, "INSERT INTO schema_version (version) VALUES (95)");
+            if (versionRow)
+            {
+                Run(connection, "INSERT INTO schema_version (version) VALUES (95)");
+            }
         }
 
         using (var upgraded = new DuckDbInitializer(path))
