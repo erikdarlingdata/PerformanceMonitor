@@ -93,7 +93,7 @@ internal sealed partial class AgentIdentityStore
             var markedAt = marks.ToDictionary(static m => m.Identity.IdentityId, static m => m.MarkedAtUtc);
             DateTime? first = null;
             DateTime? watched = null;
-            using var command = Command(connection, string.Format(CultureInfo.InvariantCulture, WatchedSql, where));
+            using var command = Command(connection, WatchedSql(where));
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
@@ -108,17 +108,17 @@ internal sealed partial class AgentIdentityStore
 
     /* #14112: a scope is watched from the earliest of its first stored capture, its first change row and its mark time. The captures have
        the shortest retention, so the first one stored alone would call an old window unwatched after a purge. */
-    private const string WatchedSql = @"
+    private static string WatchedSql(string where) => $@"
 SELECT seen.identity_id, min(seen.seen_at)
 FROM
 (
     SELECT server_id, identity_id, collection_time AS seen_at, true AS captured
     FROM v_agent_permission_snapshots
-    WHERE {0}
+    WHERE {where}
     UNION ALL
     SELECT server_id, identity_id, coalesce(previous_capture_time, capture_time), false
     FROM agent_permission_changes
-    WHERE {0}
+    WHERE {where}
 ) AS seen
 GROUP BY seen.server_id, seen.identity_id
 HAVING bool_or(seen.captured)";
