@@ -132,7 +132,7 @@ public sealed class AttentionXeSessionTests
     public void EveryKindHasAnArmInEverySwitch_AndAKindWithNoArmThrows()
     {
         var names = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
-        foreach (var kind in Enum.GetValues<AlwaysOnXeSessionKind>())
+        foreach (var kind in Enum.GetValues<AlwaysOnXeSessionKind>().Where(static k => k != AlwaysOnXeSessionKind.AgentActivity))
         {
             var shared = AlwaysOnXeSessions.SharedNameFor(kind);
             Assert.True(names.Add(shared), "two kinds share the name " + shared);
@@ -140,6 +140,9 @@ public sealed class AttentionXeSessionTests
             Assert.Contains("@session_name", AlwaysOnXeSessions.BuildAzureCatalogProbeSql(kind, "test"), StringComparison.Ordinal);
             Assert.False(string.IsNullOrWhiteSpace(AlwaysOnXeSessions.ReadOnlyDatabaseMessage(kind)));
         }
+
+        /* Agent activity (#14086) has no shared session and none on Azure SQL Database. */
+        Assert.Throws<ArgumentOutOfRangeException>(() => AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.AgentActivity));
 
         var unknown = (AlwaysOnXeSessionKind)99;
         Assert.Throws<ArgumentOutOfRangeException>(() => AlwaysOnXeSessions.SharedNameFor(unknown));
