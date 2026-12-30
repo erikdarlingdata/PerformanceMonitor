@@ -99,9 +99,9 @@ public sealed class DuckDbInitializerRebuildNoticeTests : IDisposable
         Assert.Equal(exportDir, outcome.ExportFolder);
     }
 
-    /// <summary>The catalog vouches for the other day-sums tables, so an import that loses their texts leaves it empty (#14178).</summary>
+    /// <summary>The day-sums catalog vouches for the other sums tables, so an import that fails at one of them must not leave it loaded (#14178).</summary>
     [Fact]
-    public async Task ImportFailingAtTheUsageTexts_LeavesNoDayTheCatalogVouchesFor()
+    public async Task ImportFailingAtTheUsageTexts_LeavesNoneOfTheDaySumsTables()
     {
         var path = Path.Combine(_dir, "sums.duckdb");
         using (var conn = new DuckDBConnection($"Data Source={path}"))
@@ -122,7 +122,7 @@ public sealed class DuckDbInitializerRebuildNoticeTests : IDisposable
             }
         }
 
-        /* The import loads the tables in the order they were created, so an unreadable text file fails it after the catalog is loaded. */
+        /* The import loads the text table after the catalog, so an unreadable text file fails it partway. */
         using var initializer = new DuckDbInitializer(path)
         {
             MoveFileForTests = (source, destination) =>
@@ -138,16 +138,9 @@ public sealed class DuckDbInitializerRebuildNoticeTests : IDisposable
         Assert.NotNull(initializer.RebuildOutcome?.ExportFolder);
         using var after = new DuckDBConnection($"Data Source={path}");
         after.Open();
-        Assert.Equal(1L, Count(after, "object_usage_day_statements"));
-        Assert.Equal(0L, Count(after, "object_usage_text_dim"));
-        Assert.Equal(0L, Count(after, "object_usage_day_catalog"));
-    }
-
-    private static long Count(DuckDBConnection connection, string table)
-    {
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = $"SELECT count(*) FROM {table}";
-        return (long)cmd.ExecuteScalar()!;
+        using var present = after.CreateCommand();
+        present.CommandText = ObjectUsageDaySums.TablesPresentSql;
+        Assert.Equal(0L, (long)present.ExecuteScalar()!);
     }
 
     [Fact]
