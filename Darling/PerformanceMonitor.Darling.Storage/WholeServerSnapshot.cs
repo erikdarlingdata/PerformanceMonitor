@@ -44,7 +44,8 @@ public static class WholeServerSnapshot
 
     /// <summary>
     /// Takes the chain's step for one stamp back: the exact reverse of <see cref="ObjectUsageChainBuilder"/>'s step, which needs the stamp's
-    /// raw rows for its next comparison. A run the step closed ends at the pair's snapshot before it. $1 server_id, $2 the stamp.
+    /// raw rows for its next comparison. A run the step closed ends at the pair's snapshot before it, looked up once per database and not
+    /// once per run. $1 server_id, $2 the stamp.
     /// </summary>
     internal static readonly string[] ChainUndoSql =
     [
@@ -58,21 +59,27 @@ public static class WholeServerSnapshot
         AND   r.first_time = $2
         """,
         """
+        WITH prior AS MATERIALIZED
+        (
+            SELECT
+                s.database_name,
+                (
+                    SELECT max(p.collection_time)
+                    FROM collect.object_usage_snapshots AS p
+                    WHERE p.server_id = $1
+                    AND   p.database_name = s.database_name
+                    AND   p.collection_time < $2
+                ) AS prior_time
+            FROM collect.object_usage_snapshots AS s
+            WHERE s.server_id = $1
+            AND   s.collection_time = $2
+        )
         UPDATE collect.object_usage_runs AS r
         SET last_time = NULL
-        FROM collect.object_usage_snapshots AS s
-        WHERE s.server_id = $1
-        AND   s.collection_time = $2
-        AND   r.server_id = $1
-        AND   r.database_name = s.database_name
-        AND   r.last_time =
-              (
-                  SELECT max(p.collection_time)
-                  FROM collect.object_usage_snapshots AS p
-                  WHERE p.server_id = $1
-                  AND   p.database_name = s.database_name
-                  AND   p.collection_time < $2
-              )
+        FROM prior AS b
+        WHERE r.server_id = $1
+        AND   r.database_name = b.database_name
+        AND   r.last_time = b.prior_time
         """,
         "DELETE FROM collect.object_usage_deltas WHERE server_id = $1 AND collection_time = $2",
         "DELETE FROM collect.object_usage_snapshots WHERE server_id = $1 AND collection_time = $2",
