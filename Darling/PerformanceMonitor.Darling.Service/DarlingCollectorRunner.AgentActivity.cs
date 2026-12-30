@@ -27,12 +27,15 @@ public sealed partial class DarlingCollectorRunner
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _agentActivityGates = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Another registration of the same instance (#14086). It is the same start of the instance when <paramref name="IsSameStart"/>.</summary>
-    private sealed record AgentActivitySibling(int ServerId, bool IsSameStart, string? LastFilter);
+    private sealed record AgentActivitySibling(int ServerId, bool IsReadOnlyIntent, bool IsSameStart, string? LastFilter);
 
     /// <summary>An enabled registration that collects agent activity, with every instance stamp its collectors stored (#14115).</summary>
     private sealed record AgentActivityRegistration(int ServerId)
     {
         public bool IsMarked { get; set; }
+
+        /// <summary>Read-only routing can send each of its connections to another replica (#14134).</summary>
+        public bool IsReadOnlyIntent { get; set; }
 
         public string? LastFilter { get; set; }
 
@@ -40,6 +43,38 @@ public sealed partial class DarlingCollectorRunner
 
         /// <summary>The stamp of its last agent activity run, which is where that run read the session's files.</summary>
         public ServerEpoch.Stamp? OwnStamp { get; set; }
+
+        /// <summary>The instance its last ensure left the session on, by the name a run reads.</summary>
+        public string? SessionInstance { get; set; }
+
+        public bool IsLastRunOn(string instance) => string.Equals(OwnStamp?.Name, instance, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>One stored state value of this registration: a stamp, the session's filter or the session's instance.</summary>
+        public void Take(string key, string value)
+        {
+            if (key == AgentActivityCollector.FilterStateKey)
+            {
+                LastFilter = value;
+            }
+            else if (key == AgentActivityCollector.InstanceStateKey)
+            {
+                SessionInstance = value;
+            }
+            else if (ServerEpoch.TryParse(value, out var stamp) && !string.IsNullOrWhiteSpace(stamp.Name))
+            {
+                Stamps.Add(stamp);
+                OwnStamp = key == AgentActivityCollector.StampStateKey ? stamp : OwnStamp;
+            }
+        }
+
+        /// <summary>
+        /// Any stamp of the name counts, because the collectors of a listener registration can each have reached another replica. After a rename
+        /// the other collectors keep the old name, so without a stamp of its own run the session's record counts too (#14134).
+        /// </summary>
+        public bool IsOn(string? instance) =>
+            !string.IsNullOrWhiteSpace(instance)
+            && (Stamps.Any(s => string.Equals(s.Name, instance, StringComparison.OrdinalIgnoreCase))
+                || (OwnStamp is null && string.Equals(SessionInstance, instance, StringComparison.OrdinalIgnoreCase)));
     }
 
     /// <summary>The registrations that share the session of the instance this run reached.</summary>
@@ -76,7 +111,14 @@ public sealed partial class DarlingCollectorRunner
             return null;
         }
 
+        var self = registrations.First(r => r.ServerId == server.ServerId);
         var stamp = await DarlingAgentActivitySession.InstanceStampAsync(connection, cancellationToken);
+        if (self is { IsReadOnlyIntent: true, OwnStamp: not null } && stamp.Name is not null && !self.IsLastRunOn(stamp.Name))
+        {
+            /* The periods number the files of the replica the last run read, and say nothing about this one's (#14134). */
+            context.AgentLoginPeriods = [];
+        }
+
         if (stamp.Name is not null)
         {
             await SaveAgentActivityStateAsync(
@@ -84,8 +126,11 @@ public sealed partial class DarlingCollectorRunner
         }
 
         var instance = InstanceOf(server.ServerId, stamp, registrations);
-        context.AgentLogins = await UnionOfAgentLoginsAsync(connection, server.ServerId, own, instance.Siblings, cancellationToken);
-        context.AgentActivitySiblings = instance.Siblings.Where(static s => s.IsSameStart).Select(static s => s.ServerId).ToList();
+        context.AgentLogins = await UnionOfAgentLoginsAsync(connection, self, own, instance.Siblings, cancellationToken);
+        /* A listener can have stored rows of this instance and be on another replica now, so its stamp does not limit this. Nor does
+           the stamp of a direct registration that has not run since the instance restarted (#14134). */
+        context.AgentActivitySiblings = instance.Siblings.Where(s => s.IsSameStart || (self.IsReadOnlyIntent && !s.IsReadOnlyIntent)).Select(static s => s.ServerId)
+            .Union(registrations.Where(r => r.IsReadOnlyIntent && !self.IsReadOnlyIntent).Select(static r => r.ServerId)).ToList();
 
         if (own.Count == 0)
         {
@@ -141,17 +186,19 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// The logins of every registration of the instance, which the one session captures. The registration that has the mark stores the rows,
-    /// and the one with the lowest server_id does when several have it.
+    /// The logins of every registration of the instance, which the one session captures. The registration that has the mark stores the rows.
+    /// When several have it, one without read-only intent goes first, because a listener can leave the instance (#14134), then the lowest server_id.
     /// </summary>
     private async Task<IReadOnlyList<AgentLogin>> UnionOfAgentLoginsAsync(
-        DbConnection connection, int serverId, IReadOnlyList<AgentLogin> own, IReadOnlyList<AgentActivitySibling> siblings, CancellationToken cancellationToken)
+        DbConnection connection, AgentActivityRegistration self, IReadOnlyList<AgentLogin> own, IReadOnlyList<AgentActivitySibling> siblings, CancellationToken cancellationToken)
     {
         var ownNames = own.Select(static l => l.LoginName).ToHashSet(StringComparer.Ordinal);
         var logins = new List<AgentLogin>();
-        foreach (var sibling in siblings.Append(new AgentActivitySibling(serverId, IsSameStart: true, LastFilter: null)).OrderBy(static s => s.ServerId))
+        foreach (var sibling in siblings
+            .Append(new AgentActivitySibling(self.ServerId, self.IsReadOnlyIntent, IsSameStart: true, LastFilter: null))
+            .OrderBy(static s => s.IsReadOnlyIntent).ThenBy(static s => s.ServerId))
         {
-            if (sibling.ServerId == serverId)
+            if (sibling.ServerId == self.ServerId)
             {
                 logins.AddRange(own);
                 continue;
@@ -184,7 +231,8 @@ SELECT r.server_id,
            FROM config.agent_identities AS ai
            WHERE ai.kind = $5
            AND   (ai.server_id = r.server_id OR ai.server_id IS NULL)
-       ) AS is_marked
+       ) AS is_marked,
+       coalesce(own.read_only_intent, false) AS read_only_intent
 FROM
 (
     SELECT ms.server_id
@@ -195,9 +243,11 @@ FROM
 
     SELECT $1
 ) AS r
+LEFT JOIN config.config_monitored_servers AS own
+  ON own.server_id = r.server_id
 LEFT JOIN collect.collector_state AS cs
   ON  cs.server_id = r.server_id
-  AND ((cs.collector_name = ANY ($2) AND cs.state_key = $3) OR (cs.collector_name = $4 AND cs.state_key IN ($6, $7)))
+  AND ((cs.collector_name = ANY ($2) AND cs.state_key = $3) OR (cs.collector_name = $4 AND cs.state_key IN ($6, $7, $8)))
 WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)");
         command.CommandTimeout = CommandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
@@ -207,6 +257,7 @@ WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)");
         command.Parameters.AddWithValue(AgentIdentity.Login);
         command.Parameters.AddWithValue(AgentActivityCollector.FilterStateKey);
         command.Parameters.AddWithValue(AgentActivityCollector.StampStateKey);
+        command.Parameters.AddWithValue(AgentActivityCollector.InstanceStateKey);
 
         var registrations = new Dictionary<int, AgentActivityRegistration>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -220,19 +271,10 @@ WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)");
 
             var registration = registrations.TryGetValue(id, out var found) ? found : registrations[id] = new(id);
             registration.IsMarked = reader.GetBoolean(3);
-            if (reader.IsDBNull(1) || reader.IsDBNull(2))
+            registration.IsReadOnlyIntent = reader.GetBoolean(4);
+            if (!reader.IsDBNull(1) && !reader.IsDBNull(2))
             {
-                continue;
-            }
-
-            if (reader.GetString(1) == AgentActivityCollector.FilterStateKey)
-            {
-                registration.LastFilter = reader.GetString(2);
-            }
-            else if (ServerEpoch.TryParse(reader.GetString(2), out var stamp) && !string.IsNullOrWhiteSpace(stamp.Name))
-            {
-                registration.Stamps.Add(stamp);
-                registration.OwnStamp = reader.GetString(1) == AgentActivityCollector.StampStateKey ? stamp : registration.OwnStamp;
+                registration.Take(reader.GetString(1), reader.GetString(2));
             }
         }
 
@@ -240,22 +282,52 @@ WHERE EXISTS (SELECT 1 FROM config.agent_identities AS ai WHERE ai.kind = $5)");
     }
 
     /// <summary>
-    /// The registrations of the instance a run reached. Any stamp of its name counts: the collectors of a listener registration can each have
-    /// reached another replica.
+    /// The instance names that keep the session for each of these registrations, against the instance a drop reached (#14115). A null name is a
+    /// registration that is not known. It throws when the store cannot be read, because a missing name would read as another instance (#14134).
     /// </summary>
+    internal async Task<IReadOnlyList<string?>> AgentActivityInstanceNamesAsync(
+        IReadOnlyCollection<int> serverIds, string? reached, CancellationToken cancellationToken)
+    {
+        await using var command = _postgres.CreateCommand(@"
+SELECT cs.server_id, cs.state_key, cs.state_value
+FROM collect.collector_state AS cs
+WHERE cs.server_id = ANY ($1)
+AND   ((cs.collector_name = ANY ($2) AND cs.state_key = $3) OR (cs.collector_name = $4 AND cs.state_key IN ($5, $6)))
+AND   cs.state_value IS NOT NULL");
+        command.CommandTimeout = CommandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverIds.ToArray());
+        command.Parameters.AddWithValue(ServerEpoch.IdentityCarrierCollectors.ToArray());
+        command.Parameters.AddWithValue(ServerEpoch.IdentityStateKey);
+        command.Parameters.AddWithValue(AgentActivityCollector.Instance.Name);
+        command.Parameters.AddWithValue(AgentActivityCollector.StampStateKey);
+        command.Parameters.AddWithValue(AgentActivityCollector.InstanceStateKey);
+
+        var registrations = serverIds.Distinct().ToDictionary(static id => id, static id => new AgentActivityRegistration(id));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            registrations[reader.GetInt32(0)].Take(reader.GetString(1), reader.GetString(2));
+        }
+
+        return registrations.Values
+            .Select(r => r.IsOn(reached) ? reached : r.Stamps.Count > 0 ? r.Stamps[0].Name : null)
+            .ToList();
+    }
+
+    /// <summary>The registrations of the instance a run reached.</summary>
     private static AgentActivityInstance InstanceOf(int serverId, ServerEpoch.Stamp reached, IReadOnlyCollection<AgentActivityRegistration> registrations)
     {
-        bool IsReached(ServerEpoch.Stamp stamp) => string.Equals(stamp.Name, reached.Name, StringComparison.OrdinalIgnoreCase);
-        bool IsSameStart(ServerEpoch.Stamp stamp) => IsReached(stamp) && stamp.StartTime == reached.StartTime;
+        bool IsSameStart(ServerEpoch.Stamp stamp) =>
+            string.Equals(stamp.Name, reached.Name, StringComparison.OrdinalIgnoreCase) && stamp.StartTime == reached.StartTime;
         var siblings = new List<AgentActivitySibling>();
         var mayShareUnknown = false;
         foreach (var other in registrations.Where(r => r.ServerId != serverId))
         {
-            if (other.Stamps.Any(IsReached))
+            if (other.IsOn(reached.Name))
             {
                 /* Rows are left to a registration only where its own run reads them. */
                 var isSameStart = other.OwnStamp is { } own ? IsSameStart(own) : other.Stamps.Any(IsSameStart);
-                siblings.Add(new AgentActivitySibling(other.ServerId, isSameStart, other.LastFilter));
+                siblings.Add(new AgentActivitySibling(other.ServerId, other.IsReadOnlyIntent, isSameStart, other.LastFilter));
             }
 
             mayShareUnknown |= other.IsMarked && (reached.Name is null || other.Stamps.Count == 0);

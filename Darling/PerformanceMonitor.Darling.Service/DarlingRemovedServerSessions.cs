@@ -251,7 +251,8 @@ internal static class DarlingRemovedServerSessions
 
         try
         {
-            var state = await runner.GetCollectorStateAsync(server.ServerId, AgentActivityCollector.Instance.Name, cancellationToken);
+            /* A read that fails is no sign that the session is here, so it throws (#14134). */
+            var state = await runner.ReadCollectorStateAsync(server.ServerId, AgentActivityCollector.Instance.Name, cancellationToken);
 
             /* The registration's own intent, as the create has it: through a listener, another intent reaches another replica (#14086). */
             await using var connection = await (runner.AgentActivityDropConnectionForTests ?? DarlingAgentActivitySession.OpenForDropAsync)(

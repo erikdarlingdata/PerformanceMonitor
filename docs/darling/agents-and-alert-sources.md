@@ -39,7 +39,7 @@ The tabs also list the recent firings of the three agent identity alerts, withou
 
 ### What a marked login runs (#14086)
 
-Darling also records what each marked login runs on a SQL Server. The `agent_activity` collector keeps one Extended Events session per install on each server that has a marked login, and reads its files every 5 minutes. Rows are kept for 7 days in `collect.agent_activity`. A server with no marked login has no session. Azure SQL Database, Azure SQL Managed Instance and Amazon RDS Web and Express are not covered. A contained user is not captured, because the filter is on logins.
+Darling also records what each marked login runs on a SQL Server. The `agent_activity` collector keeps one Extended Events session per install on each server that has a marked login, and reads its files every 5 minutes. Rows are kept for 7 days in `collect.agent_activity`. A server with no marked login has no session. Azure SQL Database, Azure SQL Managed Instance and Amazon RDS Web and Express are not covered. A contained user is not captured, because the filter is on logins. When a registration with read-only intent (an availability group listener) and a direct registration of the replica it reached both mark a login, the direct registration stores what that login runs, and the listener registration stores only the logins that no direct registration of that replica marks.
 
 The `event_type` column says what a row is:
 
