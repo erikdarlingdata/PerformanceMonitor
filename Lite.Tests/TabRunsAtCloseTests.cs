@@ -116,6 +116,7 @@ public sealed class TabRunsAtCloseTests : IDisposable
 
         closing.Cancel();
         var wait = service.WaitForTabRunsAsync(CancellationToken.None);
+        Assert.False(wait.IsCompleted, "both runs are still in flight");
         first.Release();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => firstRun.WaitAsync(HangGuard));
         Assert.False(wait.IsCompleted, "the second run is still in flight");
