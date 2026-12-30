@@ -138,14 +138,40 @@ AND   n.error_message IS NOT NULL";
 
     /// <summary>The note of each pair. Without a pair the store is not touched.</summary>
     public static async Task<Dictionary<(int ServerId, string CollectorName), string>> ReadAsync(
-        Func<NpgsqlCommand> createCommand,
+        NpgsqlDataSource dataSource,
         IReadOnlyList<(int ServerId, string CollectorName)> pairs,
         DateTime windowStart,
         int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(createCommand);
-        ArgumentNullException.ThrowIfNull(pairs);
+        ArgumentNullException.ThrowIfNull(dataSource);
+        await using var command = dataSource.CreateCommand();
+        command.CommandText = NewestNoteSql;
+        command.CommandTimeout = commandTimeoutSeconds;
+        return await ReadAsync(command, pairs, windowStart, cancellationToken);
+    }
+
+    /// <summary>The same read on the caller's own connection.</summary>
+    public static async Task<Dictionary<(int ServerId, string CollectorName), string>> ReadAsync(
+        NpgsqlConnection connection,
+        IReadOnlyList<(int ServerId, string CollectorName)> pairs,
+        DateTime windowStart,
+        int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        await using var command = connection.CreateCommand();
+        command.CommandText = NewestNoteSql;
+        command.CommandTimeout = commandTimeoutSeconds;
+        return await ReadAsync(command, pairs, windowStart, cancellationToken);
+    }
+
+    private static async Task<Dictionary<(int ServerId, string CollectorName), string>> ReadAsync(
+        NpgsqlCommand command,
+        IReadOnlyList<(int ServerId, string CollectorName)> pairs,
+        DateTime windowStart,
+        CancellationToken cancellationToken)
+    {
         var notes = new Dictionary<(int ServerId, string CollectorName), string>();
         if (pairs.Count == 0)
         {
@@ -159,9 +185,6 @@ AND   n.error_message IS NOT NULL";
             (serverIds[i], collectors[i]) = pairs[i];
         }
 
-        await using var command = createCommand();
-        command.CommandText = NewestNoteSql;
-        command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds });
         command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = collectors });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified) });

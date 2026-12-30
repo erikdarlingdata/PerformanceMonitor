@@ -1120,7 +1120,7 @@ LIMIT 1";
         SetObservedQuietRuns(byServer, quietGaps);
 
         var notes = await CollectorNewestNotes.ReadAsync(
-            connection.CreateCommand,
+            connection,
             [.. byServer.SelectMany(s => s.Value
                 .Where(r => CollectorNewestNotes.CouldChangeBand(r.CollectorName, r.HealthStatus)).Select(r => (s.Key, r.CollectorName)))],
             windowStart, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
