@@ -82,8 +82,15 @@
         </DataGrid>
         <StackPanel Grid.Row="9" Orientation="Horizontal" Margin="0,8,0,4">
             <TextBlock Text="Suggested Logins, Sampled in the Last 7 Days" FontWeight="Bold" VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}"/>
+            <TextBlock Text="Kind" VerticalAlignment="Center" Margin="12,0,8,0" Foreground="{DynamicResource ForegroundBrush}"/>
+            <ComboBox x:Name="KindPicker" Width="140" SelectionChanged="KindPicker_SelectionChanged" AutomationProperties.Name="Identity kind"/>
+            <StackPanel x:Name="SidPanel" Orientation="Horizontal" Visibility="Collapsed">
+                <TextBlock Text="Sid" VerticalAlignment="Center" Margin="12,0,8,0" Foreground="{DynamicResource ForegroundBrush}"/>
+                <TextBox x:Name="SidBox" Width="260" VerticalContentAlignment="Center" AutomationProperties.Name="Contained user sid"
+                         ToolTip="The user's sid from sys.database_principals in its database, as 0x and hexadecimal digits."/>
+            </StackPanel>
             <Button x:Name="MarkButton" Content="Mark as Agent" Click="Mark_Click" Padding="12,2" Margin="12,0,0,0" IsEnabled="False"
-                    ToolTip="Marks the selected login as an agent identity on this server. If an application also signs in with it, its activity cannot be told apart from the agent's."/>
+                    ToolTip="Marks the selected suggestion as an agent identity on this server. If an application also signs in with it, its activity cannot be told apart from the agent's."/>
         </StackPanel>
         <DataGrid Grid.Row="10" x:Name="SuggestionsGrid" SelectionChanged="SuggestionsGrid_SelectionChanged" AutoGenerateColumns="False" IsReadOnly="True"
                   CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single" HeadersVisibility="Column" GridLinesVisibility="Horizontal"

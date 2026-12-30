@@ -591,8 +591,8 @@ public sealed class McpHostService : BackgroundService
 
     /// <summary>
     /// The call-tool filters, in registration order: the unknown-argument guard (#3870), the write confirmation (#9562), the
-    /// <c>database_name</c> resolution (#9065), the data-detail filter (#5820), then the statement filter (#4348). The same objects
-    /// and order as Darling's host, from <c>PerformanceMonitor.Common</c>. Lite's write and investigation gates are not filters: an
+    /// <c>identity_id</c> number (#14085, Lite only), the <c>database_name</c> resolution (#9065), the data-detail filter (#5820), then
+    /// the statement filter (#4348). The others are the same objects in the same order as Darling's host. Lite's write and investigation gates are not filters: an
     /// unserved tool is absent from the served collection. One method so a test can start a server with the real list.
     /// </summary>
     internal static void AddCallToolFilters(IMcpRequestFilterBuilder filters) =>
@@ -612,6 +612,7 @@ public sealed class McpHostService : BackgroundService
         /* #9562: delete_mute_rule and remove_server ask the user first, when the client negotiated the multi round-trip flow. After the
            argument guard (a call it refuses is never asked about), inside the timing filter (which does not count the question). */
         .AddCallToolFilter(McpWriteConfirmationLite.Filter)
+        .AddCallToolFilter(McpIdentityIdFilter.Instance)
         .AddCallToolFilter(McpDatabaseNameFilter.Using(McpDatabaseNames.CandidatesAsync, lookupDeadline))
         .AddCallToolFilter(McpDataDetailFilter.Instance)
         .AddCallToolFilter(SensitiveStatementOutputFilter.Instance)

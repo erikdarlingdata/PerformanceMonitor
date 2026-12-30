@@ -88,7 +88,7 @@ public sealed class McpAgentPermissionTools
         LocalDataService dataService,
         ServerManager serverManager,
         [Description("Server name or display name. Omit it for every server.")] string? server_name = null,
-        [Description("Only this identity: the identity_id that get_agent_permissions shows, as text.")] string? identity_id = null,
+        [Description("Only this identity: the identity_id that get_agent_permissions shows, as text. A number is taken too.")] string? identity_id = null,
         [Description("Hours of changes ending at as_of, 1 to 8760. Default 168 (7 days).")] int hours_back = 168,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Most changes returned, 1 to 500. Default 100.")] int limit = 100,

@@ -52,7 +52,7 @@ public sealed class McpAgentIdentityTools
             }
 
             byte[]? sidBytes = null;
-            if (!string.IsNullOrWhiteSpace(sid) && !TryParseSid(sid.Trim(), out sidBytes))
+            if (!string.IsNullOrWhiteSpace(sid) && !AgentIdentityStore.TryParseSid(sid.Trim(), out sidBytes))
             {
                 return Refuse("invalid", "sid is 0x followed by an even number of hexadecimal digits, at most 85 bytes.");
             }
@@ -103,7 +103,7 @@ public sealed class McpAgentIdentityTools
         "Write: removes an agent identity mark by its id. Lite stops the snapshots and alerts for it. Captures and changes already stored stay until their retention ends. It changes only the monitoring store. Served only when mcp_allow_writes is true.")]
     public static async Task<string> UnmarkAgentIdentity(
         LocalDataService dataService,
-        [Description("The identity_id that list_agent_identities shows, as text.")] string identity_id)
+        [Description("The identity_id that list_agent_identities shows, as text. A number is taken too.")] string identity_id)
     {
         try
         {
@@ -206,19 +206,6 @@ public sealed class McpAgentIdentityTools
     }
 
     private static string NoServer() => Refuse("not_found", "server_name is not the full name of one defined server. list_servers shows the names.");
-
-    private static bool TryParseSid(string text, out byte[]? sid)
-    {
-        sid = null;
-        if (!text.StartsWith("0x", StringComparison.OrdinalIgnoreCase) || text.Length is < 4 or > 172 || text.Length % 2 != 0
-            || !text.AsSpan(2).ToString().All(char.IsAsciiHexDigit))
-        {
-            return false;
-        }
-
-        sid = Convert.FromHexString(text.AsSpan(2));
-        return true;
-    }
 
     private static string Refuse(string code, string message) =>
         new JsonObject { ["status"] = "refused", ["code"] = code, ["message"] = message }.ToJsonString();

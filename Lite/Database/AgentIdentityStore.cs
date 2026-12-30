@@ -112,28 +112,35 @@ AND   (kind = 'login' OR hex(sid) = $4)", serverId, kind, principalName, sid is 
 
     /// <summary>
     /// The logins seen since <paramref name="sinceUtc"/> with an agent-like program name, without the marked logins and contained users,
-    /// by the rules of Darling's <c>SuggestAsync</c>. With <paramref name="unrecordedOnly"/> a login that has an alert mark is left out too,
-    /// and only the hot table is read, because every alert pass asks for the last hours.
+    /// by the rules of Darling's <c>SuggestAsync</c>. With <paramref name="unrecordedOnly"/> a login that has an alert mark is left out too.
     /// </summary>
     internal Task<List<SuggestedAgentLogin>> SuggestAsync(int serverId, DateTime sinceUtc, bool unrecordedOnly = false) => WithReadLockAsync(async connection =>
     {
         var programs = string.Join(" OR ", AgentProgramPatterns.LikePatterns.Select(static p => $"q.program_name ILIKE '{p}'"));
+        /* A store reset moves the samples to the archive (#14085). Only the archive files that can hold the window are read. */
+        var snapshots = db.ArchiveFilesRelationFrom("query_snapshots", Unspecified(sinceUtc)) ?? "v_query_snapshots";
         using var command = Command(connection, $@"
 WITH samples AS MATERIALIZED
 (
     SELECT q.login_name, q.program_name, q.collection_time, q.database_name
-    FROM {(unrecordedOnly ? "query_snapshots" : "v_query_snapshots")} AS q
+    FROM {snapshots} AS q
     WHERE q.server_id = $1
     AND   q.collection_time > $2
     AND   q.login_name <> ''
     AND   ({programs})
 ),
+/* One mark per identity, the one ReadForServerAsync picks for the capture. */
 marks AS MATERIALIZED
 (
     SELECT ai.identity_id, ai.principal_name, ai.kind, ai.sid
     FROM agent_identities AS ai
     WHERE ai.server_id = $1
     OR    ai.server_id IS NULL
+    QUALIFY row_number() OVER
+            (
+                PARTITION BY ai.kind, ai.principal_name, CASE WHEN ai.kind = '{AgentIdentity.Login}' THEN '' ELSE COALESCE(hex(ai.sid), '') END
+                ORDER BY ai.server_id NULLS LAST, ai.identity_id
+            ) = 1
 ),
 captures AS MATERIALIZED
 (
@@ -378,6 +385,20 @@ ON CONFLICT (server_id, mark_key) DO UPDATE SET alerted_at = EXCLUDED.alerted_at
         await connection.OpenAsync();
         using var command = Command(connection, "DELETE FROM agent_permission_changes WHERE capture_time < $1", Unspecified(utcNow.AddDays(-ChangeRetentionDays)));
         return await command.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>Reads a sid written as 0x and hexadecimal digits.</summary>
+    internal static bool TryParseSid(string text, out byte[]? sid)
+    {
+        sid = null;
+        if (!text.StartsWith("0x", StringComparison.OrdinalIgnoreCase) || text.Length is < 4 or > 172 || text.Length % 2 != 0
+            || !text.AsSpan(2).ToString().All(char.IsAsciiHexDigit))
+        {
+            return false;
+        }
+
+        sid = Convert.FromHexString(text.AsSpan(2));
+        return true;
     }
 
     internal static DateTime Unspecified(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);

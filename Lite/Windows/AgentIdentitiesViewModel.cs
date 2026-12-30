@@ -115,11 +115,20 @@ internal sealed class AgentIdentitiesViewModel(
         Changed?.Invoke();
     }
 
-    /// <summary>Marks a suggested login on the picked server and reads the lists again.</summary>
+    /// <summary>
+    /// Marks a suggestion on the picked server as one of <see cref="MarkKinds"/> and reads the lists again. The samples hold no sid, so a
+    /// contained user needs the one the operator typed.
+    /// </summary>
     internal Task MarkAsync(SuggestedLoginViewRow login, string kind, string sid) => WriteAsync(
         async () =>
         {
-            await store.MarkAsync(login.ServerId, login.Login, AgentIdentity.Login, null, MarkedBy, null);
+            byte[]? sidBytes = null;
+            if (kind != AgentIdentity.Login && !AgentIdentityStore.TryParseSid(sid.Trim(), out sidBytes))
+            {
+                throw new ArgumentException("A contained user needs its sid from sys.database_principals, as 0x and hexadecimal digits.");
+            }
+
+            await store.MarkAsync(login.ServerId, login.Login, kind, sidBytes, MarkedBy, null);
             return $"Marked {login.Login}. Its first capture is stored within the hour.";
         });
 

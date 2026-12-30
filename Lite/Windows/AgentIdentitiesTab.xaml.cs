@@ -23,6 +23,8 @@ public partial class AgentIdentitiesTab : UserControl
     public AgentIdentitiesTab()
     {
         InitializeComponent();
+        KindPicker.ItemsSource = AgentIdentitiesViewModel.MarkKinds;
+        KindPicker.SelectedIndex = 0;
         /* The tab control loads the content each time the tab is picked, so each visit reads the store. */
         Loaded += async (_, _) =>
         {
@@ -89,8 +91,16 @@ public partial class AgentIdentitiesTab : UserControl
     private void IdentitiesGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
         UnmarkButton.IsEnabled = IdentitiesGrid.SelectedItem is AgentIdentityViewRow;
 
-    private void SuggestionsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+    /* The kind and the sid belong to one suggestion, so another selection starts over. */
+    private void SuggestionsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
         MarkButton.IsEnabled = SuggestionsGrid.SelectedItem is SuggestedLoginViewRow;
+        KindPicker.SelectedIndex = 0;
+        SidBox.Clear();
+    }
+
+    private void KindPicker_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        SidPanel.Visibility = KindPicker.SelectedIndex > 0 ? Visibility.Visible : Visibility.Collapsed;
 
     private async void Refresh_Click(object sender, RoutedEventArgs e)
     {
@@ -102,9 +112,9 @@ public partial class AgentIdentitiesTab : UserControl
 
     private async void Mark_Click(object sender, RoutedEventArgs e)
     {
-        if (_model is { } model && SuggestionsGrid.SelectedItem is SuggestedLoginViewRow login)
+        if (_model is { } model && SuggestionsGrid.SelectedItem is SuggestedLoginViewRow login && KindPicker.SelectedItem is string kind)
         {
-            await model.MarkAsync(login, AgentIdentitiesViewModel.MarkKinds[0], "");
+            await model.MarkAsync(login, kind, SidBox.Text);
         }
     }
 
