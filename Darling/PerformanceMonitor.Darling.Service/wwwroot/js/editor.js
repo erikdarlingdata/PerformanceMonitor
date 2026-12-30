@@ -27,7 +27,7 @@
  * never clobbered by a background refresh.
  */
 
-import { el, mount, apiGetFleet, readToolWithinKeptHistory, storeHash } from "./util.js";
+import { el, mount, titleFromPick, apiGetFleet, readToolWithinKeptHistory, storeHash } from "./util.js";
 import { renderPanel, VIZ } from "./panels.js";
 import { withCatalogWords } from "./read-fields.js";
 import { withEmptyText } from "./pages/pg-index-candidates.js";
@@ -2054,7 +2054,7 @@ function buildParamInput(prm, currentValue, fleet, setValue) {
       for (const o of fleet) sel.appendChild(el("option", { value: o.value, text: o.label }));
       sel.value = currentValue != null ? String(currentValue) : "";
       sel.addEventListener("change", () => setValue(sel.value));
-      return sel;
+      return titleFromPick(sel);
     }
     case "bool": {
       const box = el("input", { type: "checkbox", class: "editor-check", "aria-label": prm.name });

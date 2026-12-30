@@ -645,8 +645,9 @@ function panelFilterName(panels) {
 function panelFilterServer(panels, fleet) {
   const name = panelFilterName(panels);
   if (name === null) return null;
-  const o = (fleet || []).find((x) => String(x.value).toLowerCase() === name || String(x.name).toLowerCase() === name);
-  return o ? { value: o.value, label: o.label } : null;
+  /* A name that two servers share is no single server: the panels' own filter reads the rows of both. */
+  const found = (fleet || []).filter((x) => String(x.value).toLowerCase() === name || String(x.name).toLowerCase() === name);
+  return found.length === 1 ? { value: found[0].value, label: found[0].label } : null;
 }
 
 /* #9960: whether the scope a saved view or notebook opens on is worked out from the fleet's server names, so its panels wait for the
