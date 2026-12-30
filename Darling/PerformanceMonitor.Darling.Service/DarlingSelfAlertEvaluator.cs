@@ -1233,11 +1233,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// store's newest rows by <see cref="ApplyCaptureDownAsync"/>. Null is an empty report.</param>
     /// <param name="captureSessionsAfterRead">#8528: the report taken again after the capture read, since a run can set a
     /// hold and write its row meanwhile. Either report holding a capture holds it (<see cref="HeldByEither"/>).</param>
+    /// <param name="agentActivityEnabled">#14086: whether <c>agent_activity</c> is on for the server. Its stored finding is not judged when it is off.</param>
     public async Task EvaluateStoreAlertsAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, bool connected, CancellationToken cancellationToken,
         CollectorTargetEngine engine = CollectorTargetEngine.SqlServer,
         CaptureSessionEnsureReport? captureSessions = null,
-        Func<CaptureSessionEnsureReport>? captureSessionsAfterRead = null)
+        Func<CaptureSessionEnsureReport>? captureSessionsAfterRead = null,
+        bool agentActivityEnabled = true)
     {
         if (!_settings.AlertsEnabled)
         {
@@ -1473,6 +1475,24 @@ internal sealed partial class DarlingSelfAlertEvaluator
             {
                 _logger?.LogError(ex, "[{Server}] Agent-identity self-alert failed after {ElapsedMs} ms: {Message}", serverName, agentIdentityClock.ElapsedMilliseconds, ex.Message);
                 _readFailures?.RecordReadFailure(Key(serverId), AgentIdentityReadName, agentIdentityClock.ElapsedMilliseconds);
+            }
+
+            var agentActivityClock = Stopwatch.StartNew();
+            try
+            {
+                if (agentActivityEnabled)
+                {
+                    await CheckAgentActivityAsync(postgres, serverId, serverName, cancellationToken, sweepGeneration: generation);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "[{Server}] Agent-activity self-alert failed after {ElapsedMs} ms: {Message}", serverName, agentActivityClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(Key(serverId), AgentActivityReadName, agentActivityClock.ElapsedMilliseconds);
             }
         }
 

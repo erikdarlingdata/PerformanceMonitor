@@ -1,0 +1,373 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#14086: whole agent activity runs, from a real SQL Server to the store. #1776 own-store: each test uses its own scratch database.</summary>
+[Trait("LiveSql", "leg")]
+public sealed class AgentActivityRunnerLiveSqlTests
+{
+    private const int Lower = 140871;
+    private const int Higher = 140872;
+
+    [Fact]
+    public async Task TwoRegistrationsOfOneInstance_ShareTheSession_AndStoreAStatementOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, "SAME");
+        await live.RegisterAsync(Higher, "SAME");
+        var other = await live.MarkAsync(Higher, live.Login);
+
+        await live.RunAsync(Higher);
+        await live.RunAsync(Lower);
+        Assert.True(await live.SessionExistsAsync(), "The registration with no mark dropped the session of the other one.");
+
+        await live.MarkAsync(Lower, live.Login);
+        await live.RunAsync(Lower);
+        /* The mark moves while the higher registration still has unread files, so either can store this one. */
+        await live.AgentBatchAsync(live.Login, "moved");
+        await live.MarkAsync(Higher, "no_such_agent_" + live.Suffix);
+        await live.RunAsync(Higher);
+        await live.RunAsync(Lower);
+        Assert.Equal(1L, await live.StoredAsync("moved"));
+
+        /* With both marks known, the lower server_id stores it. */
+        await live.AgentBatchAsync(live.Login, "shared");
+        await live.MarkAsync(Higher, "no_such_agent_too_" + live.Suffix);
+        await live.RunAsync(Higher);
+        await live.RunAsync(Lower);
+        Assert.Equal(1L, await live.StoredAsync("shared"));
+        Assert.Equal(1L, await live.StoredAsync("shared", $"server_id = {Lower}"));
+
+        /* The other registration's own mark keeps the session, and the last mark that goes takes it along. */
+        await live.StoreAsync($"DELETE FROM config.agent_identities WHERE server_id = {Lower} OR identity_id = {other}");
+        await live.RunAsync(Lower);
+        Assert.True(await live.SessionExistsAsync());
+        await live.StoreAsync("DELETE FROM config.agent_identities");
+        await live.RunAsync(Lower);
+        Assert.False(await live.SessionExistsAsync());
+    }
+
+    [Theory]
+    [InlineData("SAME", null)]
+    [InlineData(null, "SAME")]
+    public async Task ARunWithNoMark_KeepsTheSession_WhileAnInstanceNameIsNotKnown(string? unmarked, string? marked)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.RegisterAsync(Lower, unmarked);
+        await live.RegisterAsync(Higher, marked);
+        await live.MarkAsync(Higher, live.Login);
+        await live.RunAsync(Higher);
+
+        await live.RunAsync(Lower);
+
+        Assert.True(await live.SessionExistsAsync(), "The registration with no mark dropped the session of the marked one.");
+    }
+
+    [Fact]
+    public async Task ANewSidOnAnAbsentMark_IsCaptured_BeforeTheNextPermissionCapture()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        byte[] oldSid = [.. Guid.NewGuid().ToByteArray()];
+        var identity = await live.MarkAsync(Lower, live.Login, oldSid);
+        await live.CaptureAsync(Lower, identity, oldSid, name: null, day: 1);
+        await live.RunAsync(Lower);
+        Assert.False(await live.SessionExistsAsync(), "The login of the marked name is not the marked sid's.");
+
+        Assert.Equal(identity, await live.MarkAsync(Lower, live.Login, await live.SidAsync()));
+        await live.RunAsync(Lower);
+        await live.AgentBatchAsync(live.Login, "new_sid");
+        await live.MarkAsync(Lower, "no_such_agent_" + live.Suffix);
+        await live.RunAsync(Lower);
+
+        Assert.Equal(1L, await live.StoredAsync("new_sid", $"identity_id = {identity}"));
+    }
+
+    [Fact]
+    public async Task AMarkThatTakesOverALogin_LeavesTheEarlierStatementsToTheEarlierMark()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        var fleet = await live.MarkAsync(null, live.Login);
+        await live.RunAsync(Lower);
+        await live.AgentBatchAsync(live.Login, "fleet_only");
+
+        var own = await live.MarkAsync(Lower, live.Login);
+        await live.RunAsync(Lower);
+        await live.AgentBatchAsync(live.Login, "own_mark");
+        await live.MarkAsync(Lower, "no_such_agent_" + live.Suffix);
+        await live.RunAsync(Lower);
+
+        Assert.Equal((1L, 1L), (await live.StoredAsync("fleet_only"), await live.StoredAsync("own_mark")));
+        Assert.Equal(1L, await live.StoredAsync("fleet_only", $"identity_id = {fleet}"));
+        Assert.Equal(1L, await live.StoredAsync("own_mark", $"identity_id = {own}"));
+    }
+
+    [Fact]
+    public async Task ABookmarkThatCannotBeSaved_StoresNoRowTwice()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.MarkAsync(Lower, live.Login);
+        await live.RunAsync(Lower);
+        /* A read that resumes from a stored bookmark has nothing else that tells it an event is stored. */
+        await live.AgentBatchAsync(live.Login, "before");
+        await live.MarkAsync(Lower, "no_such_agent_" + live.Suffix);
+        await live.RunAsync(Lower);
+        Assert.Equal(1L, await live.StoredAsync("before"));
+        await live.AgentBatchAsync(live.Login, "once");
+        await live.MarkAsync(Lower, "no_such_agent_too_" + live.Suffix);
+        await live.StoreAsync($@"
+CREATE FUNCTION collect.refuse_bookmark() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+CREATE TRIGGER refuse_bookmark BEFORE INSERT OR UPDATE ON collect.collector_state FOR EACH ROW
+WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCTION collect.refuse_bookmark();");
+
+        await Record.ExceptionAsync(() => live.RunAsync(Lower));
+        await live.StoreAsync("DROP TRIGGER refuse_bookmark ON collect.collector_state");
+        await live.RunAsync(Lower);
+        await live.RunAsync(Lower);
+
+        Assert.Equal(1L, await live.StoredAsync("once"));
+    }
+
+    [Fact]
+    public async Task ARename_KeepsTheUnreadStatementsOfBothNames_ForOneIdentity()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        var sid = await live.SidAsync();
+        var renamed = await live.MarkAsync(Lower, live.Login, sid);
+        /* A fleet mark by name takes over the old name once the login has left it. */
+        await live.MarkAsync(null, live.Login);
+        await live.CaptureAsync(Lower, renamed, sid, live.Login, day: 1);
+        await live.RunAsync(Lower);
+        await live.AgentBatchAsync(live.Login, "under_old");
+
+        var newName = live.Login + "_new";
+        await live.AdminAsync($"ALTER LOGIN [{live.Login}] WITH NAME = [{newName}];");
+        await live.CaptureAsync(Lower, renamed, sid, newName, day: 2);
+        await live.RunAsync(Lower);
+        await live.AgentBatchAsync(newName, "under_new");
+        await live.MarkAsync(Lower, "no_such_agent_" + live.Suffix);
+        await live.RunAsync(Lower);
+        await live.RunAsync(Lower);
+
+        foreach (var text in new[] { "under_old", "under_new" })
+        {
+            Assert.Equal((text, 1L), (text, await live.StoredAsync(text)));
+            Assert.Equal((text, 1L), (text, await live.StoredAsync(text, $"identity_id = {renamed}")));
+        }
+    }
+
+    [Fact]
+    public async Task ASessionThatWritesToAnotherFile_IsReplaced_AndIsAFinding()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        await live.MarkAsync(Lower, live.Login);
+        await live.RunAsync(Lower);
+        var create = AgentActivityXeSession.BuildCreateSql(live.Session, [live.Login], isAwsRds: false);
+        await live.AdminAsync(AgentActivityXeSession.BuildDropIfExistsSql(live.Session));
+        await live.AdminAsync(create.Replace($"N'{live.Session}.xel'", $"N'{live.Session}_other.xel'", StringComparison.Ordinal));
+        await live.AdminAsync(AgentActivityXeSession.BuildStartSql(live.Session));
+
+        Assert.Contains("Darling repaired it", await live.RunAsync(Lower), StringComparison.Ordinal);
+        Assert.DoesNotContain("repaired", await live.RunAsync(Lower), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AFailedRepair_IsForgotten_WhenTheLastMarkGoes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        var found = DateTime.UtcNow.AddDays(-3);
+        await live.Runner.SaveCollectorStateAsync(
+            Lower, AgentActivityCollector.Instance.Name, new System.Collections.Generic.Dictionary<string, string>
+            {
+                [AgentActivityCollector.FindingStateKey] = new AgentActivityFinding(found, true, "No session.").ToString(),
+                [AgentActivityCollector.FilterStateKey] = AgentActivityXeSession.BuildPredicate([live.Login]),
+            }, ct);
+        await live.RunAsync(Lower);
+
+        await live.MarkAsync(Lower, live.Login);
+        var harness = new DarlingSelfAlertTests.Harness { Now = DateTime.UtcNow };
+        await harness.Build().CheckAgentActivityAsync(live.Store, Lower, "s", ct);
+        Assert.Empty(harness.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task SwitchingTheCollectorOff_DropsTheSessionOnTheServer_AndTurningItOnAgainIsNoFinding()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var live = await Live.StartAsync(ct);
+        var server = live.ServerFor(Lower);
+        server.Config.StoredServerId = Lower;
+        await live.MarkAsync(Lower, live.Login);
+        await live.RunAsync(Lower);
+        Assert.True(await live.SessionExistsAsync());
+        async Task<string> InstanceAsync() =>
+            (await live.Runner.GetCollectorStateAsync(Lower, AgentActivityCollector.Instance.Name, ct))[AgentActivityCollector.InstanceStateKey];
+        Assert.NotEmpty(await InstanceAsync());
+        var registry = new MonitoredServerRegistryState();
+        registry.Publish([server.Config]);
+        var worker = AgentActivityReadLiveTests.WorkerFor(registry, live.Store);
+        var state = new DarlingWorker.ServerLoopState { Config = server.Config, Runtime = server };
+        await worker.DropAgentActivitySessionWhenOffAsync(state, live.Runner, DateTime.UtcNow, ct);
+        Assert.True(await live.SessionExistsAsync());
+
+        worker.ScheduleOverridesForTest = [new(Lower, AgentActivityCollector.Instance.Name, null, null, Enabled: false)];
+        await worker.DropAgentActivitySessionWhenOffAsync(state, live.Runner, DateTime.UtcNow, ct);
+        Assert.False(await live.SessionExistsAsync());
+        Assert.Empty(await InstanceAsync());
+
+        Assert.DoesNotContain("repaired", await live.RunAsync(Lower), StringComparison.Ordinal);
+        Assert.True(await live.SessionExistsAsync());
+    }
+
+    /// <summary>A scratch store, a runner with its own install id, and a login on the SQL Server. Disposing removes all of them.</summary>
+    private sealed class Live : IAsyncDisposable
+    {
+        private readonly string _connectionString;
+        private readonly string _password = $"{Guid.NewGuid():N}aA1!";
+        private readonly ScratchPostgres _scratch;
+        private readonly SqlConnection _admin;
+        private readonly CancellationToken _ct;
+
+        private Live(string connectionString, ScratchPostgres scratch, SqlConnection admin, CancellationToken ct)
+        {
+            (_connectionString, _scratch, _admin, _ct) = (connectionString, scratch, admin, ct);
+            Login = "agent_login_" + Suffix;
+            Session = AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, Suffix, AlwaysOnXeSessionKind.AgentActivity);
+            Store = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = "collect,config,public" }.ConnectionString);
+            Runner = new DarlingCollectorRunner(Store, new CollectorDeltaCalculator(), installId: () => Suffix);
+        }
+
+        public string Suffix { get; } = Guid.NewGuid().ToString("N")[..8];
+
+        public string Login { get; }
+
+        public string Session { get; }
+
+        public NpgsqlDataSource Store { get; }
+
+        public DarlingCollectorRunner Runner { get; }
+
+        public static async Task<Live> StartAsync(CancellationToken ct)
+        {
+            var connectionString = AgentActivityLiveSqlTests.ConnectionString();
+            var pg = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+            Assert.SkipWhen(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DARLING_TEST_SQL")) || connectionString is null || string.IsNullOrEmpty(pg), "DARLING_TEST_SQL and DARLING_TEST_PG are both needed");
+            var admin = new SqlConnection(AgentActivityLiveSqlTests.ConnectionString(admin: true));
+            await admin.OpenAsync(ct);
+            var live = new Live(connectionString!, await ScratchPostgres.CreateAsync(pg!, ct), admin, ct);
+            await live.AdminAsync($"CREATE LOGIN [{live.Login}] WITH PASSWORD = N'{live._password}';");
+            return live;
+        }
+
+        public async Task AdminAsync(string sql)
+        {
+            await using var command = new SqlCommand(sql, _admin);
+            await command.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+
+        public async Task StoreAsync(string sql)
+        {
+            await using var command = Store.CreateCommand(sql);
+            await command.ExecuteNonQueryAsync(_ct);
+        }
+
+        public async Task<long> MarkAsync(int? serverId, string name, byte[]? sid = null) =>
+            (await AgentIdentityStore.MarkAsync(Store, serverId, name, AgentIdentity.Login, sid, "test", null, 30, _ct)).IdentityId;
+
+        /// <summary>A registration, with the instance name its runs reported or null when none has.</summary>
+        public Task RegisterAsync(int serverId, string? instance) => StoreAsync($@"
+INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ({serverId}, 'agent-activity-{serverId}', 'agent-activity-{serverId}');" + (instance is null ? string.Empty : $@"
+INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
+VALUES ({serverId}, '{ServerEpoch.IdentityCarrierCollectors[0]}', '{ServerEpoch.IdentityStateKey}', '{ServerEpoch.Serialize(new(new DateTime(2030, 1, 1), instance))}', now() AT TIME ZONE 'UTC');"));
+
+        public ServerRuntime ServerFor(int serverId)
+        {
+            var name = "agent-activity-" + serverId.ToString(CultureInfo.InvariantCulture);
+            return new ServerRuntime
+            {
+                Config = new MonitoredServer { Name = name, Host = name }, ConnectionString = _connectionString,
+                Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.SqlServer, SqlMajorVersion = 16 }, StorageName = name, ServerId = serverId,
+            };
+        }
+
+        public async Task<string> RunAsync(int serverId) =>
+            (await Runner.RunAsync(AgentActivityCollector.Instance, ServerFor(serverId), _ct)).Note ?? string.Empty;
+
+        public async Task AgentBatchAsync(string login, string marker)
+        {
+            var builder = new SqlConnectionStringBuilder(_connectionString) { IntegratedSecurity = false, UserID = login, Password = _password, Pooling = false };
+            await using var agent = new SqlConnection(builder.ConnectionString);
+            await agent.OpenAsync(_ct);
+            await using var command = new SqlCommand($"SELECT marker = N'{marker}_{Suffix}';", agent);
+            await command.ExecuteNonQueryAsync(_ct);
+        }
+
+        public async Task<byte[]> SidAsync()
+        {
+            await using var command = new SqlCommand($"SELECT SUSER_SID(N'{Login}');", _admin);
+            return (byte[])(await command.ExecuteScalarAsync(_ct))!;
+        }
+
+        /// <summary>A capture of the permission snapshots that found the marked sid under a name, or did not find it when the name is null.</summary>
+        public Task CaptureAsync(int serverId, long identityId, byte[] sid, string? name, int day) => StoreAsync($@"
+INSERT INTO collect.agent_permission_snapshots
+    (collection_id, collection_time, server_id, server_name, identity_id, principal_name, identity_kind, grant_set_hash, row_type, database_name,
+     permission_name, permission_state, class_desc, schema_name, object_name, column_name, major_id, minor_id)
+SELECT {day}, make_date(2030, 1, {day}), {serverId}, 's', {identityId}, '{Login}', 'login', 'h', r.row_type, '', '', '', '', '', r.object_name, '', 0, 0
+FROM (VALUES {(name is null ? $"('{AgentGrant.Absent}', '')" : $"('{AgentGrant.Principal}', '0x{Convert.ToHexString(sid)}'), ('{AgentGrant.LoginName}', '{name}')")}) AS r(row_type, object_name)");
+
+        public async Task<bool> SessionExistsAsync()
+        {
+            await using var command = new SqlCommand($"SELECT COUNT_BIG(*) FROM sys.server_event_sessions AS ses WHERE ses.name = N'{Session}';", _admin);
+            return (long)(await command.ExecuteScalarAsync(_ct))! == 1;
+        }
+
+        public async Task<long> StoredAsync(string marker, string filter = "true")
+        {
+            await using var command = Store.CreateCommand($"SELECT count(*) FROM collect.agent_activity WHERE statement_text LIKE '%{marker}\\_{Suffix}%' AND {filter}");
+            return (long)(await command.ExecuteScalarAsync(_ct))!;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await AdminAsync(AgentActivityXeSession.BuildDropIfExistsSql(Session));
+            await AdminAsync($"IF SUSER_ID(N'{Login}') IS NOT NULL DROP LOGIN [{Login}]; IF SUSER_ID(N'{Login}_new') IS NOT NULL DROP LOGIN [{Login}_new];");
+            if (int.Parse(_admin.ServerVersion.Split('.')[0], CultureInfo.InvariantCulture) >= 15)
+            {
+                await AdminAsync($@"
+DECLARE @files nvarchar(520) = CONVERT(nvarchar(260), SERVERPROPERTY('ErrorLogFileName'));
+SET @files = LEFT(@files, LEN(@files) - LEN(N'ERRORLOG')) + N'{Session}*.xel';
+EXECUTE sys.xp_delete_files @files;");
+            }
+
+            await _admin.DisposeAsync();
+            await Store.DisposeAsync();
+            await _scratch.DisposeAsync();
+        }
+    }
+}

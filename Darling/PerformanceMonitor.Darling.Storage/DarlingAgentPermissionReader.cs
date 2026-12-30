@@ -152,13 +152,15 @@ CROSS JOIN LATERAL
     WHERE s.server_id = p.server_id
     AND   s.identity_id = p.identity_id
 ) AS captured
-CROSS JOIN LATERAL
+LEFT JOIN
 (
-    SELECT min(COALESCE(c.previous_capture_time, c.capture_time)) AS seen_at
+    SELECT c.server_id, c.identity_id, min(COALESCE(c.previous_capture_time, c.capture_time)) AS seen_at
     FROM collect.agent_permission_changes AS c
-    WHERE c.server_id = p.server_id
-    AND   c.identity_id = p.identity_id
+    WHERE (c.server_id, c.identity_id) IN (SELECT pair.server_id, pair.identity_id FROM pairs AS pair)
+    GROUP BY c.server_id, c.identity_id
 ) AS changed
+  ON  changed.server_id = p.server_id
+  AND changed.identity_id = p.identity_id
 WHERE captured.seen_at IS NOT NULL";
 
     private const string ScopeWatchedSql = PairsCte + WatchedSql;
@@ -319,7 +321,8 @@ LIMIT $5";
             markCount, reader.IsDBNull(0) ? null : Utc(reader.GetDateTime(0)), reader.IsDBNull(1) ? null : Utc(reader.GetDateTime(1)));
     }
 
-    private static async Task<long> CountMarksAsync(NpgsqlDataSource store, int? serverId, long? identityId, int timeoutSeconds, CancellationToken cancellationToken)
+    /// <summary>How many marks a scope has.</summary>
+    public static async Task<long> CountMarksAsync(NpgsqlDataSource store, int? serverId, long? identityId, int timeoutSeconds, CancellationToken cancellationToken)
     {
         await using var command = store.CreateCommand(@"
 SELECT count(*)

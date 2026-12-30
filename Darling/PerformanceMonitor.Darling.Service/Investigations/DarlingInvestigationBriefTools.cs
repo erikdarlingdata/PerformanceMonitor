@@ -21,7 +21,7 @@ namespace PerformanceMonitor.Darling.Service.Investigations;
 /// </summary>
 internal static class DarlingInvestigationBriefTools
 {
-    /// <summary>The first calls per family on a SQL Server target. Every name is in <see cref="ToolRecommendations.AllToolNames"/>.</summary>
+    /// <summary>The first calls per family on a SQL Server target. Every name is in <see cref="NameableTools"/>.</summary>
     internal static readonly IReadOnlyDictionary<string, string[]> SqlServerFamilyCalls = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
         [InvestigationFamily.Blocking] = new[] { "get_blocking", "get_blocking_trend", "get_deadlocks" },
@@ -30,7 +30,7 @@ internal static class DarlingInvestigationBriefTools
         [InvestigationFamily.Availability] = new[] { "get_ag_health", "get_wait_stats" },
         [InvestigationFamily.Jobs] = new[] { "get_running_jobs" },
         [InvestigationFamily.SelfMonitor] = new[] { "get_wait_stats" },
-        [InvestigationFamily.Security] = new[] { "get_active_queries", "get_default_trace_events" },
+        [InvestigationFamily.Security] = new[] { "get_agent_permission_changes", "get_agent_activity", "get_active_queries", "get_default_trace_events" },
         [InvestigationFamily.Other] = new[] { "get_wait_stats", "get_active_queries" },
     };
 
@@ -48,9 +48,9 @@ internal static class DarlingInvestigationBriefTools
     };
 
     /// <summary>The only tools a brief may name in <c>next_calls</c>: the analysis recommendation tables, both engines, and
-    /// <c>get_query_store_regressions</c>, which the plan-change hint (#6007) names, and <c>get_client_timeouts</c>, which a Client Timeouts request names first (#6553), and <c>get_job_history</c>, which an I/O anomaly story names (#6614).</summary>
+    /// <c>get_query_store_regressions</c>, which the plan-change hint (#6007) names, and <c>get_client_timeouts</c>, which a Client Timeouts request names first (#6553), and <c>get_job_history</c>, which an I/O anomaly story names (#6614), and the two agent reads of the security family (#14086).</summary>
     internal static IReadOnlyCollection<string> NameableTools { get; } =
-        new HashSet<string>(ToolRecommendations.AllToolNames.Concat(PgTargetToolRecommendations.AllToolNames).Append("get_query_store_regressions").Append("get_client_timeouts").Append("get_job_history"), StringComparer.Ordinal);
+        new HashSet<string>(ToolRecommendations.AllToolNames.Concat(PgTargetToolRecommendations.AllToolNames).Append("get_query_store_regressions").Append("get_client_timeouts").Append("get_job_history").Append("get_agent_permission_changes").Append("get_agent_activity"), StringComparer.Ordinal);
 
     /// <summary>The three tables as the composer takes them.</summary>
     internal static InvestigationBriefTools Tools { get; } = new(SqlServerFamilyCalls, PostgresFamilyCalls, NameableTools);

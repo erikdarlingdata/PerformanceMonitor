@@ -247,6 +247,32 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         Assert.DoesNotContain(AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.Attention), rig.Names);
     }
 
+    /* A server-scoped session lives on one replica, and through a listener the intent picks the replica (#14086). */
+    [Fact]
+    public async Task Removal_DropsTheAttentionSession_OverTheRegistrationsOwnIntent_AsItWasCreated()
+    {
+        var rig = BuildRig(azureSqlDatabase: false);
+        var config = new MonitoredServer { Name = "lqremoval", Host = "lqremoval-sql", ReadOnlyIntent = true };
+        var runtime = new ServerRuntime
+        {
+            Config = config, ConnectionString = MonitoredServerConnection.BuildConnectionString(config), Target = new CollectorTargetInfo(),
+            StorageName = config.StorageName, ServerId = config.ServerId,
+        };
+        var opened = new List<string>();
+        rig.Runner.AttentionSessionDropForTests = (connectionString, _, _) =>
+        {
+            opened.Add(connectionString);
+            return Task.CompletedTask;
+        };
+        rig.Runner.AgentActivityDropConnectionForTests = new AgentActivityReadLiveTests.DropConnections().OpenAsync;
+
+        await DarlingRemovedServerSessions.DropAsync(
+            new RemovedLongQueryServer(config, runtime, LongQueryTraceApplied: false), rig.Runner, rig.Remaining, _ => false,
+            _ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers), rig.Logger, CancellationToken.None);
+
+        Assert.Equal(Microsoft.Data.SqlClient.ApplicationIntent.ReadOnly, new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(Assert.Single(opened)).ApplicationIntent);
+    }
+
     /* #9895: the drop that reaches the server is the guarded one, so a server that never had the session is not a failure, and the
        own name is the only one the builder takes. */
     [Fact]
@@ -296,6 +322,23 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
             e.Level == LogLevel.Information
             && e.Message.Contains("client timeout", StringComparison.Ordinal)
             && e.Message.Contains("keeps it on the same instance", StringComparison.Ordinal));
+    }
+
+    /// <summary>#14086: registrations of one instance share the agent activity session, so it goes only with the last one that has a mark.</summary>
+    [Theory]
+    [InlineData("SQL01", 0)]
+    [InlineData("SQL02", 1)]
+    public async Task Removal_KeepsTheAgentActivitySession_ForAnotherRegistrationOfTheInstance(string otherInstance, int expectedDrops)
+    {
+        var rig = BuildRig(azureSqlDatabase: false);
+        var connections = new AgentActivityReadLiveTests.DropConnections();
+        rig.Runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
+
+        await DarlingRemovedServerSessions.DropAsync(
+            rig.Removed, rig.Runner, rig.Remaining, _ => false, _ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers), rig.Logger, CancellationToken.None,
+            agentActivityInstanceGuard: _ => Task.FromResult(new LongQueryTraceInstanceGuard("sql01", new[] { Instance(traceOn: true, otherInstance) })));
+
+        Assert.Equal(expectedDrops, connections.Drops.Count);
     }
 
     /* #9895: nothing records an attention session, so a server-scoped server is captured even with its trace confirmed dropped. */

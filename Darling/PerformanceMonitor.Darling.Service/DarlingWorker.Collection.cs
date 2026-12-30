@@ -2475,6 +2475,7 @@ public sealed partial class DarlingWorker
 
             /* #7643: the schema-changes session of a collector that is off is dropped once, for a server the store shows ran it. */
             await DropSchemaSessionWhenOffAsync(server, runner, stoppingToken);
+            await DropAgentActivitySessionWhenOffAsync(server, runner, DateTime.UtcNow, stoppingToken);
 
             /* #4961: the always-on deadlock and blocked-process sessions are ensured at connect and then once an hour, so a
                session dropped from outside comes back within the hour. */

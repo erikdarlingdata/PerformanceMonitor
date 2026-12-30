@@ -1553,6 +1553,8 @@ namespace PerformanceMonitor.Common
             "pg_cron_job_runs",
             /* What a marked agent identity holds is stored on a change or once a day, so most hourly runs store no row (#14040). */
             "agent_permission_snapshots",
+            /* Most servers have no marked agent login, and an agent that ran nothing stores no row (#14086). */
+            "agent_activity",
             "running_jobs",
             "plan_correction",
             "pg_replication_slots",

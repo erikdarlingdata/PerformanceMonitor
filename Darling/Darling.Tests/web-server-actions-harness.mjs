@@ -130,7 +130,16 @@ try {
     let answerSecond;
     const grant = { row_type: "database_role", description: "database role db_owner in database app", database_name: "app", administrative: true };
     const seen = { server_name: "SRV1", principal_name: "agent", identity_id: 41 };
+    const activityUrls = [];
+    const ran = (n) => ({ ...seen, activity_id: n, event_time: "2026-03-02T12:00:0" + n + "Z", event_type: "batch", database_name: "app", request_tag: "42", duration_ms: 1.5, row_count: 3, statement_text: "SELECT " + n });
+    const activity = (url) => url.includes("before=") ? { window_end: "W", next_before: null, events: [ran(1)] }
+      : url.includes("identity_id=") ? { status: "empty", message: "No agent activity is stored for identity 41." }
+      : { window_end: "W", next_before: "T/2", events: [ran(3), ran(2)] };
     globalThis.fetch = async (url) => {
+      if (String(url).includes("/api/agent-activity")) {
+        activityUrls.push(String(url).slice(String(url).indexOf("/api/")));
+        return { status: 200, ok: true, text: async () => JSON.stringify(activity(String(url))), headers: { get: () => "application/json" } };
+      }
       urls.push(String(url));
       const answer = {
         days: 30, servers: [{ server_id: 7, server_name: "SRV1", address: "sql-a" }, { server_id: 8, server_name: "SRV1", address: "sql-b" }], mark_count: 1, captured: urls.length === 1, identity_count: 2,
@@ -154,6 +163,15 @@ try {
     out.drawn = JSON.parse(JSON.stringify(globalThis.drawn));
     out.cut = strips().join(" ");
     out.covered = { ...globalThis.emptyTexts };
+    const more = () => body.every((n) => n.tag === "button" && n.textContent === "Load more");
+    await Promise.all(more()[0].listeners.click.map((fn) => fn({})));
+    out.activityPaged = JSON.parse(JSON.stringify(globalThis.drawn.activity));
+    out.moreAfterLastPage = more().length;
+    const who = body.every((n) => n.tag === "select")[1];
+    who.value = "41";
+    await Promise.all(who.listeners.change.map((fn) => fn({})));
+    out.activityEmpty = globalThis.emptyTexts.activity;
+    out.activityUrls = activityUrls.slice();
     const select = body.every((n) => n.tag === "select")[0];
     out.serverTexts = select.children.map((o) => o.textContent);
     select.value = "7";
@@ -170,6 +188,37 @@ try {
     await tab.repaint();
     out.cutGrants = globalThis.emptyTexts.grants;
     out.cutChanges = globalThis.emptyTexts.changes;
+  };
+  /* #14086: the picked identity is missing from the next list, first because the list is cut and then because the picked server has no such mark. */
+  scenarios.agentIdentityKept = async () => {
+    const activityUrls = [];
+    const identity = (id, name) => ({ server_name: "SRV1", principal_name: name, identity_id: id, capture_time: null, grants: [], unread_count: 0, unread_databases: [] });
+    const lists = [
+      { identity_count: 2, identities: [identity(41, "agent"), identity(42, "other")] },
+      { identity_count: 101, identities: [identity(42, "other")] },
+      { identity_count: 1, identities: [identity(42, "other")] },
+    ];
+    globalThis.fetch = async (url) => {
+      const isActivity = String(url).includes("/api/agent-activity");
+      if (isActivity) activityUrls.push(String(url).slice(String(url).indexOf("/api/")));
+      const answer = isActivity ? { events: [] } : { days: 30, servers: [{ server_id: 7, server_name: "SRV1" }], mark_count: 1, changes: [], alerts: [], ...lists.shift() };
+      return { status: 200, ok: true, text: async () => JSON.stringify(answer), headers: { get: () => "application/json" } };
+    };
+    const page = await import(pathToFileURL(path.join(scratch, "pages", "admin-agent-identities.js")).href);
+    const tab = { ...ctx, repaint: () => page.buildAgentIdentities(body, ++generation, tab) };
+    const selects = () => body.every((n) => n.tag === "select");
+    const pick = async (select, value) => {
+      select.value = value;
+      await Promise.all(select.listeners.change.map((fn) => fn({})));
+    };
+    await tab.repaint();
+    await pick(selects()[1], "41");
+    await tab.repaint();
+    out.kept = selects()[1].value;
+    out.keptText = selects()[1].every((n) => n.tag === "option" && (n.value ?? n.getAttribute("value")) === "41").map((n) => n.textContent).join();
+    await pick(selects()[0], "7");
+    out.otherServer = selects()[1].value;
+    out.activityUrls = activityUrls;
   };
   await scenarios[scenario]();
   console.log(JSON.stringify(out));

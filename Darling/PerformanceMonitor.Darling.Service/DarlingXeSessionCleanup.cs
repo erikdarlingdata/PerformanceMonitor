@@ -129,6 +129,7 @@ public static class DarlingXeSessionCleanup
             AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, installId, AlwaysOnXeSessionKind.Deadlock),
             AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, installId, AlwaysOnXeSessionKind.BlockedProcess),
             AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, installId, AlwaysOnXeSessionKind.Attention),
+            AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, installId, AlwaysOnXeSessionKind.AgentActivity),
             SchemaChangesXeSession.NameFor(installId),
         };
     }
@@ -149,6 +150,20 @@ public static class DarlingXeSessionCleanup
     /* The schema-changes session (#7643) has no shared name, so its shape is cut from its suffix. */
     private static readonly string SchemaChangesPattern = "PerformanceMonitor[_]%[_]" + SchemaChangesXeSession.SessionSuffix.Substring(1);
 
+    /* The agent activity session (#14086) has no shared name either, and its kind is its suffix. */
+    private const string AgentActivityPattern = "PerformanceMonitor[_]%[_]" + nameof(AlwaysOnXeSessionKind.AgentActivity);
+
+    /// <summary>The LIKE pattern of every per-install session, for the find query and the printed script.</summary>
+    private static readonly IReadOnlyList<string> PerInstallPatterns =
+    [
+        PerInstallPattern(LongQueryCompletionsCollector.LegacyXeSessionName),
+        PerInstallPattern(DeadlocksCollector.XeSessionName),
+        PerInstallPattern(BlockedProcessReportCollector.XeSessionName),
+        PerInstallPattern(AlwaysOnXeSessions.AttentionXeSessionName),
+        AgentActivityPattern,
+        SchemaChangesPattern,
+    ];
+
     /// <summary>
     /// True when <paramref name="name"/> is the exact shape of another install's session
     /// (<c>PerformanceMonitor_{Lite|Darling}_{id}_</c> plus a known suffix) and not one of this install's own. False for every
@@ -166,6 +181,7 @@ public static class DarlingXeSessionCleanup
             || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.Deadlock)
             || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.BlockedProcess)
             || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.Attention)
+            || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.AgentActivity)
             || SchemaChangesXeSession.IsInstallSessionName(name);
         return shaped && !InstallSessionNames(installId).Contains(name, StringComparer.OrdinalIgnoreCase);
     }
@@ -183,15 +199,8 @@ public static class DarlingXeSessionCleanup
             _ => throw new ArgumentOutOfRangeException(nameof(scope)),
         };
 
-        var patterns = new[]
-        {
-            LongQueryCompletionsCollector.LegacyXeSessionName,
-            DeadlocksCollector.XeSessionName,
-            BlockedProcessReportCollector.XeSessionName,
-            AlwaysOnXeSessions.AttentionXeSessionName,
-        }.Select(PerInstallPattern).Append(SchemaChangesPattern).ToList();
 
-        var conditions = string.Join(Environment.NewLine + "OR ", patterns.Select(pattern => $"{alias}.name LIKE N'{pattern}'"));
+        var conditions = string.Join(Environment.NewLine + "OR ", PerInstallPatterns.Select(pattern => $"{alias}.name LIKE N'{pattern}'"));
         return $@"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
@@ -266,6 +275,7 @@ WHERE {conditions};";
         name == DeadlocksCollector.XeSessionName || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.Deadlock) ? "deadlocks"
         : name == BlockedProcessReportCollector.XeSessionName || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.BlockedProcess) ? "blocked processes"
         : name == AlwaysOnXeSessions.AttentionXeSessionName || AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.Attention) ? "client timeouts"
+        : AlwaysOnXeSessions.IsOwnName(name, AlwaysOnXeSessionKind.AgentActivity) ? "agent activity"
         : name == LongQueryCompletionsCollector.LegacyXeSessionName || LongQueryCompletionsCollector.IsInstallSessionName(name) ? "long query completions"
         : SchemaChangesXeSession.IsInstallSessionName(name) ? "schema changes"
         : null;
@@ -542,16 +552,9 @@ END;";
         yield return $"    {alias}.name,";
         yield return $"    N'DROP EVENT SESSION ' + QUOTENAME({alias}.name) + N' ON {on};' AS drop_statement";
         yield return $"FROM {catalogView} AS {alias}";
-        var patterns = new[]
+        for (var i = 0; i < PerInstallPatterns.Count; i++)
         {
-            LongQueryCompletionsCollector.LegacyXeSessionName,
-            DeadlocksCollector.XeSessionName,
-            BlockedProcessReportCollector.XeSessionName,
-            AlwaysOnXeSessions.AttentionXeSessionName,
-        }.Select(PerInstallPattern).Append(SchemaChangesPattern).ToList();
-        for (var i = 0; i < patterns.Count; i++)
-        {
-            yield return (i == 0 ? "WHERE " : "OR ") + $"{alias}.name LIKE N'{patterns[i]}'";
+            yield return (i == 0 ? "WHERE " : "OR ") + $"{alias}.name LIKE N'{PerInstallPatterns[i]}'";
         }
 
         yield return $"ORDER BY {alias}.name;";
