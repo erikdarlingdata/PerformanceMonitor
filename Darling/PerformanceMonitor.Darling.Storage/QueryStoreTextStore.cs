@@ -58,6 +58,21 @@ public static class QueryStoreTextStore
     PRIMARY KEY (server_id, database_name, query_id)
 );";
 
+    /// <summary>The text a read shows for a statement whose query id Query Store has since given to another one (#14177).</summary>
+    public const string TextNotKept = "(Text not kept: Query Store gave this query id to another statement)";
+
+    /// <summary><see cref="TextNotKept"/> as an SQL literal.</summary>
+    internal const string TextNotKeptSql = "'" + TextNotKept + "'";
+
+    /// <summary>
+    /// With <see cref="TextOfHashAfter"/> around a statement's hash expression: the text of the <c>query_store_text</c> row <c>x</c>, or
+    /// <see cref="TextNotKept"/> when the row belongs to another hash. A NULL hash on either side gives the stored text.
+    /// </summary>
+    internal const string TextOfHashBefore = "CASE WHEN x.query_hash <> ";
+
+    /// <summary>The end of <see cref="TextOfHashBefore"/>.</summary>
+    internal const string TextOfHashAfter = " THEN " + TextNotKeptSql + " ELSE x.query_sql_text END";
+
     /// <summary>
     /// Records what a text fetch landed.
     /// <para>The conflict arm overwrites the TEXT: a Query Store reset reuses <c>query_id</c> for a different statement
