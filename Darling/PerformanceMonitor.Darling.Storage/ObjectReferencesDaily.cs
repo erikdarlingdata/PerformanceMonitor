@@ -161,7 +161,7 @@ AND   i.collection_time =
     /// <summary>
     /// One (server, day)'s statements: each query's executions summed over the day, its newest execution and its stored text (NULL where none
     /// is stored). A day's row whose <c>query_hash</c> differs from the stored text's ran another statement before Query Store reused the
-    /// id, so it counts as a statement without text (#14155). $1 server_id, $2 day.
+    /// id, so it counts as a statement without text (#14155), one for each hash (#14178). $1 server_id, $2 day.
     /// </summary>
     internal const string StatementsSql = @"
 SELECT
@@ -181,7 +181,8 @@ AND   t.database_name IS NOT NULL
 GROUP BY
     t.database_name,
     t.query_id,
-    q.query_sql_text;";
+    q.query_sql_text,
+    CASE WHEN q.query_sql_text IS NULL THEN t.query_hash END;";
 
     /// <summary>
     /// Upserts one (server, day)'s referenced names. $1 server_id, $2 day, $3..$13 the columns. A stored name keeps the larger
