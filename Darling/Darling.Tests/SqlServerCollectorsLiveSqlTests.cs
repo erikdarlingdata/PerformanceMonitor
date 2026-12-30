@@ -27,7 +27,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #14079: every SQL Server collector of <see cref="CollectorCatalog.All"/>, through the worker's own dispatch entry against a real SQL
 /// Server as the monitoring login. A new collector runs here by default. A note, a logged failure or an error
-/// that a CATCH takes needs a row in <see cref="Expected"/>.
+/// that a CATCH takes needs a row in <see cref="Expected"/> or <see cref="ExpectedCaughtErrors"/>.
 /// </summary>
 /* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
 [Collection("schema-xe-live-sql")]
@@ -38,13 +38,19 @@ public sealed class SqlServerCollectorsLiveSqlTests(ITestOutputHelper output)
         "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) and DARLING_TEST_PG to run every SQL Server collector; DARLING_TEST_SQL_READONLY=1 skips it.";
 
     /// <summary>
-    /// Notes, log entries and caught errors that are right on a server the leg runs on: the collector, the whole text and the reason. Any
+    /// Notes and log entries that are right on a server the leg runs on: the collector, the whole text and the reason. Any
     /// other one fails the test, because a collector whose second statement fails ends as a success and says so only there.
     /// </summary>
     private static readonly (string Collector, string Text, string Reason)[] Expected =
     [
         ("ssrs_execution_log", EnumeratedCollectorDriver.EmptyEnumerationMessage,
             "a container has no report server database. SsrsExecutionLogLiveSqlTests builds one and reads its log"),
+    ];
+
+    /// <summary>Errors that a statement's own CATCH takes and answers. One that leaves the statement still fails the test as an exception.</summary>
+    private static readonly (string Collector, int Number, string Reason)[] ExpectedCaughtErrors =
+    [
+        ("default_trace_events", 568, "SQL Server on Linux cannot read the active trace file while it grows, and the statement reads again (#6381)"),
     ];
 
     /// <summary>Keeps what a run logs about a failure: Warning and above, and a lower entry that carries an exception or says "failed".</summary>
@@ -214,7 +220,7 @@ WHERE s.name = @session;
     [Fact]
     public void ExpectedNotes_NameASqlServerDefinition_AndGiveAReason()
     {
-        foreach (var (collector, text, reason) in Expected)
+        foreach (var (collector, text, reason) in Expected.Concat(ExpectedCaughtErrors.Select(e => (e.Collector, $"error {e.Number}", e.Reason))))
         {
             Assert.True(CollectorCatalog.Find(collector) is { TargetEngine: CollectorTargetEngine.SqlServer },
                 $"Expected names '{collector}', which is not a SQL Server definition in CollectorCatalog.All; remove the row or fix the name.");
@@ -376,6 +382,12 @@ VALUES (gen_random_uuid(), 1, $1, 'test', 'query_performance', 'test', now(), no
             {
                 var at = error.Run.Split(": ", 2);
                 output.WriteLine($"  raised in {error.Run}: {error.Number} by: {error.Sql[..Math.Min(error.Sql.Length, 300)]}");
+                if (ExpectedCaughtErrors.Any(e => e.Collector == at[^1] && e.Number == error.Number))
+                {
+                    output.WriteLine($"  expected: {at[^1]}: caught error {error.Number}");
+                    continue;
+                }
+
                 Judge(at[^1], at[0], [$"error {error.Number}: {error.Message}"]);
             }
 
