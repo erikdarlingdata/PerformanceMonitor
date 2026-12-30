@@ -104,11 +104,13 @@ public partial class AgentIdentitiesTab : UserControl
         {
             /* A picked server that left the registry stays in the list, so the picker names what the grids show. */
             var items = new List<AgentIdentityServer> { s_allServers };
-            items.AddRange(servers);
-            if (!items.Contains(picked))
-                items.Add(picked);
+            var labels = ServerPickerLabels.Of(servers.Select(static s => (s.ServerName, s.Address)).ToList());
+            items.AddRange(servers.Select((s, i) => s with { ServerName = labels[i] }));
+            var shown = items.FirstOrDefault(s => s.ServerId == picked.ServerId);
+            if (shown is null)
+                items.Add(shown = picked);
             ServerPicker.ItemsSource = items;
-            ServerPicker.SelectedItem = picked;
+            ServerPicker.SelectedItem = shown;
         }
         finally
         {

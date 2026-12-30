@@ -28,6 +28,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class JobHistoryTab : UserControl
 {
     private ViewerDataService? _dataService;
+
+    /// <summary>The registered servers' addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, string>>? ServerAddresses { get; set; }
     private DataGridFilterManager<ViewerJobHistoryRow>? _filterManager;
     private readonly PerformanceMonitor.Ui.ScopedLoadGenerations _loads = new();
     private Popup? _filterPopup;
@@ -618,12 +621,12 @@ public partial class JobHistoryTab : UserControl
         var offered = ServerFilterComboBox.Items
             .OfType<ComboBoxItem>()
             .Skip(1)
-            .Where(i => int.TryParse(i.Tag?.ToString(), out _) && i.Content is string)
-            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!, System.Globalization.CultureInfo.InvariantCulture), (string)i.Content));
+            .Where(i => int.TryParse(i.Tag?.ToString(), out _) && (i.DataContext ?? i.Content) is string)
+            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!, System.Globalization.CultureInfo.InvariantCulture), (string)(i.DataContext ?? i.Content)));
         var currentSelection = ServerFilterComboBox.SelectedIndex > 0
             ? (ServerFilterComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString()
             : null;
-        JobHistoryFilterChoices.ServerChoice? selected = GetSelectedServerId() is int selectedId && ServerFilterComboBox.SelectedItem is ComboBoxItem { Content: string selectedName }
+        JobHistoryFilterChoices.ServerChoice? selected = GetSelectedServerId() is int selectedId && ServerFilterComboBox.SelectedItem is ComboBoxItem picked && (picked.DataContext ?? picked.Content) is string selectedName
             ? new JobHistoryFilterChoices.ServerChoice(selectedId, selectedName)
             : null;
         var servers = JobHistoryFilterChoices.MergeServers(
@@ -635,8 +638,10 @@ public partial class JobHistoryTab : UserControl
             .Select(i => i.Tag?.ToString())
             .ToList();
 
+        /* The item keeps the plain name in DataContext, because the next read merges by it. */
+        var labels = JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke());
         var newIds = servers.Select(s => s.ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
-        if (newIds.SequenceEqual(existingIds))
+        if (newIds.SequenceEqual(existingIds) && labels.SequenceEqual(ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Content)))
         {
             return;
         }
@@ -648,9 +653,9 @@ public partial class JobHistoryTab : UserControl
             ServerFilterComboBox.Items.RemoveAt(1);
         }
 
-        foreach (var (serverId, serverName) in servers)
+        foreach (var ((serverId, serverName), label) in servers.Zip(labels))
         {
-            ServerFilterComboBox.Items.Add(new ComboBoxItem { Content = serverName, Tag = serverId.ToString(System.Globalization.CultureInfo.InvariantCulture) });
+            ServerFilterComboBox.Items.Add(new ComboBoxItem { Content = label, DataContext = serverName, Tag = serverId.ToString(System.Globalization.CultureInfo.InvariantCulture) });
         }
 
         if (currentSelection != null)

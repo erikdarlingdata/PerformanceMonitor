@@ -54,6 +54,7 @@ public sealed partial class ViewerDataService
                 reader.IsDBNull(9) ? null : reader.GetDateTime(9)));
         }
 
+        DarlingServer.NameApart(servers);
         await AttachSameMachineAsync(servers, cancellationToken);
         await AttachAwsRdsAsync(servers, cancellationToken);
         await AttachCloudSqlAsync(servers, cancellationToken);

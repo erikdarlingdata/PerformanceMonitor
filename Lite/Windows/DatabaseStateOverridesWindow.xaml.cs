@@ -91,7 +91,7 @@ public partial class DatabaseStateOverridesWindow : Window
         var picks = _serverManager.GetAllServers()
             .Select(s => new ServerPick
             {
-                DisplayName = s.DisplayName,
+                DisplayName = s.PickerName,
                 ServerId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(s))
             })
             .OrderBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase)

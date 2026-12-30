@@ -67,7 +67,7 @@ public partial class CustomViewRunWindow : Window
         var choices = new List<ServerChoice> { new(null, "All servers") };
         try
         {
-            choices.AddRange((await ReadServers(_closing.Token)).Select(s => new ServerChoice(s.ServerName, s.DisplayName)));
+            choices.AddRange((await ReadServers(_closing.Token)).Select(s => new ServerChoice(s.ServerName, s.PickerName)));
         }
         catch (Exception) when (_closing.IsCancellationRequested)
         {

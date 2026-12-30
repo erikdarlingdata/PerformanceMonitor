@@ -150,7 +150,7 @@
             <StackPanel Orientation="Horizontal">
                 <TextBlock Text="Server:" VerticalAlignment="Center" Margin="0,0,6,0"
                            FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
-                <ComboBox x:Name="ServerSelector" Width="260" DisplayMemberPath="DisplayNameWithIntent"
+                <ComboBox x:Name="ServerSelector" Width="260" DisplayMemberPath="PickerName"
                           AutomationProperties.Name="Server"
                           ItemContainerStyle="{DynamicResource ServerSelectorItemStyle}"
                           SelectionChanged="ServerSelector_SelectionChanged">

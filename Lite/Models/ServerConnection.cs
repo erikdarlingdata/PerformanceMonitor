@@ -224,7 +224,27 @@ public class ServerConnection : INotifyPropertyChanged
     /// What a screen reader announces for a server in a list or drop-down box (UI Automation names an item by its text):
     /// the name the box shows, not the type name "ServerConnection".
     /// </summary>
-    public override string ToString() => DisplayNameWithIntent;
+    public override string ToString() => PickerName;
+
+    /// <summary>
+    /// The server's name in a server picker (#14110): <see cref="DisplayNameWithIntent"/>, with its address when another server has that
+    /// name too. <see cref="Services.ServerManager.GetAllServers"/> sets it.
+    /// </summary>
+    [JsonIgnore]
+    public string PickerName => _pickerName ?? DisplayNameWithIntent;
+
+    private string? _pickerName;
+
+    /// <summary>Sets the <see cref="PickerName"/> of every server.</summary>
+    internal static void NameApart(IReadOnlyList<ServerConnection> servers)
+    {
+        var labels = ServerPickerLabels.Of(servers
+            .Select(s => (s.DisplayNameWithIntent, Services.RemoteCollectorService.GetServerNameForStorage(s))).ToList());
+        for (var i = 0; i < servers.Count; i++)
+        {
+            servers[i]._pickerName = labels[i];
+        }
+    }
 
     /// <summary>
     /// Display-only property for showing authentication type in UI.

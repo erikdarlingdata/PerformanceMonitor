@@ -81,7 +81,7 @@ public partial class NotificationRoutesWindow : Window
             }
 
             var servers = _serverManager.GetAllServers()
-                .Select(s => (Id: RemoteCollectorService.GetServerId(s), Name: ServerManager.NameForMessage(s)))
+                .Select(s => (Id: RemoteCollectorService.GetServerId(s), Name: string.IsNullOrWhiteSpace(s.DisplayName) ? s.ServerName : s.PickerName))
                 .GroupBy(s => s.Id)
                 .Select(g => g.First())
                 .ToList();

@@ -79,7 +79,7 @@ public partial class DatabaseStateOverridesWindow : Window
         var picks = servers
             .Select(s => new ServerPick
             {
-                DisplayName = s.DisplayName,
+                DisplayName = s.PickerName,
                 ServerId = s.ServerId,
                 ServerName = s.ServerName,
                 EngineEdition = s.EngineEdition,

@@ -24,11 +24,11 @@ internal static class FinOpsServerChoice
     /// <summary>The line a panel shows in place of its data for a PostgreSQL target. Same words as the web page.</summary>
     internal const string PostgresNotCollected = "Not collected for PostgreSQL";
 
-    /// <summary>The picker's text for a server: its display name, and " (PostgreSQL)" after a PostgreSQL target's.</summary>
+    /// <summary>The picker's text for a server: its name in a picker, and " (PostgreSQL)" after a PostgreSQL target's.</summary>
     internal static string Label(DarlingServer server)
     {
         ArgumentNullException.ThrowIfNull(server);
-        return server.IsPostgres ? server.DisplayName + " (PostgreSQL)" : server.DisplayName;
+        return server.IsPostgres ? server.PickerName + " (PostgreSQL)" : server.PickerName;
     }
 
     /// <summary>

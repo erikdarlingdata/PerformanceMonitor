@@ -50,6 +50,9 @@ public partial class AlertsHistoryTab : UserControl
     /* #4766: the clock of the open server tab for a server id, or null when that server has no tab open. */
     private Func<int, ServerClock?> _openTabClock = _ => null;
 
+    /// <summary>The configured servers' addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, string>>? ServerAddresses { get; set; }
+
     public MuteRuleService? MuteRuleService { get; set; }
 
     /// <summary>
@@ -317,7 +320,7 @@ public partial class AlertsHistoryTab : UserControl
             .OfType<ComboBoxItem>()
             .Skip(1)
             .Where(i => int.TryParse(i.Tag?.ToString(), out _))
-            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!), i.Content?.ToString() ?? string.Empty))
+            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!), (i.DataContext ?? i.Content)?.ToString() ?? string.Empty))
             .ToList();
 
         var currentSelection = ServerFilterComboBox.SelectedIndex > 0
@@ -329,20 +332,24 @@ public partial class AlertsHistoryTab : UserControl
             [],
             alerts.Select(a => new JobHistoryFilterChoices.ServerChoice(a.ServerId, a.ServerName ?? string.Empty)));
 
+        /* The item keeps the plain name in DataContext, because the next read merges by it. */
+        var labels = JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke());
         var newIds = servers.Select(s => s.ServerId.ToString()).ToList();
         var existingIds = offered.Select(o => o.ServerId.ToString()).ToList();
-        if (newIds.SequenceEqual(existingIds) && ServerFilterComboBox.SelectedIndex >= 0) return;
+        if (newIds.SequenceEqual(existingIds) && ServerFilterComboBox.SelectedIndex >= 0
+            && labels.SequenceEqual(ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Content))) return;
 
         ServerFilterComboBox.SelectionChanged -= ServerFilterComboBox_SelectionChanged;
 
         while (ServerFilterComboBox.Items.Count > 1)
             ServerFilterComboBox.Items.RemoveAt(1);
 
-        foreach (var (serverId, serverName) in servers)
+        foreach (var ((serverId, serverName), label) in servers.Zip(labels))
         {
             ServerFilterComboBox.Items.Add(new ComboBoxItem
             {
-                Content = serverName,
+                Content = label,
+                DataContext = serverName,
                 Tag = serverId.ToString()
             });
         }
