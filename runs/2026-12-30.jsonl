@@ -262,3 +262,4 @@
 {"kind":"classes","run_id":52768799766,"attempt":1,"created_at":"2026-12-30T14:20:56Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":52771269301,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/14014-policy-exists-class","head_sha":"77f9abc7b4fd8a4afbb6a58240aa2c2e54311176","pr":14122,"fork":false,"conclusion":"cancelled","created_at":"2026-12-30T14:34:53Z","finished_at":"2026-12-30T14:41:25Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"run_id":52770505591,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"14a68175f421731cc74b6c0f614c7e5c54a9cba2","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-30T14:30:39Z","finished_at":"2026-12-30T14:45:00Z","failed_jobs":[],"failed":[],"logs":"none"}
+{"kind":"classes","run_id":52770505591,"attempt":1,"created_at":"2026-12-30T14:30:39Z","classes_ran":null,"skipped_artifacts":0}
