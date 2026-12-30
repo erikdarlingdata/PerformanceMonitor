@@ -575,8 +575,12 @@ AND   NOT (c.bt = 'startup' AND t < '{Ts(Late)}')";
     private static void AssertFailoverSums(List<string> rows)
     {
         var series = rows.Where(r => r.StartsWith("walsender|", StringComparison.Ordinal)).Select(r => r.Split('|')).ToList();
-        Assert.Equal(["boundary", "inside"], series.Select(r => r[2]).Order(StringComparer.Ordinal));
-        Assert.All(series, r => Assert.All([.. r[3..12], .. r[15..18], r[^1]], v => Assert.Equal(150m, decimal.Parse(v, CultureInfo.InvariantCulture))));
+        Assert.Equal("boundary,inside", string.Join(',', series.Select(r => r[2]).Order(StringComparer.Ordinal)));
+        foreach (var r in series)
+        {
+            string[] sums = [.. r[3..12], .. r[15..18], r[^1]];
+            Assert.All(sums, v => Assert.Equal(150m, decimal.Parse(v, CultureInfo.InvariantCulture)));
+        }
     }
 
     [Fact]
