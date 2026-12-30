@@ -147,6 +147,35 @@ public sealed class RingBufferLossNoteTests
         Assert.Null(RingBufferLossNote.LossWindow.FromRuns(new (DateTime, string?)[] { (DateTime.UtcNow, "events_read=3") }));
     }
 
+    /* #14176: a cut-off ring buffer hides its newest events, so its run counts, but as no counted loss. */
+    [Fact]
+    public void FromRuns_TruncatedRun_IsAnUncountedLossOfItsWindow()
+    {
+        const string truncated = "ring_buffer_truncated=1 ring_buffer_events_hidden=40 newest_visible_event_age_s=1200";
+        var t = new DateTime(2026, 12, 30, 10, 0, 0, DateTimeKind.Utc);
+        Assert.False(RingBufferLossNote.TryParse(truncated, out _));
+
+        var window = RingBufferLossNote.LossWindow.FromRuns(new (DateTime, string?)[] { (t.AddMinutes(-5), "events_read=3"), (t, truncated) });
+        Assert.NotNull(window);
+        Assert.Equal(t, window.Value.FirstLossUtc);
+        Assert.Equal(t, window.Value.LastLossUtc);
+        var payload = window.Value.ToPayload();
+        Assert.Equal(1, payload["truncated_runs"]);
+        Assert.Null(payload["evicted_events"]);
+        Assert.Null(payload["dropped_events"]);
+
+        var unknown = RingBufferLossNote.LossWindow.FromRuns(new (DateTime, string?)[] { (t.AddMinutes(5), "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60") });
+        var lossyAndTruncated = RingBufferLossNote.LossWindow.FromRuns(new (DateTime, string?)[] { (t, "ring_buffer_evicted=12 " + truncated) });
+        Assert.Equal(0, lossyAndTruncated!.Value.ToPayload()["truncated_runs"]);
+        Assert.Equal(2, RingBufferLossAnswer.Combine(window, window)!.Value.ToPayload()["truncated_runs"]);
+
+        var both = RingBufferLossAnswer.Combine(window, unknown)!.Value;
+        Assert.Equal(1, both.ToPayload()["truncated_runs"]);
+        Assert.Equal(1, both.ToPayload()["unknown_spans"]);
+        var claims = new[] { window, unknown, lossyAndTruncated, both }.Select(w => RingBufferLossAnswer.Claim(w!.Value)).ToArray();
+        Assert.Equal(4, claims.Distinct().Count());
+    }
+
     [Fact]
     public void ToPayload_HasKeys()
     {

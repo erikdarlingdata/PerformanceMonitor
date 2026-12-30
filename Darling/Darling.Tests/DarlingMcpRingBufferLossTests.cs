@@ -87,6 +87,22 @@ VALUES ($1,$2,$3,$4,$2,'rpc_completed','testdb',5000000,'EXEC p')",
             Assert.EndsWith("Z", loss.GetProperty("first_loss_utc").GetString()!, StringComparison.Ordinal);
         });
 
+    /* #14176: a run that read a cut-off ring buffer is no all-clear either, and it has no count. */
+    [Fact]
+    public async Task GetBlocking_EmptyWindowWithTruncatedRun_CarriesRingBufferLoss_AgainstDevPostgres() =>
+        await RunAsync("blocking-truncated", async (c, ds, name, end) =>
+        {
+            await SeedRunAsync(BlockedProcessReportCollector.Instance.Name, end.AddHours(-3), "ring_buffer_truncated=1 ring_buffer_events_hidden=40 newest_visible_event_age_s=1200", c, name);
+            await SeedRunAsync(BlockedProcessReportCollector.Instance.Name, end.AddMinutes(-2), null, c, name);
+
+            var root = Parse(await DarlingMcpBlockingTools.GetBlocking(ds, name, 24, 15, as_of: AsOf(end)));
+
+            Assert.Equal("empty", root.GetProperty("status").GetString());
+            var loss = root.GetProperty("hints").GetProperty("ring_buffer_loss");
+            Assert.Equal(1, loss.GetProperty("truncated_runs").GetInt32());
+            Assert.Equal(JsonValueKind.Null, loss.GetProperty("evicted_events").ValueKind);
+        });
+
     /* The loss rides BESIDE the #4966 window keys, not instead of them. */
     [Fact]
     public async Task EmptyAnswer_KeepsItsWindowKeysBesideRingBufferLoss_AgainstDevPostgres() =>

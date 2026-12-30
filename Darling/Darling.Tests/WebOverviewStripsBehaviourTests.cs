@@ -495,6 +495,20 @@ public sealed class WebOverviewStripsBehaviourTests
         Assert.Equal(1, r.GetProperty("floorThirtyMinute").GetProperty("enough").GetInt32());
     }
 
+    /// <summary>#14176: an empty range whose ring buffer lost events is no all-clear on the strip, and the note names the read.</summary>
+    [Fact]
+    public void TheBlockingStrip_IsNoAllClear_WhenTheRingBufferLostEvents()
+    {
+        var r = Run("lostevents");
+        var clean = r.GetProperty("clean").GetString()!;
+        var lossy = r.GetProperty("lossy").GetString()!;
+        var deadlocksLossy = r.GetProperty("deadlocksLossy").GetString()!;
+        Assert.DoesNotContain(clean, lossy, StringComparison.Ordinal);
+        Assert.DoesNotContain(clean, deadlocksLossy, StringComparison.Ordinal);
+        Assert.StartsWith("Blocking:", lossy, StringComparison.Ordinal);
+        Assert.StartsWith("Deadlocks:", deadlocksLossy, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// #7921: the blocking strip has two reads. When one fails and the other answers points, the strip draws the points and names the failed
     /// read in its header, so the missing series is not read as "no blocking". With both answering, the header carries no such note.

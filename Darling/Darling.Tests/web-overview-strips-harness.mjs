@@ -456,6 +456,13 @@ if (scenario === "crosshair") {
   out.waits = { lines: find(g("waits"), (n) => n.tag === "polyline").length, text: none_("waits") };
   out.blocking = { bars: find(g("blocking"), (n) => n.tag === "rect").length, text: none_("blocking") };
   out.memoryLines = find(g("memory"), (n) => n.tag === "polyline").length;
+} else if (scenario === "lostevents") {
+  /* #14176: both reads found nothing over a range the collector watched whole, and the blocking read's ring buffer lost events. */
+  const clear = (loss) => ({ kind: "empty", status: "empty", message: "Nothing in this window.", hints: { window_state: "all_clear", ...(loss ? { ring_buffer_loss: loss } : {}) } });
+  const noteOf = (blocking, deadlocks) => strips.buildStrips({ ...reads, blocking, deadlocks }).find((s) => s.key === "blocking").note;
+  out.clean = noteOf(clear(), clear());
+  out.lossy = noteOf(clear({ evicted_events: 3, dropped_events: 0 }), clear());
+  out.deadlocksLossy = noteOf(clear(), clear({ evicted_events: 3, dropped_events: 0 }));
 } else if (scenario === "failedread") {
   /* #7921: the blocking strip has two reads. When one fails and the other answers points, the strip draws the points and says in its header
      which read failed, so the missing series is not read as "no blocking". With both answering there is no such note. */
