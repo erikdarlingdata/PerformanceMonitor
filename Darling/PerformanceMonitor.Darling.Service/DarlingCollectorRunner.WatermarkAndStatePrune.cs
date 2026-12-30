@@ -114,7 +114,9 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
 
-            await using var command = CollectorStateRowsCommand(connection, null, serverId, rows);
+            using var command = new NpgsqlCommand(SaveCollectorStateRowsSql, connection);
+            command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+            BindCollectorStateRows(command, serverId, rows);
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
         catch (Exception ex)
@@ -123,14 +125,11 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
         }
     }
 
-    /// <summary>The upsert of <see cref="SaveCollectorStateRowsAsync"/>, for a caller that has its own transaction.</summary>
-    private static NpgsqlCommand CollectorStateRowsCommand(
-        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, IReadOnlyList<(string CollectorName, string Key, string Value)> rows)
+    /// <summary>The parameters of <see cref="SaveCollectorStateRowsSql"/>.</summary>
+    private static void BindCollectorStateRows(NpgsqlCommand command, int serverId, IReadOnlyList<(string CollectorName, string Key, string Value)> rows)
     {
         /* One statement over three parallel arrays. Npgsql's positional parameters cannot span a multi-statement
            batch (they bind to the FIRST statement and the rest fail silently), and a set-based insert needs none. */
-        var command = new NpgsqlCommand(SaveCollectorStateRowsSql, connection, transaction);
-        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = rows.Select(row => row.CollectorName).ToArray() });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = rows.Select(row => row.Key).ToArray() });
@@ -148,7 +147,6 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
             NpgsqlDbType = NpgsqlDbType.Timestamp,
             Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified),
         });
-        return command;
     }
 
     /// <summary>

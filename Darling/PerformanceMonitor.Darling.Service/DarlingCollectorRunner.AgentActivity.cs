@@ -281,7 +281,9 @@ AND   aa.event_time BETWEEN $2 AND $3", connection);
         }
 
         var rows = context.StagedItemState.Select(static s => (AgentActivityCollector.Instance.Name, s.Key, s.Value)).ToList();
-        await using var command = CollectorStateRowsCommand(connection, transaction, serverId, rows);
+        await using var command = new NpgsqlCommand(SaveCollectorStateRowsSql, connection, transaction);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        BindCollectorStateRows(command, serverId, rows);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
