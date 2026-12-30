@@ -109,7 +109,7 @@ public sealed class EveryWebGetRouteLiveTests
             {
                 Username = roleName,
                 Password = RolePassword,
-                SearchPath = "config,public",
+                SearchPath = DarlingStoreConnection.StoreSearchPath,
             }.ConnectionString;
             await using var webLogin = NpgsqlDataSource.Create(asWeb);
 
@@ -152,8 +152,8 @@ public sealed class EveryWebGetRouteLiveTests
             var refused = answers.Where(answer => answer.Status == StatusCodes.Status400BadRequest).ToList();
             Assert.True(failures.Count == 0 && refused.Count == 0,
                 $"{routes.Count} GET routes, {answers.Count} calls: {failures.Count} failed, {refused.Count} refused before the read ran.{Environment.NewLine}"
-                + string.Join(Environment.NewLine, failures.Select(f => $"FAILED {f.Status?.ToString(CultureInfo.InvariantCulture) ?? "no answer"} {f.Address}: {f.Error}")
-                    .Concat(refused.Select(r => $"REFUSED {r.Address}: {Shorten(r.Text)}"))));
+                + string.Join(Environment.NewLine, failures.Select(f => $"FAILED {f.Status?.ToString(CultureInfo.InvariantCulture) ?? "no answer"} {f.Address}: {OneLine(f.Error!)}")
+                    .Concat(refused.Select(r => $"REFUSED {r.Address}: {OneLine(Shorten(r.Text))}"))));
             bodySucceeded = true;
         }
         finally
@@ -264,6 +264,8 @@ public sealed class EveryWebGetRouteLiveTests
                 .Concat(log.ExceptionsAtLevel(LogLevel.Warning).Skip(warningsBefore))
                 .Select(e => $"{e.GetType().Name}: {e.Message}")));
     }
+
+    private static string OneLine(string text) => text.ReplaceLineEndings(" ");
 
     private static string Shorten(string text) => text.Length <= 300 ? text : text[..300];
 
