@@ -16,8 +16,8 @@ In numbers:
 
 - 26 projects (4 app, 10 library, 5 test, 7 tool).
 - 371 Darling MCP tools and 139 Lite MCP tools.
-- 420 store migrations. The newest is version 421.
-- 6030 test classes in 5 test projects.
+- 421 store migrations. The newest is version 422.
+- 6033 test classes in 5 test projects.
 - 30 CI workflows.
 
 To build, run these from the repository root:
@@ -231,7 +231,7 @@ Start here:
 
 ## Store migrations
 
-Darling's PostgreSQL store has 420 migrations. The newest is version 421. The list is in [`Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs`](../Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs). Version numbers are not gapless, so the count is lower than the newest version.
+Darling's PostgreSQL store has 421 migrations. The newest is version 422. The list is in [`Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs`](../Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs). Version numbers are not gapless, so the count is lower than the newest version.
 
 ## MCP tools
 
@@ -764,7 +764,7 @@ A test class is a file whose name ends in `Tests.cs`.
 | Test project | Test classes |
 |---|---|
 | [`Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj`](../Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj) | 0 |
-| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 4515 |
+| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 4518 |
 | [`Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj`](../Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj) | 0 |
 | [`Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj`](../Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj) | 89 |
 | [`Lite.Tests/Lite.Tests.csproj`](../Lite.Tests/Lite.Tests.csproj) | 1426 |
@@ -806,4 +806,4 @@ A test class is a file whose name ends in `Tests.cs`.
 
 ---
 
-Generated from commit `bdb34f23bd`. To refresh it, run `python tools/codemap/codemap.py`.
+Generated from commit `79eae421f9`. To refresh it, run `python tools/codemap/codemap.py`.
