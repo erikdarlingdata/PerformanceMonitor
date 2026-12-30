@@ -1254,8 +1254,8 @@ public partial class ServerTab : UserControl
             () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc, includeAlsoCovered: includeAlsoCovered, cancellationToken: ct)),
             $"[{_server.DisplayName}] {relation}", startUtc, endUtc, ct);
         var watched = await JudgeRelationForBannerAsync(relation, startUtc, endUtc, includeAlsoCovered, overRows, ct);
-        /* #13019: a newer read owns the grid, so its banner stays. */
-        if (mine is { IsNewest: false })
+        /* #13019, #14126: a newer read or a newer pick owns the grid, so its banner stays. */
+        if (mine is { IsNewest: false } || ReadScope.IsCancelled)
         {
             return watched;
         }

@@ -45,8 +45,8 @@ public partial class ServerTab : UserControl
 
     private IReadOnlyList<GridTexts>? _rangeGridTexts;
 
-    /// <summary>#14126: the grids with the texts over them that describe the range of their rows. A banner that stands only over a chart is
-    /// not listed: the chart keeps its lines until its read draws.</summary>
+    /// <summary>#14126: the grids with the texts over them that describe the range of their rows. A banner that speaks for a chart,
+    /// such as the latch and spinlock ones, is not listed: the chart keeps its lines until its read draws.</summary>
     private IReadOnlyList<GridTexts> RangeGridTexts() => _rangeGridTexts ??=
     [
         new([QuerySnapshotsGrid], ActiveQueriesWindowTruncatedBanner),
@@ -58,8 +58,6 @@ public partial class ServerTab : UserControl
         new([QueryStoreRegressionsGrid], QueryStoreRegressionsCapNote),
         new([BlockedProcessReportGrid], BlockedProcessReportsWindowTruncatedBanner),
         new([DeadlockGrid], DeadlocksWindowTruncatedBanner),
-        new([LatchStatsGrid], LatchStatsWindowTruncatedBanner),
-        new([SpinlockStatsGrid], SpinlockStatsWindowTruncatedBanner),
         new([CollectionLogGrid], CollectionLogWindowTruncatedBanner),
         new([SchedulerIssuesGrid], SchedulerIssuesWindowTruncatedBanner),
         new([SevereErrorsGrid], SevereErrorsWindowTruncatedBanner),

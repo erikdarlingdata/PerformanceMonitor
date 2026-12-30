@@ -20,7 +20,7 @@ public partial class ViewerServerTab
     private IReadOnlyList<GridTexts>? _sqlServerGridTexts;
     private IReadOnlyList<DataGrid>? _systemEventsGrids;
 
-    /// <summary>A banner that stands only over a chart is not listed: the chart keeps its lines until its read draws.</summary>
+    /// <summary>A banner that speaks for a chart, such as the latch and spinlock ones, is not listed: the chart keeps its lines until its read draws.</summary>
     private IReadOnlyList<GridTexts> SqlServerGridTexts() => _sqlServerGridTexts ??=
     [
         new([QuerySnapshotsGrid], QuerySnapshotsTruncationBanner),
@@ -43,8 +43,6 @@ public partial class ViewerServerTab
         new([CloudEventsGrid], CloudEventsDataStartBanner, CloudEventsNote),
         new([CloudSignalsGrid], null, CloudSignalsNote),
         new([CloudStateGrid], null, CloudStateNote),
-        new([LatchStatsGrid], LatchStatsTruncationBanner),
-        new([SpinlockStatsGrid], SpinlockStatsTruncationBanner),
         new([CollectionLogGrid], CollectionLogTruncationBanner),
         new([LongQueryCompletionsGrid], LongQueriesTruncationBanner),
     ];
