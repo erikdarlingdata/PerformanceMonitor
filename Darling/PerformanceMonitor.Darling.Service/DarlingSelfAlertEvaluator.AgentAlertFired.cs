@@ -62,13 +62,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
         public DateTime? Mark { get; set; }
 
         /// <summary>
-        /// The alerts already sent for a capture the mark has not reached, because another alert still waits. In memory only: a restart in that time
-        /// can send one of them again, and loses none.
+        /// The alerts already sent, or named in another server's message, up to a capture the mark has not reached, because another alert or a newer
+        /// firing still waits. In memory only: a restart in that time can send one of them again, and loses none.
         /// </summary>
         public Dictionary<AgentAlertIdentity, DateTime> SentThrough { get; } = [];
 
         /// <summary>When a refused or folded send was tried.</summary>
         public Dictionary<AgentAlertIdentity, DateTime> RefusedAt { get; } = [];
+
+        /// <summary>Each folded send, with the newest capture its firing was judged at. In memory only: after a restart the firing is tried again.</summary>
+        public Dictionary<AgentAlertIdentity, (AlertDelivery Delivery, DateTime Through)> Folded { get; } = [];
     }
 
     private bool AgentAlertFiredOn => _settings.AlertsEnabled && _agentAlertFiredEnabled();
@@ -174,6 +177,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         var newestCapture = captures[^1].CapturedAt;
+        SettleNamedElsewhere(state);
         var waiting = false;
         foreach (var firing in AgentAlertFirings.Judge(captures, a => state.SentThrough.TryGetValue(a, out var sent) ? sent : null))
         {
@@ -182,7 +186,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 return;
             }
 
-            if (await FireAgentAlertFiredAsync(key, serverId, serverName, firing, state, now, cancellationToken))
+            if (await FireAgentAlertFiredAsync(key, serverId, serverName, firing, newestCapture, state, now, cancellationToken))
             {
                 state.SentThrough[firing.Alert] = newestCapture;
             }
@@ -199,11 +203,25 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
+    /// Closes each folded firing that a message has named since, up to the capture it was judged at. A firing captured after that stays open.
+    /// </summary>
+    private static void SettleNamedElsewhere(AgentAlertFiredState state)
+    {
+        foreach (var (alert, (_, through)) in state.Folded.Where(static f => f.Value.Delivery.NamedElsewhere).ToList())
+        {
+            state.SentThrough[alert] = through;
+            state.Folded.Remove(alert);
+            state.RefusedAt.Remove(alert);
+        }
+    }
+
+    /// <summary>
     /// Sends one Agent alert's firings. False when nothing reached a reader (the alert cooldown holds it, or every channel failed, refused or
     /// folded it), so the firing waits. A muted or digest-held firing, also inside the cooldown, or one with no channel configured, is done.
     /// </summary>
     private async Task<bool> FireAgentAlertFiredAsync(
-        string key, int serverId, string serverName, AgentAlertFiring firing, AgentAlertFiredState state, DateTime now, CancellationToken cancellationToken)
+        string key, int serverId, string serverName, AgentAlertFiring firing, DateTime newestCapture, AgentAlertFiredState state, DateTime now,
+        CancellationToken cancellationToken)
     {
         var stamp = AgentAlertStampKey(key, firing.Alert);
 
@@ -222,6 +240,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         state.RefusedAt.Remove(firing.Alert);
+        state.Folded.Remove(firing.Alert);
         var context = AgentAlertFiredCard.BuildContext(serverName, serverId, firing, SensitiveStatements.Text);
         context = AlertSampleAge.Stamp(context, "SQL Server Agent alert history", DateTime.SpecifyKind(firing.Newest.CapturedAt, DateTimeKind.Utc), now)!;
         var summary = AgentAlertFiredCard.Summary(firing);
@@ -250,6 +269,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
             /* Nothing went out, so the alert cooldown does not start. The retry interval paces the next try. */
             _lastAgentAlertFired.TryRemove(stamp, out _);
             state.RefusedAt[firing.Alert] = now;
+            if (delivery.Channel == AlertDelivery.ChannelFolded)
+            {
+                state.Folded[firing.Alert] = (delivery, newestCapture);
+            }
+
             return false;
         }
 
@@ -271,5 +295,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
         state.Mark = capturedAt;
         state.SentThrough.Clear();
         state.RefusedAt.Clear();
+        state.Folded.Clear();
     }
 }
