@@ -38,8 +38,8 @@ public sealed class SqlServerCollectorsLiveSqlTests(ITestOutputHelper output)
         "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) and DARLING_TEST_PG to run every SQL Server collector; DARLING_TEST_SQL_READONLY=1 skips it.";
 
     /// <summary>
-    /// Notes and log entries that are right on a server the leg runs on: the collector, the start of the text and the reason. Any other one
-    /// fails the test, because a collector whose second statement fails ends as a success and says so only there.
+    /// Notes, log entries and caught errors that are right on a server the leg runs on: the collector, the whole text and the reason. Any
+    /// other one fails the test, because a collector whose second statement fails ends as a success and says so only there.
     /// </summary>
     private static readonly (string Collector, string Text, string Reason)[] Expected =
     [
