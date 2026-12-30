@@ -1467,5 +1467,7 @@ END $$;";
         new Migration(InvestigationSecurityFamily.Version, "investigation-security-family", InvestigationSecurityFamily.MigrationSql),
         /* V421 (#14086): collect.agent_activity, a new table, so a rollback reads nothing differently. */
         new Migration(AgentActivityTable.Version, "agent-activity", AgentActivityTable.MigrationSql),
+        /* V422 (#14043): config.config_alert_settings.agent_alert_fired_enabled, one boolean column that defaults to off, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
+        new Migration(AgentAlertFiredSwitch.Version, "agent-alert-fired-switch", AgentAlertFiredSwitch.MigrationSql),
     };
 }

@@ -476,6 +476,12 @@
                                     <CheckBox x:Name="AlertAgentAlertGapsCheckBox" Content="SQL Server Agent alert setup has a gap"
                                               VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
+                                <!-- #14043: off by default. Alerts when an enabled Agent alert's occurrence count rose since the last capture. -->
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertAgentAlertFiredCheckBox" Content="SQL Server Agent alert fired"
+                                              VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}"
+                                              ToolTipService.ShowOnDisabled="True"/>
+                                </WrapPanel>
                                 <!-- #6873: the three database protection alerts. Off by default. #7611: each age is a setting (the same value
                                      the web and update_alert_settings write); a server or database can override it in Threshold Overrides. -->
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">

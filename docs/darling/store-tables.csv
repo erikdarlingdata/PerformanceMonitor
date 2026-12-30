@@ -2,7 +2,7 @@ relation,kind,export,note
 ag_database_replica_states,collected,yes,
 ag_replica_states,collected,yes,
 agent_activity,collected,yes,what each marked agent login ran
-agent_alert_marks,internal,no,when each standing agent identity alert last went out
+agent_alert_marks,internal,no,when each standing agent identity alert last went out and the newest agent_alerts capture the Agent Alert Fired alert has handled
 agent_alerts,collected,yes,
 agent_permission_changes,internal,no,one row per agent grant that appeared or vanished
 agent_permission_snapshots,collected,yes,the grants of each marked agent identity

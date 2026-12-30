@@ -81,6 +81,12 @@ public sealed record AgentAlertInstanceStatus(
     public AgentAlertInstanceStatus(string word, IReadOnlyList<AgentAlertGap> gaps) : this(word, gaps, [], [])
     {
     }
+
+    /// <summary>The enabled alerts that tell no operator and that the Agent Alert Fired alert reports instead (#14043).</summary>
+    public IReadOnlyList<string> CoveredAlertsWithoutOperator { get; init; } = [];
+
+    /// <summary>The enabled alerts that fired in the window, told no operator and that the Agent Alert Fired alert reports instead (#14043).</summary>
+    public IReadOnlyList<string> CoveredFiredUnnotified { get; init; } = [];
 }
 
 /// <summary>
@@ -144,9 +150,17 @@ public static class AgentAlertStatus
     /// The gaps in one capture's alerts (#11361). The severities and errors the Severe Error alert covers from
     /// <paramref name="sources"/> (see <see cref="SevereErrorCoverage"/>) leave the gaps and come back on the status as covered.
     /// </summary>
-    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts, SevereErrorSources sources)
+    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts, SevereErrorSources sources) =>
+        Evaluate(alerts, new AgentAlertCoverage(sources, false));
+
+    /// <summary>
+    /// The gaps in one capture's alerts (#14043). While the Agent Alert Fired alert can report on the server, an enabled alert without an operator
+    /// leaves the gaps and comes back as covered. A missing or disabled alert stays a gap: it never counts a firing to report.
+    /// </summary>
+    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts, AgentAlertCoverage coverage)
     {
         ArgumentNullException.ThrowIfNull(alerts);
+        var sources = coverage.SevereErrors;
         var gaps = new List<AgentAlertGap>();
 
         var missingSeverities = RequiredSeverities.Where(s => !alerts.Any(a => a.Severity == s)).ToList();
@@ -167,7 +181,9 @@ public static class AgentAlertStatus
             gaps.Add(new AgentAlertGap(MissingErrorAlerts,
                 $"No alert for error {Join(missingErrors)}.", [], missingErrors));
 
-        var noOperator = alerts.Where(a => a.Enabled != false && a.NotifiesNoOne).Select(Label).ToList();
+        bool Covered(AgentAlertFact alert) => coverage.FiredAlert && AgentAlertFirings.IsOn(alert.Enabled);
+        var withoutOperator = alerts.Where(a => AgentAlertFirings.IsOn(a.Enabled) && a.NotifiesNoOne).ToLookup(Covered, Label);
+        var noOperator = withoutOperator[false].ToList();
         if (noOperator.Count > 0)
             gaps.Add(new AgentAlertGap(AlertWithoutOperator,
                 "An enabled alert tells no operator, so nobody hears when it fires.", noOperator, []));
@@ -176,12 +192,17 @@ public static class AgentAlertStatus
         if (disabled.Count > 0)
             gaps.Add(new AgentAlertGap(AlertDisabled, "An alert is disabled, so it cannot fire.", disabled, []));
 
-        var unnotified = alerts.Where(a => a.FiredInWindow == true && a.NotifiesNoOne).Select(Label).ToList();
+        var firedUnnotified = alerts.Where(a => a.FiredInWindow == true && a.NotifiesNoOne).ToLookup(Covered, Label);
+        var unnotified = firedUnnotified[false].ToList();
         if (unnotified.Count > 0)
             gaps.Add(new AgentAlertGap(FiredUnnotified,
                 "An alert fired in the window and told no operator.", unnotified, []));
 
-        return new AgentAlertInstanceStatus(gaps.Count == 0 ? Ok : Gaps, gaps, coveredSeverities, coveredErrors);
+        return new AgentAlertInstanceStatus(gaps.Count == 0 ? Ok : Gaps, gaps, coveredSeverities, coveredErrors)
+        {
+            CoveredAlertsWithoutOperator = withoutOperator[true].ToList(),
+            CoveredFiredUnnotified = firedUnnotified[true].ToList(),
+        };
     }
 
     /// <summary>

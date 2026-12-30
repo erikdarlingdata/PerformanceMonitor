@@ -36,6 +36,9 @@ public static class ViewerAgentAlertsText
     /// <summary>What the gaps list says when the status is ok and the Severe Error alert covers some of the list (#11361).</summary>
     public const string NoGapsBesideCoverage = "No gaps. Every other required severity and error has an enabled alert that tells an operator.";
 
+    /// <summary>What the gaps list says when the status is ok and the Agent Alert Fired alert stands in for an operator (#14043).</summary>
+    public const string NoGapsBesideFiredAlert = "No gaps beside what Darling's own alerts cover.";
+
     /// <summary>What the alert list says when the newest capture holds no alert.</summary>
     public const string NoAlertsDefined = "No SQL Server Agent alert is defined on this instance.";
 
@@ -71,7 +74,8 @@ public static class ViewerAgentAlertsText
         return CoveredLine(read.InstanceStatus) is { Length: > 0 } covered ? line + Environment.NewLine + covered : line;
     }
 
-    /// <summary>What the Severe Error alert covers in place of an Agent alert (#11361), or empty when it covers nothing. Under the status line, so the
+    /// <summary>What the Severe Error alert covers in place of an Agent alert (#11361), and the alerts without an operator that Agent Alert Fired
+    /// reports (#14043), or empty when neither covers anything. Under the status line, so the
     /// reason a severity or error is not in the gap list is on the tab.</summary>
     public static string CoveredLine(AgentAlertInstanceStatus status)
     {
@@ -80,7 +84,14 @@ public static class ViewerAgentAlertsText
         var errors = status.CoveredErrors.Count > 0 ? "error " + string.Join(", ", status.CoveredErrors) : "";
         // One sentence with an "and" between the two lists, no semicolon.
         var covered = severities.Length > 0 && errors.Length > 0 ? severities + " and " + errors : severities + errors;
-        return covered.Length == 0 ? "" : "Covered by the Severe Error alert: " + covered + ".";
+        var sentences = new[] { covered.Length == 0 ? "" : "Covered by the Severe Error alert: " + covered + ".", FiredAlertLine(status) };
+        return string.Join(" ", sentences.Where(s => s.Length > 0));
+    }
+
+    private static string FiredAlertLine(AgentAlertInstanceStatus status)
+    {
+        var names = status.CoveredAlertsWithoutOperator.Union(status.CoveredFiredUnnotified, StringComparer.Ordinal).ToList();
+        return names.Count == 0 ? "" : "The Agent Alert Fired alert reports new firings of alerts without an operator: " + string.Join(", ", names) + ".";
     }
 
     /// <summary>
@@ -126,6 +137,7 @@ public static class ViewerAgentAlertsText
     {
         ArgumentNullException.ThrowIfNull(read);
         return read.InstanceStatus is null ? NoData
+            : FiredAlertLine(read.InstanceStatus).Length > 0 ? NoGapsBesideFiredAlert
             : CoveredLine(read.InstanceStatus).Length > 0 ? NoGapsBesideCoverage : NoGaps;
     }
 

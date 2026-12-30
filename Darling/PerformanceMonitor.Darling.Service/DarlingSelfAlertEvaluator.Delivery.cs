@@ -307,6 +307,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal const string AgentDownMetric = "Agent Not Running";
     internal const string AgentAlertSetupMetric = "Agent Alert Gaps";
     internal const string AgentAlertSetupReadName = "agent-alert-setup self-alert";
+    /// <summary>#14043: the Agent Alert Fired reads, as the read-failure counter names them.</summary>
+    internal const string AgentAlertFiredReadName = "agent-alert-fired self-alert";
     /// <summary>#1119: the Report Failure read, as the read-failure counter names it.</summary>
     internal const string ReportFailureReadName = "report-failure self-alert";
     internal const string BackupOverdueMetric = "Backup Overdue";

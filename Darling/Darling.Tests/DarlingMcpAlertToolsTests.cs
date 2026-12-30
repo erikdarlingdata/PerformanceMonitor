@@ -1453,7 +1453,7 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         ExcludedVolumes: new[] { "S:\\", "/mnt/scratch" },
         /* #5736 (V211): not the shipped 3 / 10, for the same reason as the floors above. */
         ClientTimeoutsWarningMultiple: 2, ClientTimeoutsCriticalMultiple: 7,
-        AgentAlertGapsEnabled: true,
+        AgentAlertGapsEnabled: true, AgentAlertFiredEnabled: true,
         BackupOverdueEnabled: true, LogBackupOverdueEnabled: true, CheckDbOverdueEnabled: true,
         IdentityCapacityEnabled: true, IdentityCapacityWarningPercent: 72, IdentityCapacityCriticalPercent: 92,
         BlockingWarnPerHour: 6.5, BlockingCriticalPerHour: 22.5, BlockingWarnWaitSeconds: 11.5, BlockingCriticalWaitSeconds: 62.5,

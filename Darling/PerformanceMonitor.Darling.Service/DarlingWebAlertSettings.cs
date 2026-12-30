@@ -61,6 +61,7 @@ internal static class DarlingWebAlertSettings
         ["log_backup_overdue"] = ["enabled"],
         ["checkdb_overdue"] = ["enabled"],
         ["agent_alert_gaps"] = ["enabled"],
+        ["agent_alert_fired"] = ["enabled"],
         ["ag"] = ["enabled", "lag_threshold_seconds", "redo_queue_threshold_kb", "disconnect_refire_minutes"],
         ["delivery"] = ["mode", "per_event_max", "cooldown_minutes"],
         ["analysis"] = ["enabled", "interval_minutes", "notifications_enabled", "notify_severity", "notify_cooldown_minutes", "uncorroborated_route"],

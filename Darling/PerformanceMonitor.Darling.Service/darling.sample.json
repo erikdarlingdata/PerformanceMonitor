@@ -308,6 +308,9 @@
     // The file seeds a new store only.
     "reportFailureEnabled": false,
     "reportFailureLookbackMinutes": 60,
+    // Agent Alert Fired: alert when an enabled SQL Server Agent alert fired since the last agent_alerts capture (every 15 minutes), whether or not it
+    // tells an operator. Default false. The file seeds a new store only.
+    "agentAlertFiredEnabled": false,
     "cpuThresholdPercent": 80,
     "cpuMode": "total", // "total" (SQL + other processes) or "sql" (SQL process only)
     // Blocking pages on blocked WAIT TIME, not on one event. "blockingCountThreshold" (default 3) pages when
