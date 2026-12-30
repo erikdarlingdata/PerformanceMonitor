@@ -9,7 +9,6 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -73,17 +72,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         var marks = await ReadAgentMarksAsync(connection, serverId, cancellationToken);
         var identities = await AgentIdentityStore.ReadForServerAsync(postgres, serverId, ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken);
-        var newLogins = new NewAgentLogins([], []);
-        ExceptionDispatchInfo? failedLoginRead = null;
-        try
-        {
-            newLogins = await ReadNewAgentLoginsAsync(postgres, connection, serverId, marks, now, cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            /* The stored changes do not depend on this read, so they go out before the failure is reported. */
-            failedLoginRead = ExceptionDispatchInfo.Capture(ex);
-        }
+        /* The stored changes do not depend on this read, so they go out before the last line reports its failure. */
+        var loginRead = ReadNewAgentLoginsAsync(postgres, connection, serverId, marks, now, cancellationToken);
+        await ((Task)loginRead).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        var newLogins = loginRead.IsCompletedSuccessfully ? await loginRead : new NewAgentLogins([], []);
 
         await AnnounceAgentNewsAsync(connection, serverId, serverName, identities, newLogins, now, cancellationToken);
         if (identities.Count > 0)
@@ -91,7 +83,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             await AnnounceAdministrativeGrantsAsync(connection, serverId, serverName, identities, marks, now, cancellationToken);
         }
 
-        failedLoginRead?.Throw();
+        await loginRead;
     }
 
     /// <summary>
