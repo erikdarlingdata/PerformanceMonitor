@@ -39,6 +39,7 @@ internal static class McpIdentityIdFilter
                             Text = McpHelpers.Refusal(Parameter, "Send identity_id as a string, exactly as the read tools show it. A JSON number above 9007199254740991 can lose its last digits and name another identity. Nothing was changed."),
                         },
                     ],
+                    IsError = true,
                 });
             }
 
