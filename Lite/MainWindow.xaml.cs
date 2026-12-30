@@ -46,7 +46,8 @@ public partial class MainWindow : Window
     private RemoteCollectorService? _collectorService;
     private CollectionBackgroundService? _backgroundService;
     private AnalysisNotificationService? _analysisNotificationService;
-    private CancellationTokenSource? _backgroundCts;
+    /* The app-lifetime token, cancelled once at the close. It exists before the start's first wait, so a tab opened during the start has it (#14064). */
+    private readonly CancellationTokenSource _backgroundCts = new();
     private SystemTrayService? _trayService;
     private WindowResumeGuard? _resumeGuard;
     private readonly Dictionary<string, TabItem> _openServerTabs = new();
@@ -573,11 +574,7 @@ public partial class MainWindow : Window
                door, and a survey queued behind a long archival could not be interrupted by anything: not a
                shutdown, not the operator closing the window. The service is already written to be abandoned
                at every one of those points (#2465) — the marker is withheld and the next launch redoes the
-               work — so what was missing was only a token that can actually fire.
-
-               The CTS is created here rather than at its old site a few lines below purely so this call can
-               have it; it is still the same single app-lifetime source, cancelled once in MainWindow_Closing. */
-            _backgroundCts = new CancellationTokenSource();
+               work — so what was missing was only a token that can actually fire. */
             _ = Task.Run(() => sliceRepair.RepairOnStartupAsync(_backgroundCts.Token));
 
             /* #5477: build the statement filter's first-call costs off the startup path, so the first alert with a
@@ -622,8 +619,6 @@ public partial class MainWindow : Window
             // Start background collection off the UI thread: DuckDB.NET is synchronous and there is no
             // ConfigureAwait(false), so starting from the Loaded handler would run collection, checkpoint and archive
             // on the dispatcher and freeze the window. The UI reads DuckDB on its own timers.
-            /* #2761 moved the CTS construction above the slice-repair launch so that call can take the same
-               app-lifetime token; this stays the only place the background service is started with it. */
             _ = Task.Run(() => _backgroundService.StartAsync(_backgroundCts.Token));
 
             /* #5820: the investigation expiry sweep, every 60 seconds whatever the MCP settings say: a lapsed claim is
@@ -958,20 +953,28 @@ public partial class MainWindow : Window
         AppDomain.CurrentDomain.FirstChanceException -= _databaseInitializer.OnFirstChanceException;
 
         // Stop background collection with timeout
-        _backgroundCts?.Cancel();
+        _backgroundCts.Cancel();
 
         await StopMcpServerAsync();
 
-        if (_backgroundService != null)
+        /* #14064: one limit for the background service and the runs of the server tabs together. They all stop on _backgroundCts. */
+        using (var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
         {
-            try
+            if (_backgroundService != null)
             {
-                using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await _backgroundService.StopAsync(shutdownCts.Token);
+                try
+                {
+                    await _backgroundService.StopAsync(shutdownCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    /* Shutdown timed out, proceeding anyway */
+                }
             }
-            catch (OperationCanceledException)
+
+            if (_collectorService != null && !await _collectorService.WaitForTabRunsAsync(shutdownCts.Token))
             {
-                /* Shutdown timed out, proceeding anyway */
+                AppLogger.Warn("MainWindow", "The collection of an open server tab had not ended at the close. What it was storing can be incomplete until its next run.");
             }
         }
 
@@ -1112,7 +1115,7 @@ public partial class MainWindow : Window
 
             _mcpService = new McpHostService(_dataService!, _serverManager, _muteRuleService, _databaseInitializer, mcpSettings.Port, InvestigationStore, mcpToken, mcpSettings.AllowTokenlessLoopback, _scheduleManager, mcpSettings.AllowWrites, mcpSettings.AllowInvestigations, mcpSettings.DataDetail, _pseudonymKeys, mcpSettings.AllowServerAdmin, McpServerAdminHooksFor(mcpSettings.AllowWindowsAuthOverUnverifiedTls));
             _mcpDataDetail = mcpSettings.DataDetail;
-            _ = _mcpService.StartAsync(_backgroundCts!.Token);
+            _ = _mcpService.StartAsync(_backgroundCts.Token);
         }
         catch (Exception ex)
         {
@@ -1761,6 +1764,12 @@ public partial class MainWindow : Window
             ForgetOpening(server.Id, opening);
         }
 
+        /* #14064: the app can close during any wait of this method. The window and the store are then not to be used any more. */
+        if (_closingCleanupStarted)
+        {
+            return;
+        }
+
         // Check if tab already open
         if (_openServerTabs.TryGetValue(server.Id, out var existingTab))
         {
@@ -1806,6 +1815,11 @@ public partial class MainWindow : Window
             await serverTab.ShowIncidentAsync(first.View, first.FromUtc, first.ToUtc, reload: false);
         }
 
+        if (_closingCleanupStarted)
+        {
+            return;
+        }
+
         // Show existing historical data immediately
         serverTab.RefreshData();
 
@@ -1816,13 +1830,16 @@ public partial class MainWindow : Window
             StatusText.Text = collecting;
             try
             {
-                await Task.Run(() => _collectorService.RunAllCollectorsForServerAsync(server));
+                await _collectorService.StartTabOpenRunAsync(server, _backgroundCts.Token);
+                if (_closingCleanupStarted) return;
                 serverTab.FirstCollectionFinished();
                 /* The collectors reached the server, so a connection status the cycle's check has not filled in yet is checked
                    now: the status bar, the Overview card and the sidebar dot then say the same thing about this server. */
                 if (_serverManager.GetConnectionStatus(server.Id).IsOnline is null)
                     await _serverManager.CheckConnectionAsync(server.Id);
+                if (_closingCleanupStarted) return;
                 var collectionOff = !server.IsEnabled && !await serverTab.HasCollectedAsync();
+                if (_closingCleanupStarted) return;
                 _serverStatusSuffix[server.Id] = collectionOff ? CollectionOffSuffix : "Data loaded";
                 /* #8304: worded from the connection check, so a server the check could not reach is called offline, not connected:
                    its collectors just ran and reached nothing, and the tab shows stored data. When the person has moved to another
@@ -1838,6 +1855,10 @@ public partial class MainWindow : Window
                 serverTab.RefreshData();
                 UpdateCollectorHealth();
                 _ = RefreshOverviewAsync();
+            }
+            catch (Exception) when (_closingCleanupStarted)
+            {
+                /* The close stopped the run, or closed the store under a read above: not a collection error. */
             }
             catch (Exception ex)
             {
@@ -1863,7 +1884,7 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Connects to a server that has no tab and adds its tab, or returns null when the person did not go on to connect.</summary>
+    /// <summary>Connects to a server that has no tab and adds its tab, or returns null when the person did not go on to connect or the app is closing.</summary>
     private async Task<(ServerTab Tab, TabItem Item)?> AddServerTabAsync(ServerConnection server)
     {
         /* A server whose host this user has not confirmed opens Edit Server instead, once, with the sentence saying what
@@ -1903,6 +1924,10 @@ public partial class MainWindow : Window
             // Allow interactive auth (MFA) when user explicitly opens a server
             status = await (CheckServerOnOpen?.Invoke(server.Id)
                 ?? _serverManager.CheckConnectionAsync(server.Id, allowInteractiveAuth: true));
+            if (_closingCleanupStarted)
+            {
+                return null;
+            }
         }
 
         var utcOffset = status.UtcOffsetMinutes ?? 0;
@@ -1941,37 +1966,8 @@ public partial class MainWindow : Window
                 }
             });
         };
-        Func<Task> refreshHandler = async () =>
-        {
-            if (_collectorService != null)
-            {
-                /* Registered with the reset gate for the whole run, the way the scheduled sweep and the
-                   tab-open sweep are. Unregistered, the size-triggered reset could delete monitor.duckdb
-                   while these collectors held connections to it; connections opened afterwards attach to
-                   the deleted instance, the reset's re-initialization binds to it too, and everything
-                   collected until the next restart is lost. The registration belongs here and not inside
-                   RunCollectorAsync: that method also runs inside the registered sweeps, and a nested
-                   registration there would wait out the reset's drain timeout. */
-                using var collectionScope = await CollectionResetGate.BeginCollectionAsync();
-
-                /* #7215: this server's turn, so these runs and a scheduled sweep or tab-open run on the same server never share its
-                   telemetry slot. */
-                using var serverTurn = await _collectorService.AcquireServerRunAsync(server);
-
-                var onLoadCollectors = _scheduleManager.GetOnLoadCollectorsForServer(server.Id);
-                foreach (var collector in onLoadCollectors)
-                {
-                    try
-                    {
-                        await _collectorService.RunCollectorAsync(server, collector.Name);
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLogger.Info("MainWindow", $"Re-collection of {collector.Name} failed: {ex.Message}");
-                    }
-                }
-            }
-        };
+        Func<Task> refreshHandler = () =>
+            _collectorService?.StartOnLoadRunAsync(server, _backgroundCts.Token) ?? Task.CompletedTask;
 
         serverTab.AlertCountsChanged += alertHandler;
         serverTab.ApplyTimeRangeRequested += timeRangeHandler;
