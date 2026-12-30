@@ -359,9 +359,9 @@ public static class StoreLogClassifier
         /* EXCLUDING (#14014) - TimescaleDB's WARNING when an existing policy has other settings than the add call asks for.
            The service moves the policy to the current settings right after, and logs its own warning when that fails. */
         new("policy_already_exists", ["WARNING"], MatchKind.StartsWith, "columnstore policy already exists for hypertable", false,
-            "a compression policy from an older version was found with other settings - the service moves it to the current ones, expected after an upgrade"),
+            "a compression or retention policy from an older version was found with other settings - the service moves it to the current ones, expected after an upgrade"),
         new("policy_already_exists", ["WARNING"], MatchKind.StartsWith, "retention policy already exists for hypertable", false,
-            "a retention policy from an older version was found with other settings - the service moves it to the current ones, expected after an upgrade"),
+            "a compression or retention policy from an older version was found with other settings - the service moves it to the current ones, expected after an upgrade"),
 
         /* EXCLUDING - the Windows fork-emulation artifact, ~170-290/day, auto-retried by PostgreSQL itself
            and documented at length behind the 1 GB shared_buffers cap (#1559, pgsql-bugs BUG #14050 /
