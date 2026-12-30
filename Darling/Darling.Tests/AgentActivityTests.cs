@@ -239,17 +239,18 @@ public sealed class AgentActivityTests
     }
 
     [Fact]
-    public async Task AReadThatCouldNotResume_SkipsEventsAlreadyStored()
+    public async Task AReadThatCouldNotResume_LeavesItToTheStoredRowsWhatIsNew()
     {
         var ct = TestContext.Current.CancellationToken;
         var context = Context(Logins);
-        context.AgentActivityReplicas = On([], newestEvent: new DateTime(2030, 1, 2, 3, 4, 5, 678));
+        context.AgentActivityReplicas = On([], newestEvent: new DateTime(2030, 1, 2, 3, 4, 5, 678), bookmark: "2048|f1");
         using var refused = Table();
         using var all = Table(("f1", 512, Event("sql_batch_completed", "agent_a", "old"), false),
             ("f1", 512, Event("sql_batch_completed", "agent_a", "new", time: "2030-01-02T03:04:06.000Z"), false));
         using var reader = new DataTableReader([refused, all]);
 
-        Assert.Equal("new", Assert.Single(await AgentActivityCollector.Instance.ReadAsync(reader, context, ct)).StatementText);
+        Assert.Equal(["old", "new"], (await AgentActivityCollector.Instance.ReadAsync(reader, context, ct)).Select(static r => r.StatementText));
+        Assert.Equal("2048|f1", Stored(context.StagedItemState).RereadTo);
     }
 
     private static CollectorContext Context(AgentLogin[] logins, Dictionary<string, string>? state = null) => new()
@@ -259,8 +260,8 @@ public sealed class AgentActivityTests
         AgentActivityReplicas = AgentActivityReplicas.Parse(state?.GetValueOrDefault(AgentActivityCollector.ReplicasStateKey)),
     };
 
-    private static AgentActivityReplicas On(IReadOnlyList<AgentLoginPeriod> periods, DateTime? newestEvent = null) =>
-        AgentActivityReplicas.None.Reach("a").WithCurrent(new("a", null, newestEvent, periods));
+    private static AgentActivityReplicas On(IReadOnlyList<AgentLoginPeriod> periods, DateTime? newestEvent = null, string? bookmark = null) =>
+        AgentActivityReplicas.None.Reach("a").WithCurrent(new("a", bookmark, newestEvent, periods));
 
     private static AgentActivityReplica Stored(IReadOnlyDictionary<string, string> state) =>
         AgentActivityReplicas.Parse(state[AgentActivityCollector.ReplicasStateKey]).Current;

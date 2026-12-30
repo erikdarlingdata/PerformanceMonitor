@@ -119,7 +119,8 @@ public sealed partial class DarlingCollectorRunner
 
         if (!registrations.Any(static r => r.IsCollecting && r.IsMarked))
         {
-            /* No instance needs the session, so the read drops it. */
+            /* No instance needs the session, so the read drops it. The entries say whether events are left unread (#14167). */
+            context.AgentActivityReplicas = AgentActivityReplicas.Parse(context.State.GetValueOrDefault(AgentActivityCollector.ReplicasStateKey));
             return null;
         }
 
@@ -436,7 +437,7 @@ AND   cs.state_value IS NOT NULL");
         if (context.AgentActivityReplicas.Current is { NewestEvent: null } or { RereadTo: not null })
         {
             /* This registration can have stored rows of the instance before its entry was dropped, or under the instance's earlier name (#14144),
-               or in the first read of what it reads again (#14164). */
+               or in the first read of what it reads again (#14164, #14167). */
             siblings = [.. siblings, serverId];
         }
 
