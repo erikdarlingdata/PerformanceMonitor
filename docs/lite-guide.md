@@ -653,19 +653,24 @@ More than 40 collectors run on independent, configurable schedules (the long-run
 | query_store_health | 1 hour | `sys.database_query_store_options` per database (actual vs desired state, readonly_reason, storage used vs cap, cleanup thresholds, runtime-stats interval length; SQL Server 2016+, one row per database with OFF recorded explicitly) |
 | server_properties | on connect | `SERVERPROPERTY()` hardware and licensing metadata |
 | index_object_stats | Daily | `sys.dm_db_partition_stats` + `sys.dm_db_index_usage_stats` + `sys.dm_db_index_operational_stats` |
-| server_config | On connect | `sys.configurations` |
+| server_config | On connect and every hour | `sys.configurations` |
 | database_config | On connect | `sys.databases` |
 | database_scoped_config | On connect | Database-scoped configurations |
 | trace_flags | On connect | `DBCC TRACESTATUS` |
 
-Darling runs these same collectors across a fleet of servers. It adds five more that Lite does not have:
+Darling runs these same collectors across a fleet of servers. It also has collectors that Lite does not have:
 
 - `query_store_forced_plans` reads each database's forced plans.
 - `query_store_hints` reads each database's Query Store hints (SQL Server 2022 and later).
 - `identity_capacity` reads how full each database's identity columns are.
 - `database_protection` reads the last good CHECKDB and the last full and log backup of each database.
 - `agent_alerts` reads the SQL Server Agent alerts and the operators they notify.
+- `resource_governor_stats` reads the CPU time and the limits of each Resource Governor workload group and pool.
+- `object_inventory` and `object_dependencies` read, once a day, which procedures, functions and views exist and what they use.
+- `fixed_drive_stats` reads the free space of the fixed drives on a Windows host (SQL Server 2017 and later).
+- `instance_cloud_metrics`, `instance_cloud_events` and `instance_cloud_state` read what the cloud provider reports for a server on Amazon RDS, Azure SQL or Google Cloud SQL.
+- `schema_objects`, `column_stats` and `ssrs_execution_log` are off until you turn them on. They read table and view definitions, column selectivity, and report server runs.
 
-Darling also runs more than 25 PostgreSQL collectors. See the [Darling collector reference](../Darling/README.md).
+Darling also runs more than 50 PostgreSQL collectors. See the [Darling collector reference](../Darling/README.md).
 
 The Extended Events sessions that Lite creates on a monitored server, and how to remove them, are on their own page: [The Extended Events Sessions Lite Creates](lite-extended-events.md).

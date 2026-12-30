@@ -12,6 +12,7 @@ Each page starts with an `Audience:` line under its title. The line tells you if
 - [Install Darling](darling/install.md): from a downloaded zip to a service that collects data.
 - [Darling quick start](darling-quick-start.md): the short path for Windows and Linux, plus the web dashboard. Linux under systemd has its own page, [Install Darling on Linux with systemd](darling/linux.md).
 - [Darling install guide (moved)](uat-onboarding.md): a pointer from the old install guide to the new pages.
+- [Run Darling on Kubernetes](darling/kubernetes.md): install Darling with its Helm chart.
 - [PostgreSQL target runbook](postgres-first-target-runbook.md): point Darling at a PostgreSQL target, with a proof point at each step.
 
 ## Run
@@ -37,6 +38,7 @@ Each page starts with an `Audience:` line under its title. The line tells you if
 - [Platform notes](platform-notes.md): settings for AWS RDS, Aurora, Azure, Google Cloud SQL and AlloyDB.
 - [Alerts and notifications](alerts.md): alert types, channels, routes and email.
 - [Agent dispatch](darling-agent-dispatch.md): hand an alert to your own AI agent.
+- [The Slack bot](darling/slack-bot.md): one Slack thread for each investigation request, with buttons.
 - [Signed webhooks](signed-webhooks.md): check that a generic webhook post came from Darling.
 - [MCP server](mcp-server.md): the MCP tools, setup and client notes for both editions.
 - [Lite Extended Events sessions](lite-extended-events.md): the sessions Lite creates, and how to remove them.
@@ -50,6 +52,7 @@ Each page starts with an `Audience:` line under its title. The line tells you if
 - [Darling web dashboard configuration](darling/configuration-web.md): the `web` block of `darling.json`.
 - [Darling collector schedules and switches](darling/collector-settings.md): the verbs and tools that turn a collector on or off and set when it runs.
 - [Darling security and agent changes](darling/security.md): the store's schemas and roles, the agent change list, and Level 2.
+- [The front door](darling/front-door.md): one MCP address and one web address in front of several Darling stores.
 - [Darling network endpoints](darling/network-endpoints.md): reach the store, MCP and the web dashboard over the LAN.
 
 ## Monitor your servers
@@ -63,6 +66,7 @@ Each page starts with an `Audience:` line under its title. The line tells you if
 ## Reference
 
 - [Code map](CODEMAP.md): where each part of the code lives and which files to open first. It is generated, and also comes as [HTML](codemap.html) and [JSON](codemap.json).
+- [MCP tools and their store tables](darling/mcp-tool-tables.md): every Darling MCP tool and the store tables that it reads.
 - [How collection works](how-collection-works.md): a tour of the collection pipeline.
 - [Support and sponsorship](support.md): commercial support and sponsorship.
 - [Third-party components](third-party-components.md): components that ship with the product, and their licenses.
