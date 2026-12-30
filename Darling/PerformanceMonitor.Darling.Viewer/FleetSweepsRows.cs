@@ -80,6 +80,10 @@ internal static class FleetSweepsRows
         node is JsonObject o && o[key] is JsonValue v && v.GetValueKind() == System.Text.Json.JsonValueKind.Number
             && long.TryParse(v.ToJsonString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
 
+    private static int? ServerId(JsonObject node) => node["server_id"] is JsonValue ? (int)Int(node, "server_id") : null;
+
+    private static string Label(SharedServerNames? names, int? serverId, string name) => names?.LabelOf(serverId, name) ?? name;
+
     internal static bool Bool(JsonNode? node, string key, bool whenAbsent) =>
         node is JsonObject o && o[key] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : whenAbsent;
 
@@ -147,7 +151,7 @@ internal static class FleetSweepsRows
     internal static List<FleetSweepVerdictRow> Verdicts(JsonObject detail, SharedServerNames? names = null) =>
         Objects(detail["verdicts"])
             .Select(v => new FleetSweepVerdictRow(
-                Str(v, "server"),
+                Label(names, ServerId(v), Str(v, "server")),
                 Str(v, "previous_band") is { Length: > 0 } p ? p : "—",
                 Str(v, "band"),
                 Str(v, "reason") is { Length: > 0 } r ? LocalTimes(r) : "—"))
@@ -158,7 +162,7 @@ internal static class FleetSweepsRows
         detail["would_have_paged"] is JsonArray
             ? Objects(detail["would_have_paged"])
                 .Select(w => new FleetSweepWouldHavePagedRow(
-                    Str(w, "server") is { Length: > 0 } n ? n : "server " + Int(w, "server_id"),
+                    Str(w, "server") is { Length: > 0 } n ? Label(names, ServerId(w), n) : "server " + Int(w, "server_id"),
                     Str(w, "family"),
                     w["evidence"]?.ToJsonString() ?? ""))
                 .ToList()
@@ -168,8 +172,15 @@ internal static class FleetSweepsRows
     internal static List<FleetSweepTransitionRow> Transitions(JsonObject detail, SharedServerNames? names = null) =>
         Objects(Obj(Obj(detail["report"])["changes"])["band_transitions"])
             .Select(t => new FleetSweepTransitionRow(
-                Str(t, "server"), Str(t, "from"), Str(t, "to"), Str(t, "reason") is { Length: > 0 } r ? LocalTimes(r) : "—"))
+                Label(names, ServerId(t) ?? OnlyVerdictOf(detail, Str(t, "server")), Str(t, "server")), Str(t, "from"), Str(t, "to"), Str(t, "reason") is { Length: > 0 } r ? LocalTimes(r) : "—"))
             .ToList();
+
+    /// <summary>The id behind a transition that carries none: the sweep's one verdict of that name, null when none or several have it.</summary>
+    private static int? OnlyVerdictOf(JsonObject detail, string server)
+    {
+        var same = Objects(detail["verdicts"]).Where(v => string.Equals(Str(v, "server"), server, StringComparison.Ordinal)).Take(2).ToList();
+        return same.Count == 1 ? ServerId(same[0]) : null;
+    }
 
     /// <summary>The note under the changes grid: the web's three cases (first sweep, nothing changed) plus the new and departed server lines.</summary>
     internal static string ChangesNote(JsonObject detail)
@@ -262,7 +273,7 @@ internal static class FleetSweepsRows
                     : $"{hits} consecutive hit{(hits == 1 ? "" : "s")} in the current run";
                 /* The fleet-scope sentinel has no server name; "server 0" would be a fabrication. */
                 var server = Bool(w, "fleet_scope", false) ? "Fleet"
-                    : Str(w, "server") is { Length: > 0 } n ? n : "server " + Int(w, "server_id");
+                    : Str(w, "server") is { Length: > 0 } n ? Label(names, ServerId(w), n) : "server " + Int(w, "server_id");
                 var condition = Str(w, "condition");
                 var evidence = w["evidence"]?.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
                 return new FleetSweepWatchRow(

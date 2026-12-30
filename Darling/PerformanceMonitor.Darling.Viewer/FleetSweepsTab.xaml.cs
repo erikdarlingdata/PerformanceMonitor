@@ -230,6 +230,7 @@ public partial class FleetSweepsTab : UserControl
 
     private void ShowDetail(JsonObject detail)
     {
+        var names = _dataService?.SharedNames;
         NoDetailMessage.Visibility = Visibility.Collapsed;
         DetailHeaderPanel.Visibility = Visibility.Visible;
         DetailTabs.Visibility = Visibility.Visible;
@@ -241,7 +242,7 @@ public partial class FleetSweepsTab : UserControl
         RestartNotice.Visibility = detail["report"] is JsonObject report && FleetSweepsRows.Bool(report, "post_restart_window", false)
             ? Visibility.Visible : Visibility.Collapsed;
 
-        TransitionsDataGrid.ItemsSource = FleetSweepsRows.Transitions(detail);
+        TransitionsDataGrid.ItemsSource = FleetSweepsRows.Transitions(detail, names);
         PerformanceMonitor.Ui.EmptyState.SetMessage(ChangesNote, FleetSweepsRows.ChangesNote(detail));
         /* An empty grid's note stands in its middle. Under rows it stays at the bottom, off them. */
         var noRows = TransitionsDataGrid.Items.Count == 0;
@@ -250,12 +251,12 @@ public partial class FleetSweepsTab : UserControl
 
         /* The ledger tab shows whenever the sweep carries one (every master-off sweep), empty included: the operator sees what silence cost,
            or that it cost nothing. An alerts-on sweep carries none, because no such check was made. */
-        var ledger = FleetSweepsRows.WouldHavePaged(detail);
+        var ledger = FleetSweepsRows.WouldHavePaged(detail, names);
         WouldHavePagedTabItem.Visibility = ledger is null ? Visibility.Collapsed : Visibility.Visible;
         WouldHavePagedDataGrid.ItemsSource = ledger;
         WouldHavePagedEmpty.Visibility = ledger is { Count: 0 } ? Visibility.Visible : Visibility.Collapsed;
 
-        var verdicts = FleetSweepsRows.Verdicts(detail);
+        var verdicts = FleetSweepsRows.Verdicts(detail, names);
         VerdictsDataGrid.ItemsSource = verdicts;
         VerdictsEmpty.Visibility = verdicts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         LivenessText.Text = FleetSweepsRows.Liveness(detail);
@@ -282,7 +283,7 @@ public partial class FleetSweepsTab : UserControl
             var node = await ViewerServerTab.Timed(timer, "watch items read", _dataService.GetFleetSweepWatchItemsAsync(closed ? "closed" : null));
             if (_loads.Superseded(nameof(LoadWatchItemsAsync), gen)) return;
 
-            var rows = FleetSweepsRows.WatchItems(node);
+            var rows = FleetSweepsRows.WatchItems(node, _dataService.SharedNames);
             WatchItemsDataGrid.ItemsSource = rows;
             WatchLabel.Text = closed ? "Closed watch items" : "Open and carried";
             PerformanceMonitor.Ui.EmptyState.SetMessage(NoWatchMessage, closed
