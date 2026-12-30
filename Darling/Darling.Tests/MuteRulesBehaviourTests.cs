@@ -401,6 +401,29 @@ public sealed class MuteRulesBehaviourTests
         Assert.Equal("mute", r.GetProperty("stray").GetString());
     }
 
+    /// <summary>#14157: a rule for one server of a shared name shows that server's address, in the list and before a delete. A rule without an id
+    /// is matched by name and covers both servers, so it shows none.</summary>
+    [Fact]
+    public void ARuleForOneServerOfASharedName_ShowsItsAddress()
+    {
+        if (!TryRun("sharedNames", out var r)) return;
+
+        foreach (var list in new[] { "scopes", "asked" })
+        {
+            var texts = r.GetProperty(list).EnumerateArray().Select(e => e.GetString()!).ToArray();
+            Assert.Equal(3, texts.Length);
+            Assert.Contains("Sales Reporting", texts[0]);
+            Assert.Contains("sql-a.example.com", texts[0]);
+            Assert.DoesNotContain("sql-b.example.com", texts[0]);
+            Assert.Contains("Billing", texts[1]);
+            Assert.DoesNotContain("example.com", texts[1]);
+            Assert.Contains("Sales Reporting", texts[2]);
+            Assert.DoesNotContain("example.com", texts[2]);
+        }
+
+        Assert.Equal("server_id 1", r.GetProperty("titles")[0].GetString());
+    }
+
     [Fact]
     public void CancellingTheForm_LetsTheSameMuteLinkReopenIt()
     {

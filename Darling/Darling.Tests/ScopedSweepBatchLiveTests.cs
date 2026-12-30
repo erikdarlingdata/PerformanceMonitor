@@ -42,7 +42,7 @@ public sealed class ScopedSweepBatchLiveTests
         {
             var verdicts = new[]
             {
-                new FleetSweepServerVerdict(41, "finance-server", "Healthy", null, null, """{"has_data":true}"""),
+                new FleetSweepServerVerdict(41, "finance-server", "Healthy", run.SweepId == newest.SweepId ? "Warning" : null, null, """{"has_data":true}"""),
                 new FleetSweepServerVerdict(42, "operations-server", "Critical", null, "operations-server", """{"has_data":true}"""),
                 new FleetSweepServerVerdict(43, "finance-departed", "Healthy", null, null, """{"has_data":true}"""),
             };
@@ -67,6 +67,9 @@ public sealed class ScopedSweepBatchLiveTests
             Assert.Equal(1, run.ServersReported);
             Assert.DoesNotContain("operations-server", run.ReportJson, StringComparison.Ordinal);
         });
+        var change = Assert.Single(JsonNode.Parse(scoped[0].ReportJson)!["changes"]!["band_transitions"]!.AsArray());
+        Assert.Equal("finance-server", change!["server"]!.GetValue<string>());
+        Assert.Equal(41, change["server_id"]!.GetValue<int>());
         var report = JsonNode.Parse(scoped[1].ReportJson)!;
         Assert.Equal("finance-departed", report["changes"]!["departed_servers"]![0]!.GetValue<string>());
         var ledger = Assert.Single(report["would_have_paged"]!.AsArray());
