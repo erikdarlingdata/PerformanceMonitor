@@ -33,12 +33,14 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **Upgrading runs Darling store migrations V412 and V416, and both have rollback lines in `docs/darling/admin.md`** ([#13196], [#13243])
 - **Upgrading runs Darling store migrations V413 and V414, and both have rollback lines in `docs/darling/admin.md`** ([#13213], [#13239])
 - **Upgrading runs Darling store migration V418, and a rollback line is in `docs/darling/admin.md`** ([#13613])
-- **The Lite database stays at schema version 95** ([#13373])
+- **Upgrading runs Darling store migrations V419 and V421** ([#14039], [#14086])
+- **Upgrading runs Darling store migration V420, and a rollback line is in `docs/darling/admin.md`** ([#14048])
+- **Upgrading moves the Lite database to schema version 99** ([#14048], [#14085], [#14137], [#14155])
 - **Stop the service yourself before an MSI upgrade from 3.16.0 or earlier when the store is large** ([#13894])
 - **The Severe Error alert now also covers severity 19** ([#14009])
 - **Low disk alerts now cover drives that hold no database files (Darling)** ([#13309])
 - **An alert that could not be checked again no longer says "cleared"** ([#13784], [#13785], [#13779], [#13775], [#13826])
-- **Alerts for different databases, plans and errors no longer share one cooldown** ([#13544], [#13439], [#13440])
+- **Alerts for different databases, plans, errors and availability groups no longer share one cooldown** ([#13544], [#13439], [#13440], [#14102])
 - **Custom alert rules saved with a server's display name now run** ([#13492])
 - **SQL Server on Amazon RDS is read from CloudWatch when the service has AWS credentials** ([#13242], [#13302])
 - **Query Store and FinOps figures can differ from 3.16.0** ([#13328], [#13108], [#13096], [#13749], [#13836])
@@ -49,6 +51,9 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 ### Added
 
 - **Google Cloud SQL for SQL Server is supported in Darling and Lite** ([#13192], [#13258])
+- **Mark the logins your AI agents use and see what they may do** ([#14039], [#14040], [#14085])
+- **Alerts about agent permissions** ([#14039], [#14048], [#14085])
+- **See what a marked agent login runs (Darling)** ([#14086])
 - **Cloud metrics, events and state for SQL Server on Google Cloud, Azure SQL and Amazon RDS (Darling)** ([#13241], [#13243], [#13242])
 - **Google Cloud SQL and AlloyDB for PostgreSQL are supported** ([#13195], [#13213], [#13228], [#13239], [#13274])
 - **Azure HorizonDB clusters are supported** ([#13196])
@@ -76,7 +81,7 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 ### Changed
 
 - **The web dashboard shows less text** ([#12805])
-- **Desktop grids say "Loading..." after you pick another range, filter or server** ([#13885], [#13934], [#13830], [#13676], [#13688], [#13974])
+- **Desktop grids say "Loading..." after you pick another range, filter or server** ([#13885], [#13934], [#13830], [#13676], [#13688], [#13974], [#14126])
 - **Leaving a page stops its reads** ([#13891], [#13886], [#13933], [#13976])
 - **Wait Stats draws every ticked wait** ([#13801], [#13813], [#13821])
 - **Current Waits shows averages and leaves out idle waits** ([#13852], [#13858], [#13860])
@@ -95,12 +100,18 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **Storage Growth uses the time actually measured** ([#13890], [#13906], [#13954], [#13831])
 - **Custom View panels over several days read stored summaries** ([#13613], [#14008])
 - **Long query and plan lists read less from the store** ([#13282], [#13344], [#13853], [#13854], [#13896], [#14007], [#14024], [#13980], [#14004], [#14044])
+- **Searching query text on all servers finds more (Darling)** ([#14120], [#14133])
+- **Darling looks through less history to find where data starts** ([#14089], [#14090])
 - **The Viewer's Overview page needs fewer trips to the store** ([#13938], [#13958], [#13926], [#13080])
 - **Lite reads its archive and local database less** ([#13796], [#13809], [#13831], [#13953], [#13973], [#14013], [#14022], [#14023], [#14041])
+- **Lite can store new data while it prepares object usage after a start** ([#14146])
+- **Lite reopens its database sooner after a fatal database error** ([#14161])
 - **FinOps Server Inventory follows changes at once** ([#13616], [#13996], [#14010])
 - **The Darling service gives its store more time to stop** ([#13888], [#13894])
 - **The managed store reloads its cache after a restart** ([#13984], [#13992])
 - **A service restart does not repeat finished daily work** ([#14046])
+- **The store log no longer lists expected policy warnings as unclassified** ([#14014])
+- **`uninstall-darling.ps1 -PurgeData` names what it leaves in place** ([#6953])
 - **In Lite, a changed mail server or login needs its password typed again** ([#13617], [#13607], [#13624])
 - **The diagnostics bundle replaces cloud resource names** ([#13590])
 - **The connection test names the database it checked on Azure SQL Database** ([#13060])
@@ -116,6 +127,8 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **A failed read no longer leaves old figures on screen** ([#13501], [#13806], [#13846], [#13689])
 - **Rows stay when a read that only explains them fails** ([#13660])
 - **Availability groups that share a name are told apart** ([#13872], [#13882], [#13889], [#13907])
+- **Servers that share a display name are told apart** ([#14104], [#14110], [#14148], [#14156])
+- **An availability group recovery closes the alert that was sent** ([#14114])
 - **Pile-up alerts for one statement in two databases** ([#13707], [#13710])
 - **A clear after a service restart closes what the alert opened before it** ([#13586])
 - **Capture Down no longer fires for a session that works** ([#13426])
@@ -131,9 +144,14 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **Late CPU samples count in the hour they were measured** ([#13535], [#13645])
 - **A collector with a long interval keeps it across a restart** ([#13428], [#13427])
 - **Collection Health lists scheduled collectors with no run in 7 days** ([#13491], [#13585], [#13609])
+- **A stopped or failed run no longer leaves part of the databases as the newest snapshot** ([#14066], [#14060], [#14124])
+- **Lite runs its daily collectors when they are due** ([#14060], [#14072])
+- **Lite finishes its closing work on every way out** ([#14064], [#14088], [#14138])
+- **Lite deletes only the notification addresses its own database saved** ([#14137])
 - **Query Store history and its grid count the same intervals** ([#13341], [#13342], [#13437])
 - **Query Store trends and fleet summary count each interval once** ([#13108], [#13117], [#13458], [#13062])
 - **Query Store reads no longer fail when the store's connections are in use** ([#13070], [#13136], [#13139], [#13142])
+- **Lite counts every statement when Query Store reuses a query id** ([#14155])
 - **Query tags are kept when the store is slow** ([#13111])
 - **Stopping the service no longer logs false errors** ([#13049], [#13969])
 - **Query Store figures that SQL Server 2016 does not have** ([#13415])
@@ -164,6 +182,7 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **Lite keeps the picked databases when you open Active Queries** ([#13507], [#13508])
 - **Cancel during an actual plan run in Lite ends as cancelled** ([#13989])
 - **The Viewer's Overview page no longer says "all healthy" for servers it could not read** ([#13925], [#13994], [#13911])
+- **The Viewer no longer mixes two moments on one page** ([#14091], [#14125])
 - **Empty results give the right reason** ([#13185], [#13245], [#13254], [#13308], [#13447], [#13521], [#13694], [#13750], [#13756], [#13761], [#13055], [#13135])
 - **MCP answers state only what they read** ([#13734], [#13741], [#13742], [#13456], [#13898], [#13371])
 - **An analysis started as an MCP task no longer fails now and then** ([#13300])
@@ -181,7 +200,7 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **PostgreSQL blocking that was only a lock cycle** ([#13276], [#13278])
 - **Cloud events say what was not read** ([#13386], [#13326], [#13452], [#13524], [#13143])
 - **PostgreSQL waits** ([#13292], [#13296], [#13336], [#13410], [#13411], [#13412], [#13454], [#13893], [#13230])
-- **PostgreSQL figures after a failover or restart** ([#13421], [#13408], [#13294])
+- **PostgreSQL figures after a failover or restart** ([#13421], [#13408], [#13294], [#14103])
 - **PostgreSQL I/O latency follows the timing settings** ([#13450], [#13527], [#13574], [#13615])
 - **PostgreSQL index advice** ([#13286], [#13287], [#13298], [#13392], [#13643])
 - **PostgreSQL analysis of a past range reads that range** ([#13465], [#13466], [#13472], [#13641])
@@ -190,6 +209,7 @@ Full entries: [docs/changelog/3.17.md](docs/changelog/3.17.md)
 - **Cloud metric points that arrive late are stored** ([#13406], [#13409])
 - **PostgreSQL collectors that find nothing new stay healthy** ([#13259], [#13389], [#13390], [#13391])
 - **The Darling service keeps trying when one of its PostgreSQL files is in use at startup** ([#14080])
+- **The Darling scripts no longer wait without limit for the service to stop** ([#14080])
 - **Small screen fixes** ([#13646], [#13662], [#13706], [#13728], [#13751], [#13802], [#13834], [#13855], [#13856], [#13875], [#13879], [#13917], [#13957], [#13971], [#13998])
 
 ## [3.16.0] - 2026-12-24
@@ -10413,7 +10433,6 @@ Full entries: [docs/changelog/3.0.md](docs/changelog/3.0.md)
 [#13367]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13367
 [#13368]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13368
 [#13371]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13371
-[#13373]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13373
 [#13374]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13374
 [#13377]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13377
 [#13379]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13379
@@ -10731,12 +10750,43 @@ Full entries: [docs/changelog/3.0.md](docs/changelog/3.0.md)
 [#14009]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14009
 [#14010]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14010
 [#14013]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14013
+[#14014]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14014
 [#14022]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14022
 [#14023]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14023
 [#14024]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14024
 [#14028]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14028
 [#14030]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14030
+[#14039]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14039
+[#14040]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14040
 [#14041]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14041
 [#14044]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14044
 [#14046]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14046
+[#14048]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14048
+[#14060]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14060
+[#14064]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14064
+[#14066]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14066
+[#14072]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14072
 [#14080]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14080
+[#14085]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14085
+[#14086]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14086
+[#14088]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14088
+[#14089]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14089
+[#14090]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14090
+[#14091]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14091
+[#14102]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14102
+[#14103]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14103
+[#14104]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14104
+[#14110]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14110
+[#14114]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14114
+[#14120]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14120
+[#14124]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14124
+[#14125]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14125
+[#14126]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14126
+[#14133]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14133
+[#14137]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14137
+[#14138]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14138
+[#14146]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14146
+[#14148]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14148
+[#14155]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14155
+[#14156]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14156
+[#14161]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/14161
