@@ -131,7 +131,7 @@ $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($existing) {
     if ($existing.Status -ne 'Stopped') {
         Write-Host 'Stopping the service (a clean stop checkpoints the bundled store)...'
-        Stop-Service -Name $serviceName -Force
+        Stop-Service -Name $serviceName -Force -NoWait
         (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(6))
     }
 
@@ -409,7 +409,13 @@ if ($PurgeData) {
     }
     # The operator group goes with a purge that went ahead (#6953), after the grants above are removed. A purge that was not
     # confirmed leaves the store, so it leaves the group too.
-    if ($purgeDone) { Remove-DarlingOperatorGroup $operatorGroupName }
+    if ($purgeDone) {
+        Remove-DarlingOperatorGroup $operatorGroupName
+        if (-not $MsiUninstall) {
+            Write-Host ''
+            Write-Host "Left in place: this program folder and its darling.json. Any password or token written in darling.json is still there. Delete the folder yourself if you no longer need it."
+        }
+    }
 }
 elseif ($MsiUninstall) {
     Write-Host ''

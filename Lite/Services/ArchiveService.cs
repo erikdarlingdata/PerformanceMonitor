@@ -246,6 +246,7 @@ public class ArchiveService
                                           and rebuilt, so they are not kept.
          notification_routes            : user choice (#5750), PK route_id; the destinations are in Credential Manager,
                                           keyed by route id, so restoring the rows verbatim keeps them wired.
+         notification_route_key_leftovers : names of Credential Manager keys still to be deleted (#14137), PK key_name.
          investigation_requests / _request_alerts / _reports / _report_corrections / _journal / investigation_notes /
          agent_environment_profiles : Level 1 investigations (#5820). The requests are what the route limits count
                                           and the journal holds the once keys, so an empty pair would reopen and
@@ -258,6 +259,8 @@ public class ArchiveService
                                           catalog goes last and only after the sums tables it vouches for are back. The sums tables
                                           and their catalog (ObjectUsageDaySums.AllTables) are kept unless they pass
                                           ObjectUsageSumsResetShare of the reset point (#12526).
+         agent_identities / agent_permission_changes / agent_alert_marks : the user's marks, the grant changes with what was
+                                          announced, and when each standing alert went out (#14085).
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
        schema may order them differently, and a positional restore would swap values or fail. */
     internal static readonly string[] PreservedConfigTables =
@@ -273,6 +276,7 @@ public class ArchiveService
         "server_tags",
         "server_tag_map",
         "notification_routes",
+        "notification_route_key_leftovers",
         "query_tags",
         "query_tag_assignments",
         "query_tag_rules",
@@ -287,7 +291,10 @@ public class ArchiveService
         "investigation_report_corrections",
         "investigation_journal",
         "investigation_notes",
-        "agent_environment_profiles"
+        "agent_environment_profiles",
+        "agent_identities",
+        "agent_permission_changes",
+        "agent_alert_marks"
     ];
 
     /* The alert engine and the Alert History page write this table without the CollectionResetGate, so the reset exports it under the

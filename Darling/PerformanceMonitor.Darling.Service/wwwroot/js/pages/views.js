@@ -601,8 +601,10 @@ function savedServerScope(variables, fleet) {
   if (!wanted) return "All";
   const names = [];
   for (const want of wanted) {
-    const o = (fleet || []).find((x) => x.value === want || x.label === want);
-    if (o && !names.includes(o.value)) names.push(o.value);
+    /* A display name that two servers share is both of them. */
+    const stored = (fleet || []).filter((x) => x.value === want);
+    const found = stored.length ? stored : (fleet || []).filter((x) => x.name === want);
+    for (const o of found) if (!names.includes(o.value)) names.push(o.value);
   }
   return names.length ? names : "All";
 }
@@ -640,11 +642,17 @@ function panelFilterName(panels) {
   return name;
 }
 
-function panelFilterServer(panels, fleet) {
+/* Every fleet server the panels' one name fits: two when they share a display name. */
+function panelFilterServers(panels, fleet) {
   const name = panelFilterName(panels);
-  if (name === null) return null;
-  const o = (fleet || []).find((x) => String(x.value).toLowerCase() === name || String(x.label).toLowerCase() === name);
-  return o ? { value: o.value, label: o.label } : null;
+  if (name === null) return [];
+  return (fleet || []).filter((x) => String(x.value).toLowerCase() === name || String(x.name).toLowerCase() === name);
+}
+
+/* The one server the panels are set to, for the note. A name that two servers share is no single server. */
+function panelFilterServer(panels, fleet) {
+  const found = panelFilterServers(panels, fleet);
+  return found.length === 1 ? { value: found[0].value, label: found[0].label } : null;
 }
 
 /* #9960: whether the scope a saved view or notebook opens on is worked out from the fleet's server names, so its panels wait for the
@@ -657,16 +665,16 @@ function scopeNeedsFleet(id, variables, panels) {
   return !viewScopeMemory.has(String(id)) && savedServerNames(variables) !== null;
 }
 
-/* True while the scope is exactly the server the panels are set to, the one case their own filter and the scope agree. */
-function onPanelServer(state, panelServer) {
-  return !!panelServer && Array.isArray(state.server) && state.server.length === 1 && state.server[0] === panelServer.value;
+/* True while the scope is exactly the servers the panels are set to, the one case their own filter and the scope agree. */
+function onPanelServers(state, panelServers) {
+  return Array.isArray(state.server) && state.server.length === panelServers.length && panelServers.every((s) => state.server.includes(s.value));
 }
 
 /* A panel as it runs under the picked scope. Choosing a server other than the one the panels are set to (or "All servers")
    REPLACES that setting for every panel: the panel's server filter is dropped so the scope decides, rather than the two
    being ANDed into an empty panel. Any other panel, and any scope that still matches, runs as saved. */
-function panelUnderScope(p, state, panelServer) {
-  if (!panelServer || onPanelServer(state, panelServer) || !p || typeof p !== "object" || p.source == null) return p;
+function panelUnderScope(p, state, panelServers) {
+  if (!panelServers.length || onPanelServers(state, panelServers) || !p || typeof p !== "object" || p.source == null) return p;
   const kept = (Array.isArray(p.filters) ? p.filters : []).filter((f) => !serverEqFilters({ filters: [f] }).length);
   return { ...p, filters: kept };
 }
@@ -675,7 +683,7 @@ function panelUnderScope(p, state, panelServer) {
    scope. A scope the view's own server variable chose is the view's setting, and the note says so. */
 function panelServerNote(state, panelServer) {
   if (!panelServer) return "";
-  if (onPanelServer(state, panelServer)) {
+  if (onPanelServers(state, [panelServer])) {
     return "This view sets its server: every panel is set to " + panelServer.label + ". Pick another server, or All servers, to replace that for every panel.";
   }
   if (state.picked) return "Showing your pick instead of " + panelServer.label + ", the server this view's panels are set to.";
@@ -686,7 +694,7 @@ function panelServerNote(state, panelServer) {
     : "Showing the server this view's own setting names instead of " + panelServer.label + ", the server this view's panels are set to.";
 }
 
-function seedState(id, defaultHours, variables, fleet, panelServer) {
+function seedState(id, defaultHours, variables, fleet, panelServers) {
   const cached = viewScopeMemory.get(String(id));
   if (cached) {
     return { server: cached.server, hours: cached.hours, values: { ...cached.values }, picked: cached.picked === true };
@@ -695,7 +703,7 @@ function seedState(id, defaultHours, variables, fleet, panelServer) {
   /* An explicit server variable decides first, "All" included: the panels' server seeds the scope only when the view has no
      server variable at all. */
   const hasServerVariable = (variables || []).some((v) => v && v.dimension === "server");
-  if (state.server === "All" && panelServer && !hasServerVariable) state.server = [panelServer.value];
+  if (state.server === "All" && panelServers.length && !hasServerVariable) state.server = panelServers.map((s) => s.value);
   for (const v of variables) {
     if (v.dimension !== "server" && v.default) state.values[v.name] = v.default;
   }
@@ -788,8 +796,10 @@ export async function renderView(main, id, opts) {
   const defaultHours = def.range && typeof def.range.hours === "number" ? def.range.hours : 24;
   const hasComposed = panels.some((p) => p && p.source != null);
 
-  const panelServer = panelFilterServer(panels.filter((p) => p && p.source != null), fleet);
-  const state = seedState(id, defaultHours, variables, fleet, panelServer);
+  const composedPanels = panels.filter((p) => p && p.source != null);
+  const panelServer = panelFilterServer(composedPanels, fleet);
+  const panelServers = panelFilterServers(composedPanels, fleet);
+  const state = seedState(id, defaultHours, variables, fleet, panelServers);
   const scopeNote = panelServer && hasComposed ? el("div", { class: "meta view-scope-note", text: panelServerNote(state, panelServer) }) : null;
 
   function currentScope() {
@@ -812,7 +822,7 @@ export async function renderView(main, id, opts) {
     if (scopeNote) scopeNote.textContent = panelServerNote(state, panelServer);
     if (panelRender) panelRender.end();
     const render = (panelRender = newPanelRender(ourHash));
-    return panels.map((p, i) => panelOrError(panelUnderScope(p, state, panelServer), readSet, sourceSet, currentScope(), undefined, i, render.gate));
+    return panels.map((p, i) => panelOrError(panelUnderScope(p, state, panelServers), readSet, sourceSet, currentScope(), undefined, i, render.gate));
   }
   function renderGrid() {
     mount(gridBox, buildGrid());
@@ -974,9 +984,11 @@ export async function renderNotebookDoc(main, opts) {
     const fleet = pickerFleet(fleetRes, needsFleet, opts.hold);
     const defaultHours = def.range && typeof def.range.hours === "number" ? def.range.hours : 24;
     const hasPanels = cells.some((c) => c && c.type === "panel" && c.source != null);
-    const panelServer = panelFilterServer(cells.filter((c) => c && c.type === "panel"), fleet);
-    const state = seedState(opts.view.id, defaultHours, variables, fleet, panelServer);
-    cellUnderScope = (cell) => (cell && cell.type === "panel" ? panelUnderScope(cell, state, panelServer) : cell);
+    const panelCells = cells.filter((c) => c && c.type === "panel");
+    const panelServer = panelFilterServer(panelCells, fleet);
+    const panelServers = panelFilterServers(panelCells, fleet);
+    const state = seedState(opts.view.id, defaultHours, variables, fleet, panelServers);
+    cellUnderScope = (cell) => (cell && cell.type === "panel" ? panelUnderScope(cell, state, panelServers) : cell);
     if (panelServer && hasPanels) {
       scopeNote = el("div", { class: "meta view-scope-note", text: panelServerNote(state, panelServer) });
       refreshScopeNote = () => { scopeNote.textContent = panelServerNote(state, panelServer); };
@@ -1267,12 +1279,12 @@ function backToViews() {
   return el("a", { href: storeHash("#/views"), text: "← Views" });
 }
 
-/* Fleet server options for the scope picker (value = stored server_name, label = display name). */
+/* Fleet server options for the scope picker (value = stored server_name, label = display name, with the address when two share it). */
 function fleetOptions(fleetRes) {
   if (!fleetRes || fleetRes.kind !== "data" || !fleetRes.data) return [];
-  return orderServers(fleetRes.data.cards || [])
-    .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name }))
-    .filter((o) => o.value);
+  return distinctLabels(orderServers(fleetRes.data.cards || [])
+    .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name, name: c.display_name }))
+    .filter((o) => o.value));
 }
 
 /* The servers the last roll-up listed, kept so a poll over a page that drew its picker without waiting for the roll-up (#9960) keeps the

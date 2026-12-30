@@ -200,8 +200,7 @@ VALUES ($1,$2,$3,$4,$5,'SalesDb',$6,0,$7,0,$8,'X','SELECT 1','UPDATE t SET c = 1
         if (await LiveTimescaleProbe.TryEnableAsync(connectionString, ct))
         {
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-            await stop.ExecuteNonQueryAsync(ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
     }
 

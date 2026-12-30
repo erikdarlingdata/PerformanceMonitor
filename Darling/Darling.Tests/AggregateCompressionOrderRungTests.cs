@@ -66,7 +66,7 @@ WHERE ca.view_schema = 'collect'
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct);
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
             var fresh = (string?)await ScalarAsync(connection, OrderSql, ct);
             Assert.Equal("query_hash ASC, bucket DESC", fresh);

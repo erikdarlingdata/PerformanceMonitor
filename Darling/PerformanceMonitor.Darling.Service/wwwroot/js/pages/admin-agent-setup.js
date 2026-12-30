@@ -21,7 +21,7 @@
    Self-contained: admin.js hands this file its helpers. */
 
 import { VIZ } from "../panels.js";
-import { el, mount, showRefusal, errorStrip, emptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, disclosure, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { el, mount, titleFromPick, showRefusal, errorStrip, emptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, disclosure, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
 import { overLimit, limitLine } from "../investigation-writes.js";
 
 export const AGENT_LEVEL_CHOICES = [
@@ -285,7 +285,7 @@ function routeForm(options) {
   const select = (name, choices, value) => {
     const c = el("select", { class: "tag-input", "data-field": name }, choices.map((o) => el("option", { value: o.value, text: o.label })));
     c.value = value;
-    return c;
+    return titleFromPick(c);
   };
   const scopeOptions = scopeChoices("All servers", options.servers, options.tags, [entries.scope]);
   const controls = {
@@ -509,6 +509,7 @@ function profileForm(profiles, fleet, maxLength, ctx) {
     [profileScope].concat(profiles.map((p) => (p.scope_server_id != null ? "s" + p.scope_server_id : p.scope_tag_id != null ? "t" + p.scope_tag_id : ""))));
   const scope = el("select", { class: "tag-input", "data-field": "profile-scope" }, choices.map((o) => el("option", { value: o.value, text: o.label })));
   scope.value = profileScope;
+  titleFromPick(scope);
   const textBox = el("textarea", { class: "tag-input", rows: "8", "data-field": "profile-text" });
   const limit = limitLine(textBox, maxLength);
   const profileOf = (value) => {

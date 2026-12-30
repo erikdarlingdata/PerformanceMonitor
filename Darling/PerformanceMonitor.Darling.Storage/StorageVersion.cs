@@ -17,5 +17,5 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class StorageVersion
 {
-    public const int SchemaVersion = QueryStatsTopLists.Version;
+    public const int SchemaVersion = AgentActivityTable.Version;
 }

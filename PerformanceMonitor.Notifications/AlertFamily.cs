@@ -110,6 +110,11 @@ public static class AlertFamily
         ["Severe Error"] = Performance,
         /* #1119: a report server execution that failed is for whoever owns the reports, on a channel of its own if the consumer routes on the metric. */
         ["Report Failure"] = Performance,
+        /* #14039: what an agent's login can do on a monitored server is for that server's owner. */
+        ["Agent Permission Escalation"] = Performance,
+        ["Agent Administrative Grant"] = Performance,
+        ["Agent Identity Changed"] = Performance,
+        ["Agent Activity Capture Stopped"] = Performance,
 
         /* ---- performance: the PostgreSQL-only alerts ---- */
         ["PostgreSQL Wraparound Risk"] = Performance,

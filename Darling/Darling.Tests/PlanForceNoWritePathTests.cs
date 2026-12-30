@@ -176,6 +176,11 @@ public sealed class PlanForceNoWritePathTests
 
         Assert.Equal(new[]
         {
+            /* #14039: the agent identity tools read and write config.agent_identities, which only the store owner can do. */
+            nameof(DarlingMcpAgentIdentityTools) + "." + nameof(DarlingMcpAgentIdentityTools.ListAgentIdentities),
+            nameof(DarlingMcpAgentIdentityTools) + "." + nameof(DarlingMcpAgentIdentityTools.MarkAgentIdentity),
+            nameof(DarlingMcpAgentIdentityTools) + "." + nameof(DarlingMcpAgentIdentityTools.SuggestAgentIdentities),
+            nameof(DarlingMcpAgentIdentityTools) + "." + nameof(DarlingMcpAgentIdentityTools.UnmarkAgentIdentity),
             /* #6394: a new webhook signing key is sealed for the destination's stored sealed generic URL, which the mcp role cannot read, so the tool reads that URL as the store owner. */
             /* #9641: the three alert source writes create, change and drop a database login, which the mcp role cannot do, so they run on the owner source, behind mcp.allowWrites and mcp.allowServerAdmin. */
             nameof(DarlingMcpAlertSourceTools) + "." + nameof(DarlingMcpAlertSourceTools.AddAlertSource),

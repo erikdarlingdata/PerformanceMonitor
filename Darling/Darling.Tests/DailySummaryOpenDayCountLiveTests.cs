@@ -163,7 +163,7 @@ public sealed class DailySummaryOpenDayCountLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The live #11784 tests need TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         await ExecuteAsync(connection, $"""

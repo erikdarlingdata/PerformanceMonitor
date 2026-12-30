@@ -309,7 +309,7 @@ public sealed class OffGridWidthFirstWriteLiveTests
             Assert.SkipWhen(!timescaleEnabled, "The live #10634 tests need TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             return connection;
         }

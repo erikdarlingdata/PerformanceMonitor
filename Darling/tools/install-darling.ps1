@@ -2862,7 +2862,7 @@ if ($MsiPhase) {
 elseif ($existing) {
     Write-Host "Service already exists - upgrading its binPath in place (config, store data, and credentials untouched)."
     if ($existing.Status -ne 'Stopped') {
-        Stop-Service -Name $serviceName -Force
+        Stop-Service -Name $serviceName -Force -NoWait
         (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(6))
     }
 

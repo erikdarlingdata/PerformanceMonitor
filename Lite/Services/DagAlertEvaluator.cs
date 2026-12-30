@@ -40,6 +40,7 @@ public sealed class DagAlertEvaluator
     private readonly HashSet<string> _activeNotHealthy = new(StringComparer.Ordinal);
     private readonly HashSet<string> _activeLag = new(StringComparer.Ordinal);
     private readonly FailedSendRetryTracker _retries = new();
+    private readonly OpenAlertServers _openAlertServers = new();
     private readonly Func<DateTime> _utcNow;
 
     public DagAlertEvaluator(Func<DateTime>? utcNow = null)
@@ -55,7 +56,8 @@ public sealed class DagAlertEvaluator
         IReadOnlyList<DagLinkReading> links,
         TimeSpan? disconnectRefire,
         TimeSpan? stateRefire,
-        DateTime? snapshotUtc = null)
+        DateTime? snapshotUtc = null,
+        string serverName = "")
     {
         var alerts = new List<AgAlert>();
         if (links is null)
@@ -90,7 +92,7 @@ public sealed class DagAlertEvaluator
                             "CONNECTED",
                             DagAlertPolicy.DisconnectDetail(link, DagAlertPolicy.DisconnectOpening(link, still, minutes)),
                             IsResolution: false,
-                            Context: Context(link.DagName, link.MemberAgName),
+                            Context: Context(serverId, DagAlertPolicy.LinkDisconnectedMetric, link.DagName, link.MemberAgName),
                             RefireStampKey: key,
                             RetryKey: retryKey)
                         { MarkedActive = markedActive });
@@ -102,10 +104,10 @@ public sealed class DagAlertEvaluator
                     _retries.Clear(RetryKey(DagAlertPolicy.LinkDisconnectedMetric, key));
                     if (_activeDisconnected.Remove(key))
                     {
-                        alerts.Add(new AgAlert(
+                        alerts.AddRange(Recoveries(
+                            DagAlertPolicy.LinkDisconnectedMetric, key, serverId, serverName, link.DagName, link.MemberAgName,
                             DagAlertPolicy.LinkReconnectedMetric, link.ConnectedStateDesc!, "CONNECTED",
-                            DagAlertPolicy.ReconnectedDetail(link.DagName, link.MemberAgName), IsResolution: true,
-                            Context: Context(link.DagName, link.MemberAgName)));
+                            DagAlertPolicy.ReconnectedDetail(link.DagName, link.MemberAgName)));
                     }
                 }
             }
@@ -124,7 +126,7 @@ public sealed class DagAlertEvaluator
                         "HEALTHY",
                         DagAlertPolicy.NotHealthyDetail(link, decision == ConnectionAlertDecision.StillDown, Minutes(stateRefire)),
                         IsResolution: false,
-                        Context: Context(link.DagName, link.MemberAgName),
+                        Context: Context(serverId, DagAlertPolicy.LinkNotHealthyMetric, link.DagName, link.MemberAgName),
                         RefireStampKey: key,
                         RetryKey: retryKey)
                     { MarkedActive = markedActive });
@@ -136,15 +138,15 @@ public sealed class DagAlertEvaluator
                 _retries.Clear(RetryKey(DagAlertPolicy.LinkNotHealthyMetric, key));
                 if (_activeNotHealthy.Remove(key))
                 {
-                    alerts.Add(new AgAlert(
+                    alerts.AddRange(Recoveries(
+                        DagAlertPolicy.LinkNotHealthyMetric, key, serverId, serverName, link.DagName, link.MemberAgName,
                         DagAlertPolicy.LinkHealthyMetric, "HEALTHY", "HEALTHY",
-                        DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName), IsResolution: true,
-                        Context: Context(link.DagName, link.MemberAgName)));
+                        DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName)));
                 }
             }
         }
 
-        return Stamp(alerts, serverId);
+        return Stamp(alerts, serverId, serverName);
     }
 
     /// <summary>The database grain: "Distributed AG Lag" for the worst database of each link, against <paramref name="lagThresholdSeconds"/>
@@ -154,7 +156,8 @@ public sealed class DagAlertEvaluator
         IReadOnlyList<DagLagReading> databases,
         int lagThresholdSeconds,
         TimeSpan? stateRefire,
-        DateTime? snapshotUtc = null)
+        DateTime? snapshotUtc = null,
+        string serverName = "")
     {
         var alerts = new List<AgAlert>();
         if (databases is null)
@@ -187,7 +190,7 @@ public sealed class DagAlertEvaluator
                         "caught up",
                         DagAlertPolicy.LagDetail(reason, decision == ConnectionAlertDecision.StillDown, Minutes(stateRefire)),
                         IsResolution: false,
-                        Context: Context(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)),
+                        Context: Context(serverId, DagAlertPolicy.LagMetric, first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)),
                         RefireStampKey: key,
                         RetryKey: retryKey)
                     { MarkedActive = markedActive });
@@ -199,15 +202,15 @@ public sealed class DagAlertEvaluator
                 _retries.Clear(RetryKey(DagAlertPolicy.LagMetric, key));
                 if (_activeLag.Remove(key))
                 {
-                    alerts.Add(new AgAlert(
+                    alerts.AddRange(Recoveries(
+                        DagAlertPolicy.LagMetric, key, serverId, serverName, first.DagName, first.MemberAgName,
                         DagAlertPolicy.LagRecoveredMetric, "caught up", "caught up",
-                        DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName) + ".", IsResolution: true,
-                        Context: Context(first.DagName, first.MemberAgName)));
+                        DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName) + "."));
                 }
             }
         }
 
-        return Stamp(alerts, serverId);
+        return Stamp(alerts, serverId, serverName);
     }
 
     /// <summary>Records a send's answer, the way <see cref="AgAlertEvaluator.NoteSent"/> does (#2426, #4795). The re-fire window of a
@@ -217,6 +220,11 @@ public sealed class DagAlertEvaluator
     /// alert is held back until its retry is due. Resolution notices carry no stamp key and are not retried.</summary>
     public void NoteSent(AgAlert alert, AlertDelivery? delivery, TimeSpan cap)
     {
+        if (!alert.IsResolution && alert.RefireStampKey is string open)
+        {
+            _openAlertServers.Fired(alert.MetricName, open, alert.ServerId, alert.ServerName);
+        }
+
         if (alert.RetryKey is string retryKey && _retries.Record(retryKey, delivery, _utcNow(), cap))
         {
             return;
@@ -302,6 +310,7 @@ public sealed class DagAlertEvaluator
         }
 
         _retries.Clear(RetryKey(metric, from));
+        _openAlertServers.Move(metric, from, to);
     }
 
     private ConnectionAlertDecision Decide(
@@ -377,7 +386,8 @@ public sealed class DagAlertEvaluator
 
     private static string RetryKey(string metric, string key) => key + DagAlertPolicy.KeySeparator + metric;
 
-    private static AlertContext Context(string dagName, string memberAgName, params (string, string)[] extras)
+    private static AlertContext Context(
+        int serverId, string metric, string dagName, string memberAgName, params (string, string)[] extras)
     {
         var fields = new List<(string, string)>
         {
@@ -387,14 +397,27 @@ public sealed class DagAlertEvaluator
         fields.AddRange(extras);
         var context = new AlertContext();
         context.Details.Add(new AlertDetailItem { Heading = dagName, Fields = fields });
-        return context;
+        return AgAlertEvaluator.Keyed(context, serverId, metric, AgAlertContexts.LinkSubject(dagName, memberAgName));
     }
 
-    private static List<AgAlert> Stamp(List<AgAlert> alerts, int serverId)
+    /// <summary>One recovery for every server the link's alert went out under (#14114).</summary>
+    private IEnumerable<AgAlert> Recoveries(
+        string firedMetric, string key, int serverId, string serverName, string dagName, string memberAgName,
+        string metric, string currentValue, string thresholdValue, string detail) =>
+        _openAlertServers.Take(firedMetric, key, serverId, serverName).Select(fired => new AgAlert(
+            metric, currentValue, thresholdValue, detail, IsResolution: true,
+            Context: Context(fired.ServerId, metric, dagName, memberAgName))
+        { ServerId = fired.ServerId, ServerName = fired.ServerName });
+
+    /// <summary>Names the judging server on its alerts. A recovery already names the server its alert went out under.</summary>
+    private static List<AgAlert> Stamp(List<AgAlert> alerts, int serverId, string serverName)
     {
         for (var i = 0; i < alerts.Count; i++)
         {
-            alerts[i] = alerts[i] with { ServerId = serverId };
+            if (!alerts[i].IsResolution)
+            {
+                alerts[i] = alerts[i] with { ServerId = serverId, ServerName = serverName };
+            }
         }
 
         return alerts;

@@ -1,0 +1,122 @@
+<UserControl x:Class="PerformanceMonitor.Darling.Viewer.AgentIdentitiesTab"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- #14040: what each marked agent identity holds, the grants that appeared or vanished, the three agent alerts, and what each login ran (#14086). It changes nothing. -->
+    <Grid Margin="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
+            <TextBlock Text="Server" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <ComboBox x:Name="ServerPicker" Width="220" SelectionChanged="ServerPicker_SelectionChanged"
+                      AutomationProperties.Name="Server">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding ServerName}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ServerName}"/>
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
+            <TextBlock x:Name="CutText" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+        </StackPanel>
+        <!-- #14135: below MinHeight the lists scroll as one. The Grid takes the viewport's height, so its star rows bound the
+             DataGrids and they keep virtualizing. -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                      PreviewMouseWheel="ListsScroll_PreviewMouseWheel">
+            <Grid MinHeight="1000" Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="1.5*"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="2*"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="1.5*"/>
+                </Grid.RowDefinitions>
+                <TextBlock Grid.Row="0" Text="Identities" FontWeight="Bold" Margin="0,0,0,4"/>
+                <DataGrid Grid.Row="1" x:Name="IdentitiesGrid" Style="{DynamicResource DarkGrid}" IsReadOnly="True" AutomationProperties.Name="Agent identities">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
+                        <DataGridTextColumn Header="Identity" Binding="{Binding Identity}" Width="150"/>
+                        <DataGridTextColumn Header="Identity ID" Binding="{Binding IdentityId}" Width="90"/>
+                        <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="130"/>
+                        <DataGridTextColumn Header="Scope" Binding="{Binding Scope}" Width="100"/>
+                        <DataGridTextColumn Header="State" Binding="{Binding State}" Width="130"/>
+                        <DataGridTextColumn Header="Captured" Binding="{Binding CapturedDisplay}" Width="160" SortMemberPath="CapturedAtUtc"/>
+                        <DataGridTextColumn Header="Grants" Binding="{Binding Grants}" Width="70"/>
+                        <DataGridTextColumn Header="Administrative" Binding="{Binding Administrative}" Width="*"/>
+                        <DataGridTextColumn Header="Could not read" Binding="{Binding Unread}" Width="*"/>
+                        <DataGridTextColumn Header="Note" Binding="{Binding Note}" Width="*"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+                <TextBlock Grid.Row="2" Text="Current Grants" FontWeight="Bold" Margin="0,8,0,4"/>
+                <DataGrid Grid.Row="3" x:Name="GrantsGrid" Style="{DynamicResource DarkGrid}" IsReadOnly="True" AutomationProperties.Name="Current grants">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
+                        <DataGridTextColumn Header="Identity" Binding="{Binding Identity}" Width="150"/>
+                        <DataGridTextColumn Header="Identity ID" Binding="{Binding IdentityId}" Width="90"/>
+                        <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="140"/>
+                        <DataGridTextColumn Header="Grant" Binding="{Binding Grant}" Width="*"/>
+                        <DataGridTextColumn Header="Administrative" Binding="{Binding Administrative}" Width="110"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+                <TextBlock Grid.Row="4" Text="Changes in the Last 30 Days" FontWeight="Bold" Margin="0,8,0,4"/>
+                <DataGrid Grid.Row="5" x:Name="ChangesGrid" Style="{DynamicResource DarkGrid}" IsReadOnly="True" AutomationProperties.Name="Grant changes">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Seen" Binding="{Binding SeenDisplay}" Width="140" SortMemberPath="SeenAtUtc"/>
+                        <DataGridTextColumn Header="Previous capture" Binding="{Binding PreviousDisplay}" Width="140" SortMemberPath="PreviousAtUtc"/>
+                        <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
+                        <DataGridTextColumn Header="Identity" Binding="{Binding Identity}" Width="150"/>
+                        <DataGridTextColumn Header="Identity ID" Binding="{Binding IdentityId}" Width="90"/>
+                        <DataGridTextColumn Header="Change" Binding="{Binding Change}" Width="90"/>
+                        <DataGridTextColumn Header="Grant" Binding="{Binding Grant}" Width="*" MinWidth="220">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                    <Setter Property="ToolTip" Value="{Binding Grant}"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Header="Administrative" Binding="{Binding Administrative}" Width="110"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+                <TextBlock Grid.Row="6" Text="Alerts in the Last 30 Days, Without Dismissed Ones" FontWeight="Bold" Margin="0,8,0,4"/>
+                <DataGrid Grid.Row="7" x:Name="AlertsGrid" Style="{DynamicResource DarkGrid}" IsReadOnly="True" AutomationProperties.Name="Agent identity alerts">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="When" Binding="{Binding WhenDisplay}" Width="160" SortMemberPath="AlertAtUtc"/>
+                        <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
+                        <DataGridTextColumn Header="Alert" Binding="{Binding Alert}" Width="200"/>
+                        <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="*"/>
+                        <DataGridTextColumn Header="Delivery" Binding="{Binding Delivery}" Width="80"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+                <TextBlock Grid.Row="8" Text="Activity in the Last 7 Days" FontWeight="Bold" Margin="0,8,0,4"/>
+                <DataGrid Grid.Row="9" x:Name="ActivityGrid" Style="{DynamicResource DarkGrid}" IsReadOnly="True" AutomationProperties.Name="Agent activity">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Time" Binding="{Binding WhenDisplay}" Width="160" SortMemberPath="EventAtUtc"/>
+                        <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="130"/>
+                        <DataGridTextColumn Header="Identity" Binding="{Binding Identity}" Width="150"/>
+                        <DataGridTextColumn Header="Identity ID" Binding="{Binding IdentityId}" Width="90"/>
+                        <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="140"/>
+                        <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="70"/>
+                        <DataGridTextColumn Header="Application" Binding="{Binding Application}" Width="150"/>
+                        <DataGridTextColumn Header="Request tag" Binding="{Binding RequestTag}" Width="100"/>
+                        <DataGridTextColumn Header="Duration (ms)" Binding="{Binding DurationMs, StringFormat=N1}" Width="110"/>
+                        <DataGridTextColumn Header="Rows" Binding="{Binding Rows, StringFormat=N0}" Width="80"/>
+                        <DataGridTextColumn Header="Text" Binding="{Binding TextLine}" Width="*" SortMemberPath="Text">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                    <Setter Property="ToolTip" Value="{Binding Text}"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+            </Grid>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

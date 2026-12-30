@@ -120,6 +120,34 @@ public sealed partial class DarlingCollectorRunner
             return 0;
         }
 
+        /* #14039: only the identities whose grant set changed, or whose newest capture is a day old, are stored. Their change rows
+           join the COPY's transaction. */
+        if ((object)rows is List<AgentPermissionSnapshotsCollector.Row> grantRows)
+        {
+            var batch = await AgentPermissionGate.PrepareAsync(
+                pgConnection, server.ServerId, server.StorageName, grantRows, collectionTime, CommandTimeoutSeconds, cancellationToken);
+            if (batch.Rows.Count == 0)
+            {
+                return 0;
+            }
+
+            rows = (List<TRow>)(object)batch.Rows;
+            context.StoreTransactionWrite = batch.WriteChangesAsync;
+        }
+
+        /* #14086: a mark that moves between two registrations of one instance leaves both with unread events of it. */
+        using var activityWrite = (object)rows is List<AgentActivityCollector.Row> ? await EnterAgentActivityWriteAsync(context, cancellationToken) : null;
+        if ((object)rows is List<AgentActivityCollector.Row> activityRows)
+        {
+            activityRows = await DropAgentActivityOfSiblingsAsync(pgConnection, activityRows, server.ServerId, context, cancellationToken);
+            if (activityRows.Count == 0)
+            {
+                return 0;
+            }
+
+            rows = (List<TRow>)(object)activityRows;
+        }
+
         /* #12116: the pg_cron job list is stored, with one marker row that says a list was taken, when it differs from the newest
            stored list or that list is an hour old or more. Run rows always pass. An empty read reaches here too, so a list that
            became empty stores its marker alone. Before the #3099 retry loop, so a re-attempt reuses the decision. */
@@ -622,7 +650,7 @@ public sealed partial class DarlingCollectorRunner
                text and plans, so the ledger term adds no transaction, but it keeps the ledger upsert from being left without the
                transaction its atomicity with the COPY needs. server_properties diverts nothing, so its term opens one for the stamp,
                which runs behind its own savepoint and never fails the batch. */
-            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch || hostFactsBatch || sizeObjectiveBatch
+            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch || hostFactsBatch || sizeObjectiveBatch || context.StoreTransactionWrite is not null
                 ? await pgConnection.BeginTransactionAsync(cancellationToken)
                 : null;
 
@@ -1398,29 +1426,37 @@ public sealed partial class DarlingCollectorRunner
     public async Task<Dictionary<string, string>> GetCollectorStateAsync(
         int serverId, string collectorName, CancellationToken cancellationToken)
     {
-        var state = new Dictionary<string, string>(StringComparer.Ordinal);
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(collectorName), cancellationToken);
-            using var command = new NpgsqlCommand(
-                "SELECT state_key, state_value FROM collector_state WHERE server_id = $1 AND collector_name = $2", connection);
-            command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(collectorName);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                if (!reader.IsDBNull(1))
-                {
-                    state[reader.GetString(0)] = reader.GetString(1);
-                }
-            }
+            return await ReadCollectorStateAsync(serverId, collectorName, cancellationToken);
         }
         catch (Exception ex)
         {
             /* Fail toward "no state" — the definition's conservative path, never a wrong-but-plausible one. */
             _logger?.LogDebug(ex, "Reading collector state for {Collector} failed; using the no-state path", collectorName);
+            return new Dictionary<string, string>(StringComparer.Ordinal);
         }
+    }
+
+    /// <summary>The same state, for a caller that must not take a store error for "no state" (#14134). It throws instead.</summary>
+    internal async Task<Dictionary<string, string>> ReadCollectorStateAsync(int serverId, string collectorName, CancellationToken cancellationToken)
+    {
+        var state = new Dictionary<string, string>(StringComparer.Ordinal);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(collectorName), cancellationToken);
+        using var command = new NpgsqlCommand(
+            "SELECT state_key, state_value FROM collector_state WHERE server_id = $1 AND collector_name = $2", connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(collectorName);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (!reader.IsDBNull(1))
+            {
+                state[reader.GetString(0)] = reader.GetString(1);
+            }
+        }
+
         return state;
     }
 }

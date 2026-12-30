@@ -30,7 +30,7 @@ public partial class RemoteCollectorService
     /// <summary>Replaces the Azure per-database list lookup. Null in production.</summary>
     internal Func<ServerConnection, CancellationToken, Task<List<string>>>? AzureDatabaseListOverrideForTests { get; set; }
 
-    /// <summary>Throws from directly before a database's store write, inside the loop's try. Null in production.</summary>
+    /// <summary>Throws from directly before a database's store write, on both per-database paths. Null in production.</summary>
     internal Action<string>? PerDatabaseWriteFaultForTests { get; set; }
 
     /* #13667: each database's last session rows, for a pass that did not read every database. */
@@ -102,9 +102,25 @@ public partial class RemoteCollectorService
         }
     }
 
+    /// <summary>The <c>collection_log</c> status of a run the app's close cut off. It is history only, never a last run (#14060).</summary>
+    internal const string CancelledStatus = "CANCELLED";
+
     /// <summary>
-    /// Runs a shared collector definition (PerformanceMonitor.Collectors) against one server. The SQL phase and the storage
-    /// phase (appender write with the standard prefix columns) are timed separately (#1180).
+    /// #14060: the snapshots that are stored database by database and read as the server's newest stamp.
+    /// </summary>
+    private static readonly HashSet<string> s_wholeServerSnapshots = new(StringComparer.Ordinal)
+    {
+        IndexObjectStatsCollector.Instance.Name,
+        DatabaseScopedConfigCollector.Instance.Name,
+        QueryStoreHealthCollector.Instance.Name,
+        DatabaseSizeStatsCollector.Instance.Name,
+        PvsStatsCollector.Instance.Name,
+    };
+
+    /// <summary>
+    /// Runs a shared collector definition (PerformanceMonitor.Collectors) against one server. A stop or a failure part way through
+    /// one of <see cref="s_wholeServerSnapshots"/> removes the databases it had stored, so the snapshot before it stays the newest
+    /// (#14060, #14124).
     /// </summary>
     internal async Task<int> RunCollectorDefinitionAsync<TRow>(
         ICollectorDefinition<TRow> definition,
@@ -118,7 +134,53 @@ public partial class RemoteCollectorService
            store two different snapshots under one collection_time, making "the newest reading" ambiguous
            for every reader downstream. Darling's twin is DarlingCollectorRunner.RunAsync. */
         var collectionTime = CollectionTimeClock.NextStrictlyAfter(serverId, definition.Name, DateTime.UtcNow);
+        try
+        {
+            return await RunCollectorDefinitionAtAsync(definition, server, serverId, collectionTime, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && s_wholeServerSnapshots.Contains(definition.Name))
+        {
+            await RemovePartialSnapshotAsync(definition, serverId, collectionTime);
+            throw;
+        }
+    }
 
+    /// <summary>
+    /// Deletes what a stopped or failed run stored under its stamp. It runs before the run's <c>collection_log</c> row is written, so the object
+    /// usage chain has not read the rows. A failure is logged and leaves them.
+    /// </summary>
+    private async Task RemovePartialSnapshotAsync(ICollectorSchemaInfo definition, int serverId, DateTime collectionTime)
+    {
+        try
+        {
+            /* No token: the run's own may be cancelled. The read lock is the one the log row takes next. */
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"DELETE FROM {definition.TargetTable} WHERE server_id = $1 AND {definition.PrefixTimeColumnName} = $2";
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = collectionTime });
+            await command.ExecuteNonQueryAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("Collector", $"The part a stopped or failed {definition.Name} run stored could not be removed, so its newest snapshot misses databases until the next run: {ex.Message}");
+            _duckDb.ReportFailure(ex);
+        }
+    }
+
+    /// <summary>
+    /// One run under its stamp. The SQL phase and the storage phase (appender write with the standard prefix columns) are timed
+    /// separately (#1180).
+    /// </summary>
+    private async Task<int> RunCollectorDefinitionAtAsync<TRow>(
+        ICollectorDefinition<TRow> definition,
+        ServerConnection server,
+        int serverId,
+        DateTime collectionTime,
+        CancellationToken cancellationToken)
+    {
         /* #12648: a Query Store run writes one batch per database under one stamp. Its stamp is in flight from here to every exit of
            this method, so a read bounded by the newest stamp leaves it out until the last batch has landed. */
         using var inFlight = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
@@ -302,6 +364,11 @@ public partial class RemoteCollectorService
             SnapshotPlanCache = _snapshotPlanCache,
         };
 
+        if (definition is AgentPermissionSnapshotsCollector)
+        {
+            context.AgentIdentities = await new PerformanceMonitorLite.Database.AgentIdentityStore(_duckDb).ReadForServerAsync(serverId);
+        }
+
         /* Two accumulators, not one contiguous read-then-write pair: the enumeration and Azure paths now
            FLUSH each database's rows before reading the next (#1556), so SQL and storage slices interleave.
            The telemetry slot's SqlMs / StorageMs stay the #1180 fetch/store split — now sums of
@@ -455,6 +522,7 @@ public partial class RemoteCollectorService
                    timed region; sliceFolded means the straight path already added it. Mirrors Darling. */
                 Stopwatch? sqlSlice = null;
                 var sliceFolded = false;
+                var writingBatch = false;
                 try
                 {
                     /* The authoritative database_name for XE rows read on this path — see
@@ -651,8 +719,10 @@ public partial class RemoteCollectorService
                     else if (batch.Count > 0)
                     {
                         var storageSlice = Stopwatch.StartNew();
+                        writingBatch = true;
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
                         rowsWritten += WriteBatch(duckConnection, definition, batch, serverId, context.ServerName, collectionTime, context);
+                        writingBatch = false;
                         dbStorageMs = storageSlice.ElapsedMilliseconds;
                         storageMs += dbStorageMs;
                     }
@@ -721,6 +791,13 @@ public partial class RemoteCollectorService
                        from its server and then fail to store. The run ends here and closes its connection, which
                        the reopen waits for, and RunCollectorAsync reports the error. Ahead of the budget arm for
                        the same reason as the OOM arm above. */
+                    throw;
+                }
+                catch (Exception) when (writingBatch && !cancellationToken.IsCancellationRequested
+                                        && s_wholeServerSnapshots.Contains(definition.Name))
+                {
+                    /* #14124: a failed local write ends the run, as on the enumerated path, so the databases before it are removed.
+                       A database that could not be read is still skipped below and named in the note. */
                     throw;
                 }
                 catch (Exception ex) when (EnumeratedCollectorDriver.ItemBudgetExpired(dbBudget, cancellationToken))
@@ -1378,6 +1455,7 @@ public partial class RemoteCollectorService
                     {
                         try
                         {
+                            PerDatabaseWriteFaultForTests?.Invoke(currentItem!);
                             WriteBatch(duckConnection, definition, batch, serverId, context.ServerName, collectionTime, context);
                         }
                         catch
@@ -1850,6 +1928,12 @@ public partial class RemoteCollectorService
             {
                 return 0;
             }
+        }
+
+        /* #14085: only the identities whose grant set changed, or whose newest capture is a day old, are stored, with their change rows. */
+        if ((object)rows is List<AgentPermissionSnapshotsCollector.Row> grantRows)
+        {
+            return PerformanceMonitorLite.Database.AgentPermissionGate.Store(duckConnection, grantRows, serverId, serverName, collectionTime, context);
         }
 
         var rowsWritten = 0;

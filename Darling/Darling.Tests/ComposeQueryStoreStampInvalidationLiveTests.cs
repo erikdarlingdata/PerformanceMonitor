@@ -146,7 +146,7 @@ WHERE b.built_seq IS DISTINCT FROM b.late_seq", ct);
             /* 2. A row moved out of a built hour into the current hour (the open interval's refresh): the OLD hour is marked. */
             var moveHour = hourNow.AddHours(-15);
             await ComposeStampLiveSupport.ExecAsync(connection, $@"
-UPDATE collect.query_store_interval_wide SET collection_time = TIMESTAMP '{ComposeStampLiveSupport.At(hourNow.AddMinutes(5))}'
+UPDATE collect.query_store_interval_wide SET collection_time = TIMESTAMP '{ComposeStampLiveSupport.At(ComposeStampLiveSupport.InOpenHour(hourNow))}'
 WHERE ctid = (SELECT ctid FROM collect.query_store_interval_wide WHERE server_id = 2 AND collection_time >= TIMESTAMP '{ComposeStampLiveSupport.At(moveHour)}'
                 AND collection_time < TIMESTAMP '{ComposeStampLiveSupport.At(moveHour.AddHours(1))}' ORDER BY collection_time, query_id, plan_id LIMIT 1)", ct);
             Assert.Equal(Pair(2, moveHour), await StaleListAsync(connection, ct));

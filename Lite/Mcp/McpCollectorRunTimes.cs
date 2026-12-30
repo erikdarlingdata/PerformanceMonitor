@@ -29,7 +29,7 @@ internal sealed record CollectorRunTimeReading(string RunAt, DateTime? NextRunUt
 /// <summary>
 /// #4938: which collectors on a server have a run time and when each is next due, for the health tool. The due time is
 /// <see cref="CollectorRunTime.NextDue"/>, the sweep's rule, on the server's clock (UTC while none is stored).
-/// <para>Last run is the newest collection_log row of any status, as the sweep counts it. One older than
+/// <para>Last run is the newest collection_log row that is not CANCELLED (#14060), as the sweep counts it. One older than
 /// <see cref="ScheduleManager.LastRunFloor"/> reads as never run. Nothing here is banded. Registered by
 /// <see cref="McpHostService.RegisterCollectorRunTimes"/>.</para>
 /// </summary>
@@ -82,7 +82,17 @@ public sealed class McpCollectorRunTimes
         }
 
         var clock = await dataService.GetServerClockAsync(storageServerId);
-        return Compute(storageServerId, settings, rows, clock, nowUtc);
+
+        /* #14060: a health row carries only its newest run. When that one was cancelled, or its status is not on the row, and the
+           sweep holds no run yet, the last finished run comes from the log. */
+        var unheld = settings.Where(s => s.Enabled && s.ScheduledLastRun is null).Select(s => s.Collector).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var cutOff = rows
+            .Where(r => unheld.Contains(r.CollectorName) && r.LastRunTime is not null
+                && (r.NoRunInWindow || r.CurrentStatus == RemoteCollectorService.CancelledStatus))
+            .Select(r => r.CollectorName)
+            .ToList();
+        var logged = cutOff.Count == 0 ? null : await dataService.GetCollectorLastRunsAsync(storageServerId, cutOff);
+        return Compute(storageServerId, settings, rows, clock, nowUtc, logged?.ToDictionary(e => e.Key, e => e.Value.LastFinished, StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -141,13 +151,15 @@ public sealed class McpCollectorRunTimes
     /// <summary>
     /// Pure: the readings for the collectors in <paramref name="settings"/>. <paramref name="rows"/> are the health rows. A setting
     /// with no row has never run in the window and carries no note. A null <paramref name="clock"/> reads the run time as UTC.
+    /// <paramref name="lastFinished"/> replaces a row's last run for the collectors it names, null meaning none finished (#14060).
     /// </summary>
     internal static IReadOnlyDictionary<string, CollectorRunTimeReading> Compute(
         int storageServerId,
         IReadOnlyList<ScheduleManager.RunTimeSetting> settings,
         IEnumerable<CollectorHealthRow> rows,
         ServerClock? clock,
-        DateTime nowUtc)
+        DateTime nowUtc,
+        IReadOnlyDictionary<string, DateTime?>? lastFinished = null)
     {
         Func<DateTime, DateTime> localToUtc = clock is null ? CollectorRunTime.LocalIsUtc : clock.ToUtc;
         var byCollector = rows.ToDictionary(r => r.CollectorName, StringComparer.OrdinalIgnoreCase);
@@ -162,12 +174,15 @@ public sealed class McpCollectorRunTimes
 
                 /* The run the sweep holds wins. With none, the health row's naive UTC stamp is floored (interval plus a day),
                    as the sweep's start-up read floors it, so both name the same next run. */
+                var counted = lastFinished is not null && lastFinished.TryGetValue(setting.Collector, out var finished) ? finished
+                    : row?.CurrentStatus == RemoteCollectorService.CancelledStatus ? setting.ScheduledLastRun
+                    : row?.LastRunTime;
                 DateTime? last = setting.ScheduledLastRun ?? ScheduleManager.LastRunWithinFloor(
-                    row?.LastRunTime is { } ran ? DateTime.SpecifyKind(ran, DateTimeKind.Utc) : null, nowUtc, setting.IntervalMinutes);
+                    counted is { } ran ? DateTime.SpecifyKind(ran, DateTimeKind.Utc) : null, nowUtc, setting.IntervalMinutes);
                 next = CollectorRunTime.NextDue(nowUtc, last, setting.RunAtMinute, setting.IntervalMinutes, storageServerId, localToUtc);
                 if (row is not null)
                 {
-                    note = SkippedDayNoteFor(row, setting.RunAtMinute, setting.IntervalMinutes, next.Value, nowUtc);
+                    note = SkippedDayNoteFor(row, counted, setting.RunAtMinute, setting.IntervalMinutes, next.Value, nowUtc);
                 }
             }
 
@@ -179,14 +194,14 @@ public sealed class McpCollectorRunTimes
 
     /// <summary>
     /// The note for a skipped day (#4938). Lite collects only while open and never replays a missed slot, so a collector
-    /// can go stale before its next one. Needs a last run (any status) older than both the stale line and the longest
+    /// can go stale before its next one. Needs a last finished run older than both the stale line and the longest
     /// on-time gap (interval, grace and an hour for daylight saving) and a next run still ahead. Never a band input.
     /// Darling's twin applies the same rule. Names the slot as <c>HH:MM</c> server time, like <c>run_at</c>.
     /// </summary>
     internal static string? SkippedDayNoteFor(
-        CollectorHealthRow row, int runAtMinute, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc)
+        CollectorHealthRow row, DateTime? lastFinished, int runAtMinute, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc)
     {
-        if (row.LastRunTime is not DateTime lastRun || nextRunUtc <= nowUtc)
+        if (lastFinished is not DateTime lastRun || nextRunUtc <= nowUtc)
         {
             return null;
         }
@@ -200,6 +215,6 @@ public sealed class McpCollectorRunTimes
         }
 
         return string.Create(CultureInfo.InvariantCulture,
-            $"Skipped day: no run for {hoursSinceLastRun:0.#} hours, past this collector's {staleLineHours:0.#}-hour stale line, and its next run is not due until {nextRunUtc:u}. Lite collects only while it is open: with a run time, a day is skipped, not replayed, when Lite could not start its {CollectorRunTime.Format(runAtMinute)} slot (the monitored server's clock) within {CollectorRunTime.GraceMinutes} minutes of it.");
+            $"Skipped day: no finished run for {hoursSinceLastRun:0.#} hours, past this collector's {staleLineHours:0.#}-hour stale line, and its next run is not due until {nextRunUtc:u}. Lite collects only while it is open: with a run time, a day is skipped, not replayed, when Lite could not start its {CollectorRunTime.Format(runAtMinute)} slot (the monitored server's clock) within {CollectorRunTime.GraceMinutes} minutes of it, or was closed while it ran.");
     }
 }

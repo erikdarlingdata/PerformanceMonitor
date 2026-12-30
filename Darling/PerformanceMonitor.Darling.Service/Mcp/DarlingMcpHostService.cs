@@ -343,6 +343,7 @@ public sealed class DarlingMcpHostService : BackgroundService
 
         if (_appDataSource is not null)
         {
+            await QueryTextMatchReads.StopAsync(_appDataSource);
             await _appDataSource.DisposeAsync();
             _appDataSource = null;
         }

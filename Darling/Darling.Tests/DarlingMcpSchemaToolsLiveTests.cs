@@ -1148,7 +1148,7 @@ public sealed class DarlingMcpSchemaToolsLiveTests
                 s.Connection, s_serverId, K(s_key), Db, new[] { StatEntry(10, 1, "Orders", "PK_Orders", new[] { "Id" }, new[] { 0.001 }) }, s_statsRead, ct);
             await SeedRunAsync(s, ct, s_key, null);
             await ColumnStatsStore.SaveStateAsync(s.Connection, new ColumnStatsStateRow(s_serverId, Db, K(s_key), null, s_statsRead.AddMinutes(1), s_statsRead.AddMinutes(1)), ct);
-            await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(s.ConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+            await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(s.ConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString);
             var one = s with { Source = source };
 
             var definition = await Parse(Definition(one, ct, "dbo.Orders"));

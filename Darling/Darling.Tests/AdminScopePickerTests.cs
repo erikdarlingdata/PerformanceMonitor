@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Linq;
 using System.Text.Json;
 using Xunit;
@@ -83,6 +84,23 @@ public sealed class AdminScopePickerTests
         Assert.Equal(new[] { 3, 7 }, servers.Select(s => s.GetProperty("id").GetInt32()).ToArray());
         Assert.Equal("Bravo (disabled)", servers[1].GetProperty("name").GetString());
         Assert.True(result.GetProperty("complete").GetBoolean());
+    }
+
+    /* #14104: two servers with one display name read differently in the scope lists and in the note form. */
+    [Fact]
+    public void TwoServersWithOneDisplayName_HaveDifferentTexts()
+    {
+        var result = AdminServerEditBehaviourTests.Run("scopes:samename");
+
+        var names = result.GetProperty("servers").EnumerateArray().Select(s => s.GetProperty("name").GetString()!).ToArray();
+        Assert.Contains("sql-a", names[0], StringComparison.Ordinal);
+        Assert.Contains("sql-b", names[1], StringComparison.Ordinal);
+        Assert.EndsWith("(disabled)", names[1], StringComparison.Ordinal);
+        var note = result.GetProperty("note").EnumerateArray().Select(o => o.GetString()!).ToArray();
+        Assert.Contains(note, o => o.StartsWith("3|", StringComparison.Ordinal) && o.Contains("sql-a", StringComparison.Ordinal));
+        Assert.Contains(note, o => o.StartsWith("7|", StringComparison.Ordinal) && o.Contains("sql-b", StringComparison.Ordinal));
+        /* #14148: the note form marks the disabled one as the scope lists do. */
+        Assert.Equal(new[] { "7" }, note.Where(o => o.EndsWith("(disabled)", StringComparison.Ordinal)).Select(o => o.Split('|')[0]));
     }
 
     [Fact]

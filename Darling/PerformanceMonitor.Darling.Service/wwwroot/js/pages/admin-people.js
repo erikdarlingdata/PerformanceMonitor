@@ -18,7 +18,7 @@
    Self-contained: admin.js hands this file its helpers, so a change here never touches that file's tab code. */
 
 import { VIZ } from "../panels.js";
-import { el, mount, showRefusal, errorStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { el, mount, titleFromPick, showRefusal, errorStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
 
 /** The capabilities a grant gives, in the order the picker lists them, with their words. */
 export const CAPABILITIES = [
@@ -194,7 +194,7 @@ function select(field, choices, value, onChange) {
   const box = el("select", { class: "tag-input", "data-field": field }, choices.map((o) => el("option", { value: o.value, text: o.label })));
   box.value = value;
   box.addEventListener("change", () => { form[field] = box.value; if (onChange) onChange(); });
-  return box;
+  return titleFromPick(box);
 }
 
 const field = (text, control) => el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text }), control]);

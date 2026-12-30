@@ -19,6 +19,57 @@ At Level 1 an agent reads and reports. At Level 2 it can change alert settings o
 
    **Tell Darling whether a report was right (#5913).** Open a reported request and say whether its report was right, partly right or wrong, what it should have said (`real`, `false_positive` or `needs_person`), the step the agent missed, and a comment. Do it in the viewer's Investigations window, on the **Report Feedback** tab, or on the web Admin page's **Report Feedback** tab. Each person has one feedback per report; saving again replaces it, and the author is the login you are signed in as. Feedback is recorded only under the admin login: the viewer needs `postgres.connectAs` set to `"admin"`, and on a store where the web connects as the `web` role, which cannot write feedback (managed, compose and bring-your-own stores) the web tab lists feedback with no form, says so, and feedback is given in the viewer instead (the web asks the store whether its login may write, so an admin sign-in on such a store gets no form either). Feedback feeds two things. `get_investigation_reports` returns each report's feedback next to it, and, for a time window, a count per alert family of how many investigations ended as false positives, once as the agent reported them and once after people's corrections (a correction can raise or lower the count). The settled verdict of a request is the corrected verdict of the newest feedback that gave one; a later feedback that gives no corrected verdict does not displace an earlier one that did. The same counts are at the top of both Report Feedback tabs, each stating its window: the viewer's tab defaults to the requests opened in the last 30 days (a 7, 30 or 90 day picker), the web tab to the last 7 days; both list the newest 200 reports, and the counts cover every reported request in the window, not only the listed ones.
 
+## See what your agents can do (#14040)
+
+An operator marks a SQL Server login or user as an agent identity with the MCP tool `mark_agent_identity`. That tool needs `mcp.allowServerAdmin`. Darling then reads what the identity holds each hour. Azure SQL Database and PostgreSQL servers are not covered.
+
+Three places show the result:
+
+- The web Admin page has an **Agent Identities** tab.
+- The Viewer has the same tab in **Manage Investigations...**.
+- The MCP tools `get_agent_permissions` and `get_agent_permission_changes` answer an agent or a script.
+
+Each identity has one row per server, with its newest capture. A row with no capture yet says nothing about what the identity holds. A database that Darling could not read is named. If an earlier capture read it, those older grants are still shown. If none did, its grants are unknown.
+
+The change list shows each grant that appeared or vanished, with the captures before and after it. The change happened between those two times. Darling cannot say who made it. Change rows are kept for 365 days. The tabs show the last 30 days. A grant that only lost its grant option shows as one grant that vanished and one that appeared, and the MCP tool marks it as not widening access.
+
+Two identities can have the same name, so each row also shows the identity ID. Use that ID to ask `get_agent_permission_changes` about one identity. When that tool cuts its answer, pass its `next_before` value as `before` to read the next page.
+
+The tabs also list the recent firings of the three agent identity alerts, without the dismissed ones. The [alerts page](alerts-and-notifications.md) says when each one fires.
+
+### What a marked login runs (#14086)
+
+Darling also records what each marked login runs on a SQL Server. The `agent_activity` collector keeps one Extended Events session per install on each server that has a marked login, and reads its files every 5 minutes. Rows are kept for 7 days in `collect.agent_activity`. A server with no marked login has no session. Azure SQL Database, Azure SQL Managed Instance and Amazon RDS Web and Express are not covered. A contained user is not captured, because the filter is on logins. When a registration with read-only intent (an availability group listener) and a direct registration of the replica it reached both mark a login, the direct registration stores what that login runs, and the listener registration stores only the logins that no direct registration of that replica marks. For each registration, Darling keeps its read position on the last 8 replicas it reached, and a ninth replica replaces the one whose last run is the oldest.
+
+The `event_type` column says what a row is:
+
+- `batch` is a finished batch and `rpc` is a finished procedure or parameterized call. The row has the text, the duration and the row count.
+- `error` is an error of severity 14 or higher that the login received, such as a denied permission. The text column holds the error number, severity, state and message.
+
+The `session_login_name` column holds the login that connected. The `server_principal_name` column holds the login the statement ended as, which differs after `EXECUTE AS`. The reads show the name of the mark, or the login that connected once the mark is gone.
+
+An agent can say which investigation request its work belongs to. Put `request:<id>` in the application name of the connection, such as `my agent request:42`. Darling stores the id in the `request_tag` column. The login chooses its own application name, so the tag is a claim and not proof.
+
+SQL Server takes at most 3,000 characters in the filter of an event. That is about 30 marked logins per server when the names are near 30 characters. Past the limit the run fails with a message that says so, and the existing session keeps its old filter.
+
+The capture can miss statements, and the collection log says when:
+
+- When the marked logins change, Darling replaces the session. The note on that run says that the capture restarted.
+- `dropped_events_since_session_start` is the number of events SQL Server dropped since the session last started. A number above 0 means that rows are missing.
+- The session files hold at most 200 MB. When they roll over before Darling reads them, the oldest events are lost, and no count shows it.
+
+The **Agent Activity Capture Stopped** alert fires when someone drops, stops or changes the session, or when Darling cannot create it. Darling finds this at the next run, so the alert can come up to 10 minutes later.
+
+When you switch the `agent_activity` collector off for a server, Darling drops the session and capture stops, and the stopped alert is not judged. The session stays only while another enabled registration of the same instance has a marked login.
+
+Through an availability group listener, a connection can reach another replica than the one that has the session. Darling then drops nothing there and writes a warning with both names to its log. For a collector that is off, it tries again every 5 minutes. For a server you removed it tries once, so drop the session on the named replica by hand.
+
+Three places show these rows:
+
+- The **Agent Identities** tab of the web Admin page has an **Activity in the Last 7 Days** section. It lists the newest rows for the picked server, and for one identity if you pick one. **Load more** reads older rows.
+- The same tab in the Viewer has an activity grid with the newest 200 rows. The full text is in the tooltip of the Text column.
+- The MCP tool `get_agent_activity` answers for one server. It filters by identity, principal name and request tag, and its first page gives a summary line per identity. `summary_truncated` says that the summary leaves out identities or database names. When it cuts its answer, pass its `next_before` value as `before` to read the next page.
+
 ## Planned change windows (#9485)
 
 A planned change that touches many servers can open one investigation request on each server it touches. A change window tells Darling that the work is planned, so those requests are held for one review instead of being worked as separate incidents.

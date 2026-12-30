@@ -112,7 +112,7 @@ public sealed class RetentionConsumerHorizonLiveTests
             await PgMigrations.MigrateAsync(connection, ct);
             var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
             Assert.SkipWhen(!timescaleEnabled, "The live #7114 consumer-horizon tests need TimescaleDB.");
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(connection, TestContext.Current.CancellationToken);
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Startup, null, ct);
@@ -273,7 +273,7 @@ WHERE j.proc_name = 'policy_retention' AND j.hypertable_schema = 'collect' AND j
             await connection.OpenAsync();
             var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, default);
             Assert.SkipWhen(!timescaleEnabled, "The live #7114 consumer-horizon tests need TimescaleDB.");
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(connection, TestContext.Current.CancellationToken);
             await ExecuteAsync(connection, "CREATE SCHEMA IF NOT EXISTS collect");
 
             await body(connection);

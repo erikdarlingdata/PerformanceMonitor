@@ -669,7 +669,7 @@
       ]
     }
   ],
-  "generated_from": "ea52a3131f",
+  "generated_from": "bdb34f23bd",
   "mcp_tools": [
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs",
@@ -987,6 +987,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAgentActivityTools.cs",
+      "name": "get_agent_activity",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAgentAlertTools.cs",
       "name": "get_agent_alerts",
       "product": "Darling"
@@ -994,6 +999,16 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIncidentActionTools.cs",
       "name": "get_agent_changes",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAgentPermissionTools.cs",
+      "name": "get_agent_permission_changes",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAgentPermissionTools.cs",
+      "name": "get_agent_permissions",
       "product": "Darling"
     },
     {
@@ -2057,6 +2072,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAgentIdentityTools.cs",
+      "name": "list_agent_identities",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs",
       "name": "list_alert_sources",
       "product": "Darling"
@@ -2094,6 +2114,11 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.Servers.cs",
       "name": "list_servers",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAgentIdentityTools.cs",
+      "name": "mark_agent_identity",
       "product": "Darling"
     },
     {
@@ -2367,6 +2392,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAgentIdentityTools.cs",
+      "name": "suggest_agent_identities",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIncidentActionTools.cs",
       "name": "test_connection",
       "product": "Darling"
@@ -2404,6 +2434,11 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPlanForceTools.cs",
       "name": "unforce_query_store_plan",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAgentIdentityTools.cs",
+      "name": "unmark_agent_identity",
       "product": "Darling"
     },
     {
@@ -2614,6 +2649,16 @@
     {
       "file": "Lite/Mcp/McpSessionTools.cs",
       "name": "get_active_queries",
+      "product": "Lite"
+    },
+    {
+      "file": "Lite/Mcp/McpAgentPermissionTools.cs",
+      "name": "get_agent_permission_changes",
+      "product": "Lite"
+    },
+    {
+      "file": "Lite/Mcp/McpAgentPermissionTools.cs",
+      "name": "get_agent_permissions",
       "product": "Lite"
     },
     {
@@ -3062,6 +3107,11 @@
       "product": "Lite"
     },
     {
+      "file": "Lite/Mcp/McpAgentIdentityTools.cs",
+      "name": "list_agent_identities",
+      "product": "Lite"
+    },
+    {
       "file": "Lite/Mcp/McpInvestigationTools.cs",
       "name": "list_investigation_requests",
       "product": "Lite"
@@ -3079,6 +3129,11 @@
     {
       "file": "Lite/Mcp/McpDiscoveryTools.cs",
       "name": "list_servers",
+      "product": "Lite"
+    },
+    {
+      "file": "Lite/Mcp/McpAgentIdentityTools.cs",
+      "name": "mark_agent_identity",
       "product": "Lite"
     },
     {
@@ -3117,6 +3172,11 @@
       "product": "Lite"
     },
     {
+      "file": "Lite/Mcp/McpAgentIdentityTools.cs",
+      "name": "suggest_agent_identities",
+      "product": "Lite"
+    },
+    {
       "file": "Lite/Mcp/McpQueryTagTools.cs",
       "name": "test_query_tag_rule",
       "product": "Lite"
@@ -3124,6 +3184,11 @@
     {
       "file": "Lite/Mcp/McpQueryTagTools.cs",
       "name": "unassign_query_tag",
+      "product": "Lite"
+    },
+    {
+      "file": "Lite/Mcp/McpAgentIdentityTools.cs",
+      "name": "unmark_agent_identity",
       "product": "Lite"
     },
     {
@@ -3158,9 +3223,9 @@
     }
   ],
   "migrations": {
-    "count": 417,
+    "count": 420,
     "file": "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs",
-    "newest_version": 418
+    "newest_version": 421
   },
   "overview": [
     "This repository holds two products you can build and run. Darling is a headless collector service that keeps its data in PostgreSQL with TimescaleDB, and it comes with a WPF viewer and a web dashboard. Lite is a portable WPF app that keeps its data in DuckDB.",
@@ -3414,7 +3479,7 @@
     {
       "name": "Darling.Tests",
       "project": "Darling/Darling.Tests/Darling.Tests.csproj",
-      "test_classes": 4497
+      "test_classes": 4515
     },
     {
       "name": "PerformanceMonitor.Exporter.TestChild",
@@ -3429,7 +3494,7 @@
     {
       "name": "Lite.Tests",
       "project": "Lite.Tests/Lite.Tests.csproj",
-      "test_classes": 1418
+      "test_classes": 1426
     }
   ]
 }

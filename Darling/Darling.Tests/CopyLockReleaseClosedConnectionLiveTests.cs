@@ -63,7 +63,7 @@ public sealed class CopyLockReleaseClosedConnectionLiveTests
                 Assert.SkipWhen(!timescale, "The live #10645 verb test needs TimescaleDB.");
                 await TimescaleSupport.ConvertToHypertablesAsync(setup, null, ct);
                 await TimescaleSupport.EnsureContinuousAggregatesAsync(setup, null, ct);
-                await ExecAsync(setup, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+                await ScratchPostgres.StopSchedulerAsync(setup, ct);
                 await ExecAsync(setup, FailingUnlockSql, ct);
 
                 /* One raw row an hour over three days, so every rollup is empty and the verb has slices to run. */
@@ -353,7 +353,7 @@ FOR EACH ROW WHEN (NEW.collector_name = 'partial_daily_heal') EXECUTE FUNCTION p
         Assert.SkipWhen(!timescale, "The live #10645 heal tests need TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 

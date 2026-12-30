@@ -126,7 +126,7 @@ CROSS JOIN LATERAL (SELECT CAST(1000 + (q * 131 + d * 17 + h * 7) % 90000 AS big
         await connection.OpenAsync(ct);
         if (scratch.TimescaleEnabled)
         {
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         await PgMigrations.MigrateAsync(connection, ct);

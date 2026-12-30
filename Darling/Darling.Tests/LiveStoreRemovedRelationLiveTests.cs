@@ -41,9 +41,9 @@ public sealed class LiveStoreRemovedRelationLiveTests
         {
             var fixture = new LivePostgresStoreFixture();
             await fixture.EstablishAsync(scratch.ConnectionString);
-            await ExecuteAsync(scratch.ConnectionString, "SELECT _timescaledb_functions.stop_background_workers()", tolerateFailure: true, ct);
+            await StopSchedulerAsync(scratch.ConnectionString, ct);
 
-            await ExecuteAsync(scratch.ConnectionString, "DROP TABLE collect.overview_baseline_entries", tolerateFailure: false, ct);
+            await ExecuteAsync(scratch.ConnectionString, "DROP TABLE collect.overview_baseline_entries", ct);
 
             var thrown = await Assert.ThrowsAsync<LiveStoreResidueException>(async () => await fixture.DisposeAsync());
             Assert.Contains("collect.overview_baseline_entries", thrown.Message, StringComparison.Ordinal);
@@ -69,7 +69,7 @@ public sealed class LiveStoreRemovedRelationLiveTests
         {
             var fixture = new LivePostgresStoreFixture();
             await fixture.EstablishAsync(scratch.ConnectionString);
-            await ExecuteAsync(scratch.ConnectionString, "SELECT _timescaledb_functions.stop_background_workers()", tolerateFailure: true, ct);
+            await StopSchedulerAsync(scratch.ConnectionString, ct);
 
             var tomorrow = DateTime.UtcNow.AddDays(1);
             await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
@@ -105,7 +105,7 @@ public sealed class LiveStoreRemovedRelationLiveTests
         {
             var fixture = new LivePostgresStoreFixture();
             await fixture.EstablishAsync(scratch.ConnectionString);
-            await ExecuteAsync(scratch.ConnectionString, "SELECT _timescaledb_functions.stop_background_workers()", tolerateFailure: true, ct);
+            await StopSchedulerAsync(scratch.ConnectionString, ct);
 
             await fixture.DisposeAsync();
 
@@ -139,7 +139,7 @@ public sealed class LiveStoreRemovedRelationLiveTests
 
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
-            await ExecuteAsync(scratch.ConnectionString, "SELECT _timescaledb_functions.stop_background_workers()", tolerateFailure: true, ct);
+            await StopSchedulerAsync(scratch.ConnectionString, ct);
             Assert.False(await IsAggregateAsync(connection, "wait_stats_hourly", ct), "wait_stats is a plain table here, so the hourly rollup starts as a plain view");
 
             await PerformanceMonitor.Darling.Storage.TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
@@ -174,18 +174,25 @@ public sealed class LiveStoreRemovedRelationLiveTests
         return (bool)(await command.ExecuteScalarAsync(ct))!;
     }
 
-    private static async Task ExecuteAsync(string connectionString, string sql, bool tolerateFailure, CancellationToken ct)
+    /// <summary>Stops the clone's TimescaleDB scheduler. A server without TimescaleDB has none, so it answers with an unknown schema.</summary>
+    private static async Task StopSchedulerAsync(string connectionString, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        try
+        {
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InvalidSchemaName)
+        {
+        }
+    }
+
+    private static async Task ExecuteAsync(string connectionString, string sql, CancellationToken ct)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);
         await using var command = new NpgsqlCommand(sql, connection);
-        try
-        {
-            await command.ExecuteNonQueryAsync(ct);
-        }
-        catch (PostgresException) when (tolerateFailure)
-        {
-            /* No TimescaleDB on a plain rig: there is no scheduler to stop. */
-        }
+        await command.ExecuteNonQueryAsync(ct);
     }
 }

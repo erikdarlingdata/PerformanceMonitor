@@ -42,7 +42,7 @@ internal sealed class FakeRouteSecrets
 
     public int DeleteCalls { get; private set; }
 
-    public RouteSecretAccess Access => new(Read, Write, Delete, ListKeys);
+    public RouteSecretAccess Access => new(Read, Write, Delete);
 
     public string Read(string key)
     {
@@ -86,15 +86,6 @@ internal sealed class FakeRouteSecrets
 
             _values.Remove(key);
             return true;
-        }
-    }
-
-    public IReadOnlyList<string> ListKeys(string prefix)
-    {
-        lock (_lock)
-        {
-            ThrowIfDead();
-            return _values.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList();
         }
     }
 

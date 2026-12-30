@@ -31,6 +31,7 @@ namespace Darling.Tests;
 /// token's role, the paragraph is that policy's own, so it is also held to naming no tool the policy does not serve. Every
 /// rendering is held to the instructions' size budget.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class DarlingMcpInstructionsServedGroupsTests
 {
     private const string LegacyToken = "0123456789abcdef0123456789abcdef";

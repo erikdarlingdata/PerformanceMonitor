@@ -87,7 +87,7 @@ public sealed partial class DarlingMcpInvestigationTools
         "within the route's hourly and daily limits; alerts of one server and family join one request while they keep firing (each within 30 minutes of the request's latest alert, up to 4 hours after its first). " +
         "States: open (claimable), claimed (a live lease), reported, closed, expired (past its expiry, or out of its " +
         "three claims). Filters are optional: state, server_name (exact, then partial), family (blocking, query_performance, " +
-        "resources, availability, jobs, self_monitor, other), limit (1-100, default 20). requests_returned is how many rows " +
+        "resources, availability, jobs, self_monitor, security, other), limit (1-100, default 20). requests_returned is how many rows " +
         "you got; truncated says more requests matched than limit (raise limit or narrow the filters). " +
         "held_by on each row is the planned change window that held the request when it opened (window_id, reason, ends_at, released_at), null when it was never held. " +
         "A request is held when it opened inside a planned change window or its 30 minute tail: it stays listable and claimable but never wakes wait_for_investigation_requests, " +

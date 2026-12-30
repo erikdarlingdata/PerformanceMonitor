@@ -76,6 +76,8 @@ public partial class InvestigationsWindow : Window
         NotesGrid.ItemsSource = _notes;
         AgentChangesView.Initialize(_dataService, readOnly, login);
         AgentChangesView.Status += ShowStatus;
+        AgentIdentitiesView.Initialize(_dataService);
+        AgentIdentitiesView.Status += ShowStatus;
         ServerActionsView.Initialize(_dataService, readOnly, login);
         ServerActionsView.Status += ShowStatus;
         FeedbackReportsGrid.ItemsSource = _feedbackReports;
@@ -201,6 +203,7 @@ public partial class InvestigationsWindow : Window
 
     private async Task LoadAllAsync()
     {
+        var agentTabs = LoadAgentTabsAsync();
         try
         {
             SetScopes(await _dataService.GetNotificationRouteScopeInputsAsync());
@@ -215,9 +218,12 @@ public partial class InvestigationsWindow : Window
         await PracticePanel.LoadAsync();
         await LoadNotesAsync();
         await LoadProfilesAsync();
-        await AgentChangesView.LoadAsync();
-        await ServerActionsView.LoadAsync();
+        await agentTabs;
     }
+
+    /// <summary>Loads the agent tabs side by side: Agent Changes waits for the service to list the proposals, the other two read the store alone (#14135).</summary>
+    internal Task LoadAgentTabsAsync() =>
+        Task.WhenAll(AgentChangesView.LoadAsync(), AgentIdentitiesView.LoadAsync(), ServerActionsView.LoadAsync());
 
     /// <summary>What the counts and the list are taken over, in words, and the settled-verdict rule the counts use (#5913).</summary>
     internal static string FeedbackWindowLabel(int days) =>

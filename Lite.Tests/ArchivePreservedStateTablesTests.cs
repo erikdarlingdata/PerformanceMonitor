@@ -19,6 +19,7 @@ public class ArchivePreservedStateTablesTests
     [InlineData("server_tags")]
     [InlineData("server_tag_map")]
     [InlineData("notification_routes")]
+    [InlineData("notification_route_key_leftovers")]
     [InlineData("query_tags")]
     [InlineData("query_tag_assignments")]
     [InlineData("query_tag_rules")]

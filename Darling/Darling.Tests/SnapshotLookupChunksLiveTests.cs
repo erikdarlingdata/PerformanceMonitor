@@ -36,7 +36,7 @@ public sealed class SnapshotLookupChunksLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = LiveClock.AnchoredEnd();
@@ -67,7 +67,7 @@ public sealed class SnapshotLookupChunksLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = LiveClock.AnchoredEnd();
@@ -126,6 +126,79 @@ public sealed class SnapshotLookupChunksLiveTests
         Assert.Empty(planned);
     }
 
+    /// <summary>
+    /// #14089: the readable-secondary facts of servers with recent rows take no chunk that lies before the first look back, asked for one server
+    /// or for several. A server whose rows all are 10 days old or older is still judged by them.
+    /// </summary>
+    [Fact]
+    public async Task TheSecondaryFacts_PlanNoChunkBeforeTheirBounds()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live readable-secondary facts plan test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+
+        var now = LiveClock.AnchoredEnd();
+        const int first = 1408901, second = 1408902, old = 1408903;
+        const string rows = " FROM generate_series(0, 27) AS d (day), (VALUES (1408901, 'facts-first', 0), (1408902, 'facts-second', 0), (1408903, 'facts-old', 10)) AS s (id, name, from_day) WHERE d.day >= s.from_day";
+        const string key = "d.day * 10 + s.id - 1408900, $1::timestamp - make_interval(days => d.day, mins => 5), s.id, s.name";
+        foreach (var insert in new[]
+        {
+            $"INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, ag_replica_role) SELECT {key}, 'Primary' {rows}",
+            $"INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, is_local, role_desc) SELECT {key}, 'ag1', s.name, true, CASE WHEN s.from_day = 0 THEN 'PRIMARY' ELSE 'SECONDARY' END {rows}",
+            $"INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, readonly_reason) SELECT {key}, 'db1', 'READ_ONLY', CASE WHEN s.from_day = 0 THEN 0 ELSE 8 END {rows}",
+            $"INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, fanout_item_count) SELECT d.day * 10 + s.id - 1408900 + c.n * 1000, $1::timestamp - make_interval(days => d.day, mins => 2), s.id, s.name, c.name, 'SUCCESS', 5, 1, 0 FROM generate_series(0, 27) AS d (day), (VALUES (1408901, 'facts-first', 0), (1408902, 'facts-second', 0), (1408903, 'facts-old', 10)) AS s (id, name, from_day), (VALUES (1, 'query_store'), (2, 'query_store_hints')) AS c (n, name) WHERE d.day >= s.from_day",
+        })
+        {
+            await using var command = new NpgsqlCommand(insert, connection);
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
+            await command.ExecuteNonQueryAsync(ct);
+        }
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE");
+        var before = new Dictionary<string, uint[]>();
+        foreach (var table in new[] { "server_properties", "ag_replica_states", "query_store_health", "collection_log" })
+        {
+            await using var chunks = new NpgsqlCommand($"SELECT array_agg(c::oid) FROM show_chunks('collect.{table}', older_than => $1::timestamp) AS c", connection);
+            chunks.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now.AddDays(-4) });
+            before[table] = await chunks.ExecuteScalarAsync(ct) as uint[] ?? [];
+            Assert.True(before[table].Length >= 5, $"the history of {table} must lie in several chunks");
+        }
+
+        var planned = new List<string>();
+        foreach (var ids in new int[][] { [first], [first, second] })
+        {
+            await using var transaction = await connection.BeginTransactionAsync(ct);
+            var facts = await DarlingQueryStoreReadableSecondary.ReadFactsAsync(connection, ids, now, 30, ct);
+            Assert.Equal(ids, facts.Select(f => f.ServerId).Order());
+            Assert.All(facts, f => Assert.Equal(("Primary", 1L, 0L, true, (long?)1L), (f.Role, f.HealthDatabases, f.HealthSecondaryDatabases, f.RunExists, f.HintsRows)));
+            foreach (var (table, chunks) in before)
+            {
+                await using var locks = new NpgsqlCommand("SELECT count(DISTINCT relation) FROM pg_locks WHERE pid = pg_backend_pid() AND relation = ANY($1)", connection, transaction);
+                locks.Parameters.Add(new NpgsqlParameter { Value = chunks, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Oid });
+                var count = (long)(await locks.ExecuteScalarAsync(ct))!;
+                if (count > 0)
+                {
+                    planned.Add($"{ids.Length} servers, {table}: {count}");
+                }
+            }
+        }
+
+        Assert.Empty(planned);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        Assert.NotNull(await DarlingQueryStoreReadableSecondary.MessageAsync(dataSource, old, "facts-old", 30, ct));
+        Assert.Null(await DarlingQueryStoreReadableSecondary.MessageAsync(dataSource, first, "facts-first", 30, ct));
+        var fleet = await DarlingQueryStoreReadableSecondary.MessagesAsync(
+            dataSource, [new(first, "facts-first", true), new(second, "facts-second", true), new(old, "facts-old", true)], 30, ct);
+        Assert.Equal(old, Assert.Single(fleet).Key);
+    }
+
     /// <summary>The stored plans of a few snapshot rows come from the chunks of those rows.</summary>
     [Fact]
     public async Task TheStoredPlanBatch_ReadsNoOlderSnapshotRows()
@@ -137,7 +210,7 @@ public sealed class SnapshotLookupChunksLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = LiveClock.AnchoredEnd();

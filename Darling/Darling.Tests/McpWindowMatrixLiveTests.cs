@@ -138,6 +138,9 @@ public sealed class McpWindowMatrixStore : IAsyncLifetime
                the matrix would never see its window notice on the helper's default of 15. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2, sql_major_version = 16 WHERE server_id = $1",
                 ServerId, DarlingMcpTestData.Naive(now - LogFloorBack));
+            /* suggest_agent_identities resolves its server from the definitions, not from the connected-servers registry. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, $2)",
+                ServerId, ServerName);
 
             /* Query Store: a baseline interval at the raw floor and a regressed one 30 minutes back (the 25.9 s of added CPU clears the
                regression gate), three queries each. */
@@ -390,6 +393,7 @@ VALUES ($1, 'TenantDb00', 100, 'dbo', 'Orders', 'U', $2, 'baseline', 'baseline',
 /* Shares the gap-cache collection with the other regressions tests, as QueryStoreRegressionsRetentionCauseLiveTests does: the
    gate's cadence check reads a process-wide cache. */
 [Collection("gap-cache-serial")]
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStore>
 {
     private readonly McpWindowMatrixStore _store;
@@ -419,6 +423,8 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
     {
         /* #7010: not a data window by design. One server: "always 7 days" of collector health read from the collection log (hours_back is ignored). Fleet mode (server_name "*") takes hours_back, but only to read one collector's liveness per server, not a windowed row set. */
         ["get_collection_health"] = NoNotice,
+        /* #14040: the change rows are kept longer than the captures they compare, so where the captures start does not cut the window. */
+        ["get_agent_permission_changes"] = "stored change rows with their own 365 day retention, not a span of the collector's data (#14040)",
         ["get_cpu_scheduler_pressure"] = SnapshotSearch,
         ["get_database_protection"] = SnapshotSearch,
         /* #7010: not a data window by design. The reads are investigation REQUESTS opened in the last hours_back hours (hours_back 1-168, no as_of), the service's own work log of alert-triggered runs, not a span of collected data: a window with no request is a true negative, and the log is not floored by the collector tables. */
@@ -473,6 +479,12 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
                 yield return new("definition",
                     "{\"metric\":{\"source\":\"query_store_stats\",\"measure\":\"qs_max_duration_us\",\"aggregate\":\"max\",\"hours\":0.25}," +
                     "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":25},\"hysteresis\":{\"breachSamples\":1,\"clearSamples\":1},\"scope\":{\"mode\":\"all\"}}");
+                break;
+            /* Without a published owner connection the tool answers no_owner_source and reads no window. */
+            case "suggest_agent_identities":
+                var ownerSource = new StoreOwnerSource();
+                ownerSource.Publish(postgres);
+                yield return new("ownerSource", ownerSource);
                 break;
             case "get_finops": yield return new("view", "high_impact"); break;
             case "get_server_trend": yield return new("metric", "total_waits"); break;

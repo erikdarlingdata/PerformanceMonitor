@@ -35,6 +35,9 @@ public sealed class ViewerJobHistoryRow
     /// (#2126 — the Server column and filter combo show the same names every other tab does).</summary>
     public string ServerName { get; init; } = "";
 
+    /// <summary>What the Server column shows: <see cref="ServerName"/>, with the address when another listed server has that name too.</summary>
+    public string ServerLabel { get => field ?? ServerName; internal set; }
+
     public long InstanceId { get; init; }
     public string JobId { get; init; } = "";
     public string JobName { get; init; } = "";

@@ -1148,6 +1148,10 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.All(tables.Values, rows => Assert.True(rows > 0));
 
         await ResetFailingToRestoreAsync(ObjectUsageDaySums.StatementsTable);
+        /* A copy taken by a v98 store has no text_hash (#14155). */
+        var copy = Directory.GetFiles(_store!.ArchivePath!, ObjectUsageDaySums.StatementsTable + ".parquet", SearchOption.AllDirectories).Single();
+        Run($"COPY (SELECT * EXCLUDE (text_hash) FROM read_parquet('{copy}')) TO '{copy}.v98' (FORMAT PARQUET)");
+        File.Move(copy + ".v98", copy, overwrite: true);
 
         /* The catalog vouches for the statements, which did not come back, so no day is read from sums that hold nothing of it. */
         Assert.Equal(0L, CountOf("SELECT count(*) FROM object_usage_day_catalog"));
@@ -1162,6 +1166,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
             Assert.Equal(rows, CountOf($"SELECT count(*) FROM {table}"));
         }
 
+        Assert.Equal(tables[ObjectUsageDaySums.StatementsTable], CountOf("SELECT count(text_hash) FROM object_usage_day_statements"));
         Assert.False(PreservedTableRestore.IsRestorePendingFor(_store.ArchivePath!, ObjectUsageDaySums.CatalogTable));
         Assert.Equal(6, (await service.PlanObjectUsageDaysAsync(ServerId, start)).SummedDays.Count);
     }

@@ -362,8 +362,7 @@ public sealed class ViewerClutterAndMemoryPressureDataStartLiveTests
                     if (await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct))
                     {
                         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-                        await using var stopWorkers = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-                        await stopWorkers.ExecuteNonQueryAsync(ct);
+                        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
                         /* The class runs on the hypertable path whenever TimescaleDB is there; it cannot quietly fall back to a plain table. */
                         await using var hypertable = new NpgsqlCommand(

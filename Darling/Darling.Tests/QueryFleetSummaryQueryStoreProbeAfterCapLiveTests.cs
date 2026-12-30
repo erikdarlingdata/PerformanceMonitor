@@ -219,14 +219,14 @@ public sealed class QueryFleetSummaryQueryStoreProbeAfterCapLiveTests
             Assert.SkipWhen(!timescaleEnabled, "The live #10415 tests need TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             foreach (var (id, name) in Servers)
             {
                 await DarlingMcpTestData.RegisterServerAsync(connection, id, name, ct);
             }
 
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             return new Store(scratch, connection);
         }
         catch
@@ -235,12 +235,6 @@ public sealed class QueryFleetSummaryQueryStoreProbeAfterCapLiveTests
             await scratch.DisposeAsync();
             throw;
         }
-    }
-
-    private static async Task Exec(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task Refresh(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken ct)

@@ -12,6 +12,7 @@ using System.ComponentModel;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -61,8 +62,22 @@ public sealed class DarlingServer : INotifyPropertyChanged
     public string DisplayName { get; }
 
     /// <summary>What a screen reader announces for a server in a list or drop-down box (the item's text is the item's name in UI
-    /// Automation): the display name, not the type name ("PerformanceMonitor.Darling.Viewer.DarlingServer").</summary>
-    public override string ToString() => DisplayName;
+    /// Automation): its name there, not the type name ("PerformanceMonitor.Darling.Viewer.DarlingServer").</summary>
+    public override string ToString() => PickerName;
+
+    /// <summary>The server's name in a server picker (#14110): its display name, with its address when another server in the list it was
+    /// read with has that name too (<see cref="NameApart"/>).</summary>
+    public string PickerName { get => field ?? DisplayName; private set; }
+
+    /// <summary>Sets every <see cref="PickerName"/> of one list.</summary>
+    internal static void NameApart(IReadOnlyList<DarlingServer> servers)
+    {
+        var labels = ServerPickerLabels.Of(servers.Select(s => (s.DisplayName, s.ServerName)).ToList());
+        for (var i = 0; i < servers.Count; i++)
+        {
+            servers[i].PickerName = labels[i];
+        }
+    }
 
     public bool IsEnabled { get; }
 
@@ -103,16 +118,19 @@ public sealed class DarlingServer : INotifyPropertyChanged
     /// <summary>An Azure SQL logical server or managed instance (#13243), known by its host. Its cloud data needs <see cref="HasAzureResourceId"/>.</summary>
     public bool IsAzureSql => !IsPostgres && AzureResourceSettings.IsAzureSqlServerName(ServerName);
 
-    /// <summary>The sidebar's details line (#6351): the version label, then the same-machine flag when there is one. The flag is part of
-    /// the row's text rather than a tooltip alone, so it is on the screen without hovering.</summary>
-    public string SidebarDetail => SameMachineAs.Count == 0
-        ? VersionLabel
-        : (string.IsNullOrEmpty(VersionLabel) ? "" : VersionLabel + " | ") + "same machine as " + string.Join(", ", SameMachineAs);
+    /// <summary>The sidebar's details line (#6351): the address when another server has this display name (#14148), the version label, then
+    /// the same-machine flag. Each is part of the row's text rather than a tooltip alone, so it is on the screen without hovering.</summary>
+    public string SidebarDetail => string.Join(" | ", new[]
+    {
+        PickerName == DisplayName ? "" : ServerName,
+        VersionLabel,
+        SameMachineAs.Count == 0 ? "" : "same machine as " + string.Join(", ", SameMachineAs),
+    }.Where(part => !string.IsNullOrEmpty(part)));
 
-    /// <summary>What the same-machine flag means, for the tooltip on the row's name; empty when there is no flag.</summary>
-    public string SameMachineTooltip => SameMachineAs.Count == 0
-        ? ""
-        : "This registration last reported the same machine as " + string.Join(", ", SameMachineAs)
+    /// <summary>The sidebar row's tooltip: the address, then what the same-machine flag means on a second line when there is one.</summary>
+    public string SidebarTooltip => SameMachineAs.Count == 0
+        ? ServerName
+        : ServerName + "\nThis registration last reported the same machine as " + string.Join(", ", SameMachineAs)
           + ". An address can start reaching another machine (an availability group listener failing over, a DNS change). "
           + "An agent-scoped notification route on one registration does not cover the other.";
 

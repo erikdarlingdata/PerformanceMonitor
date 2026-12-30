@@ -26,9 +26,9 @@ internal static class InvestigationToolCore
     /// <summary>The request states a list can filter on.</summary>
     internal static readonly string[] States = ["open", "claimed", "reported", "closed", "expired"];
 
-    /// <summary>The investigation families (V184's check constraint).</summary>
+    /// <summary>The investigation families (the store's check constraint).</summary>
     internal static readonly string[] Families =
-        ["blocking", "query_performance", "resources", "availability", "jobs", "self_monitor", "other"];
+        ["blocking", "query_performance", "resources", "availability", "jobs", "self_monitor", "security", "other"];
 
     /// <summary>
     /// #6462: the parameters <c>submit_investigation_report</c> requires, in the tool's own order. The brief's

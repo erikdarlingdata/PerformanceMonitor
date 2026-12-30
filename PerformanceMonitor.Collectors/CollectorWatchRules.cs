@@ -32,6 +32,11 @@ public static class CollectorWatchRules
     public const string PartReadRunPredicateSql =
         "(status = 'SUCCESS' AND COALESCE(error_message, '') LIKE '%[" + PartReadMark + "]%')";
 
+    /// <summary>A good run after which its source still holds events that no run has read (#14164). A later good run without the mark has read
+    /// them all. Reads <c>status</c> and <c>error_message</c>.</summary>
+    public const string BehindRunPredicateSql =
+        "(status = 'SUCCESS' AND COALESCE(error_message, '') LIKE '%" + AgentActivityCollector.HasMoreMeasurement + "=1%')";
+
     /// <summary>How Lite's logged message starts when a capture session could not be created or started, before the session's kind.</summary>
     public const string SessionEnsureFailed = "Failed to ensure ";
 
@@ -70,7 +75,7 @@ public static class CollectorWatchRules
 
     /// <summary>True when the collector's next run stores what happened since its last one, so a hole between runs hides nothing.</summary>
     public static bool CatchesUp(string collectorName) =>
-        CollectorCatalog.Find(collectorName) is { WatermarkColumn: not null };
+        CollectorCatalog.Find(collectorName) is { WatermarkColumn: not null } or { ResumesFromStoredPosition: true };
 
     /// <summary>How far back that run reads at most, or null for no limit. query_store clamps its watermark, and AWS keeps
     /// 14 days of RDS events, less an hour so that a read never asks for what has just aged out (#13242). The Azure and Google event reads stop there too.

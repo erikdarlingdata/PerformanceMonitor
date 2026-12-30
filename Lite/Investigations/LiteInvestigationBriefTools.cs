@@ -32,6 +32,7 @@ internal static class LiteInvestigationBriefTools
         [InvestigationFamily.Availability] = new[] { "get_wait_stats" },
         [InvestigationFamily.Jobs] = new[] { "get_running_jobs" },
         [InvestigationFamily.SelfMonitor] = new[] { "get_wait_stats" },
+        [InvestigationFamily.Security] = new[] { "get_active_queries", "get_default_trace_events" },
         [InvestigationFamily.Other] = new[] { "get_wait_stats", "get_active_queries" },
     };
 

@@ -57,9 +57,9 @@ public sealed class QueryStoreServerCoveringIndexLiveTests
             Assert.SkipWhen(!timescaleEnabled, "The live #9215 tests need TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             return new Store(scratch, connection);
         }
         catch

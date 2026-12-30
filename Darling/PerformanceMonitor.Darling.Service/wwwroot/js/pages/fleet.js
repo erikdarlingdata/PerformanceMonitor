@@ -19,6 +19,7 @@ import { el, groupDigits, mount, readTool, apiGetFleet, loadingStrip, errorStrip
 import { frontDoorStores, healthBandClass, healthLabel, currentFirst, currentMark } from "../store-picker.js";
 import { VIZ, navigateServer, navigateServerPanel } from "../panels.js";
 import { favoritesFirst, onChange as onLocalChange } from "../viewer-local.js";
+import { distinctLabels } from "../server-order.js";
 import { buildTagGroups, cardMatches, tagAncestorNames } from "../fleet-groups.js";
 import { favoriteStar, alertBadge } from "../viewer-local-ui.js";
 import * as api from "../alerts-api.js";
@@ -42,6 +43,7 @@ export const SORTS = {
 let fleetSort = "severity";
 let fleetFilter = "";
 let lastCards = [];
+let lastLabels = new Map();
 let gridNode = null;
 
 /* #2437 (the web twin of #2424): the needs-attention filter over the card grid — the destination the
@@ -101,11 +103,38 @@ function advisorySplit(n) {
    attentionNotice beside the count, so the notice's sentence and the grid come from the same list. */
 let shownHealthyWithAdvisories = 0;
 
+/** The name to show for each server of one fleet answer, by server_id: the display name, with the address when another card has the same name.
+    It is built from every card of the answer, so a filter that hides the namesake does not change the label. */
+function cardLabels(cards) {
+  return new Map(distinctLabels(cards.map((card) => ({ id: card.server_id, label: card.display_name, address: card.server_name }))).map((o) => [o.id, o.label]));
+}
+
+/** The "Needs attention" list. A row opens its server by server_name, in `store` when the front door gives one. A store whose rows carry no
+    server_name has it on the row's card. */
+function attentionList(d, labels, store) {
+  const cardById = new Map((d.cards || []).map((c) => [c.server_id, c]));
+  const rows = (d.worst_servers || []).map((r) => ({
+    ...r,
+    label: labels.get(r.server_id) ?? r.display_name,
+    opens: r.server_name || cardById.get(r.server_id)?.server_name || r.display_name,
+  }));
+  return VIZ.bandlist({ rows }, {
+    rowsKey: "rows",
+    primaryKey: "label",
+    bandKey: "band",
+    bandLabelKey: "band_label",
+    advisoryKey: "advisory_tiles",
+    reasonKey: "reason",
+    navKey: "opens",
+    navStore: store,
+  });
+}
+
 /** The overflow line under the problem list: the servers past the list's cap, and how many of those are Healthy with an advisory. A card the
     list already names is in the rows, not past them, so it is not counted again. */
 export function moreNeedAttentionText(d) {
-  const listed = new Set(((d && d.worst_servers) || []).map((r) => r.display_name));
-  const advisory = ((d && d.cards) || []).filter((c) => isHealthyWithAdvisory(c) && !listed.has(c.display_name)).length;
+  const listed = new Set(((d && d.worst_servers) || []).map((r) => r.server_id));
+  const advisory = ((d && d.cards) || []).filter((c) => isHealthyWithAdvisory(c) && !listed.has(c.server_id)).length;
   return "+ " + d.additional_problem_count + " more need attention" + advisorySplit(advisory);
 }
 
@@ -512,20 +541,21 @@ function showStoreFailure(store, body, inPlace, message) {
 function storeFleetBody(d, store, own) {
   if (!d.total_servers) return [emptyStrip(peekSession()?.scoped ? "No servers are in this token's scope." : "No servers are enabled in this store yet.")];
   const cards = (d.cards || []).slice().sort(SORTS.severity);
+  const labels = cardLabels(cards);
   /* #8095: the single-store page's reading aids, inside the section: the problem list, its overflow line and the updated stamp. The controls
      (Search, the attention filter, grouping, Silence) stay out, as renderStoreFleets says. The overflow line is a count alone here, because
      there is no filter for it to switch on, and a row of the list opens its server in this section's store. */
   return [
     rollup(d),
-    ...storeAttentionNodes(d, store),
-    el("div", { class: "grid server-grid" }, cards.map((c) => serverCard(c, store, own))),
+    ...storeAttentionNodes(d, labels, store),
+    el("div", { class: "grid server-grid" }, cards.map((c) => serverCard(c, labels, store, own))),
     el("div", { class: "meta fleet-store-updated", text: "Updated " + localTime(d.generated_at) }),
   ];
 }
 
 /** A store section's all-healthy line, or its "Needs attention" list with the overflow count (#2437, #7561), the single-store page's shape
     without the page's filter: the overflow line is a count alone here, and a row opens its server in `store`. */
-function storeAttentionNodes(d, store) {
+function storeAttentionNodes(d, labels, store) {
   if (problemServerCount(d) === 0) {
     return [
       el("div", { class: "all-healthy" }, [
@@ -536,16 +566,7 @@ function storeAttentionNodes(d, store) {
   }
   const nodes = [
     el("h3", { class: "section-title", text: "Needs attention" }),
-    VIZ.bandlist(d, {
-      rowsKey: "worst_servers",
-      primaryKey: "display_name",
-      bandKey: "band",
-      bandLabelKey: "band_label",
-      advisoryKey: "advisory_tiles",
-      reasonKey: "reason",
-      navKey: "display_name",
-      navStore: store,
-    }),
+    attentionList(d, labels, store),
   ];
   if ((d.additional_problem_count || 0) > 0) nodes.push(el("div", { class: "attention-more muted", text: moreNeedAttentionText(d) }));
   return nodes;
@@ -574,6 +595,7 @@ export async function renderFleet(main, opts) {
 
   const d = res.data;
   const nodes = [pageHead(d), rollup(d)];
+  lastLabels = cardLabels(d.cards || []);
 
   if (!d.total_servers) {
     nodes.push(
@@ -594,17 +616,7 @@ export async function renderFleet(main, opts) {
     );
   } else {
     nodes.push(el("h3", { class: "section-title", text: "Needs attention" }));
-    nodes.push(
-      VIZ.bandlist(d, {
-        rowsKey: "worst_servers",
-        primaryKey: "display_name",
-        bandKey: "band",
-        bandLabelKey: "band_label",
-        advisoryKey: "advisory_tiles",
-        reasonKey: "reason",
-        navKey: "display_name",
-      })
-    );
+    nodes.push(attentionList(d, lastLabels));
     if (d.additional_problem_count > 0) {
       /* #2437: the overflow line is the way TO the overflow, not a report that it exists. It was an inert
          muted div: on a 57-server fleet it read "+52 more need attention" and the reporter's question was
@@ -663,7 +675,7 @@ function redrawCards() {
     silenceNoticeNode(),
     notice,
     matched.length
-      ? el("div", { class: "grid server-grid" }, matched.map(serverCard))
+      ? el("div", { class: "grid server-grid" }, matched.map((c) => serverCard(c, lastLabels)))
       /* The notice already explains an empty grid whenever it is showing, in more precise words than this
          line can manage — so this is the case it does NOT cover: no attention filter, and the search term is
          the only thing that could have emptied the grid. Two boxes saying the same thing in different words
@@ -742,7 +754,7 @@ function renderGrouped(matched) {
       continue;
     }
     if (g.cards.length) {
-      nodes.push(el("div", { class: "grid server-grid tag-group-grid", style: "margin-left:" + (g.depth + 1) * GROUP_INDENT + "px" }, g.cards.map(serverCard)));
+      nodes.push(el("div", { class: "grid server-grid tag-group-grid", style: "margin-left:" + (g.depth + 1) * GROUP_INDENT + "px" }, g.cards.map((c) => serverCard(c, lastLabels))));
     }
   }
   return nodes;
@@ -991,10 +1003,11 @@ export function rollup(d) {
   ]);
 }
 
-/* `store` (front door only) is the store the card's server is in: the click opens the server in that store. `own` is false for a
+/* `labels` is the answer's cardLabels. `store` (front door only) is the store the card's server is in: the click opens the server in that store. `own` is false for a
    card of a store other than the one in use, which carries no alert badge, favourite star or Silence button (their ids and
    state belong to the current store). */
-function serverCard(c, store, own = true) {
+function serverCard(c, labels, store, own = true) {
+  const label = labels.get(c.server_id) ?? c.display_name;
   const cls = bandClass(c.band);
   /* #3528: the band's fold skips Unknown, so a card can read Healthy off one measured metric of six —
      say so instead of rendering an unqualified green. The counts are the server's own (R1: read the
@@ -1027,7 +1040,7 @@ function serverCard(c, store, own = true) {
         /* #2031: a muted-bell right of the dot when a whole-server alert silence is active, so a silenced
            server stops looking healthy-quiet. The Silence / Unsilence button beside it shows for an editing seat. */
         effectiveSilenced(c) ? el("span", { class: "silenced-bell", title: "Alerts silenced for this server", role: "img", "aria-label": "Alerts silenced" }) : null,
-        el("span", { class: "title", title: c.display_name, text: c.display_name }), /* #7479: the title ellipsizes in a 260 px card; the full name is on hover */
+        el("span", { class: "title", title: label, text: label }), /* #7479: the title ellipsizes in a 260 px card; the full name is on hover */
         own ? alertBadge(c.server_id) : null,
         own ? favoriteStar(c.server_id) : null,
         own ? silenceButton(c) : null,

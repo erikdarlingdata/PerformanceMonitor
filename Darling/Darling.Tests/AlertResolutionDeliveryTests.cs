@@ -13,6 +13,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -472,6 +473,124 @@ public sealed class AlertResolutionDeliveryTests
         var opened = DedupKeys(pagerDuty, "trigger");
         Assert.Equal(2, opened.Count);
         Assert.Single(opened.Distinct());
+    }
+
+    /// <summary>#14102: two databases of one group, two distributed links or two groups go bad in one check. Each opens an incident,
+    /// and the recovery of the first resolves only its own. A failover has no recovery, and the replicas that swap roles in it are one
+    /// incident.</summary>
+    [Theory]
+    [InlineData("suspended")]
+    [InlineData("behind")]
+    [InlineData("disconnected")]
+    [InlineData("unhealthy")]
+    [InlineData("lag")]
+    [InlineData("failover")]
+    public async Task TwoAvailabilityGroupSubjectsInOneCheck_OpenTwoIncidents_AndOneRecoveryClosesOne(string alert)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pagerDuty = new List<string>();
+        var rig = Rig.Build(PagerDutyConfig(), pagerDuty);
+        var evaluator = new DarlingSelfAlertEvaluator(
+            new DarlingSelfAlertTests.Harness().Settings, rig.Deliverer, rig.History, _ => false,
+            utcNow: () => rig.Now, notifyAgHealth: () => true, agLagAlertSeconds: () => 300);
+
+        AgDatabaseReading Database(string name, bool bad) => new(
+            "AG1", name, "NODE2", alert == "behind" && bad ? 900 : 0, 0, alert == "suspended" && bad,
+            alert == "suspended" && bad ? "SUSPEND_FROM_USER" : null);
+        DagLinkReading Link(string member, bool bad) => new(
+            "dag-one", member, "SECONDARY", alert == "disconnected" && bad ? "DISCONNECTED" : "CONNECTED",
+            alert == "unhealthy" && bad ? "NOT_HEALTHY" : "HEALTHY", false);
+        Task Sweep(bool firstBad, bool secondBad) => alert switch
+        {
+            "suspended" or "behind" => evaluator.ApplyAgDatabaseHealthAsync(
+                7, Server, new[] { Database("Sales", firstBad), Database("Orders", secondBad) }, ct),
+            "lag" => evaluator.ApplyDagLagAsync(
+                7, Server,
+                new[]
+                {
+                    new DagLagReading("dag-one", "ag-two", "Sales", firstBad ? 900 : 0, false),
+                    new DagLagReading("dag-one", "ag-three", "Sales", secondBad ? 900 : 0, false),
+                }, ct),
+            "failover" => evaluator.ApplyAgReplicaHealthAsync(
+                7, Server,
+                new[]
+                {
+                    new AgReplicaReading("AG1", "NODE1", firstBad ? "SECONDARY" : "PRIMARY", "CONNECTED"),
+                    new AgReplicaReading("AG1", "NODE2", firstBad ? "PRIMARY" : "SECONDARY", "CONNECTED"),
+                    new AgReplicaReading("AG2", "NODE2", secondBad ? "PRIMARY" : "SECONDARY", "CONNECTED"),
+                }, ct),
+            _ => evaluator.ApplyDagLinkHealthAsync(
+                7, Server,
+                new[]
+                {
+                    new DagLinkReading("dag-one", "ag-primary", "PRIMARY", "CONNECTED", "HEALTHY", true),
+                    Link("ag-two", firstBad), Link("ag-three", secondBad),
+                }, ct),
+        };
+
+        await Sweep(false, false);
+        await Sweep(true, true);
+        var opened = DedupKeys(pagerDuty, "trigger");
+        Assert.Equal(2, opened.Distinct().Count());
+        Assert.Empty(DedupKeys(pagerDuty, "resolve"));
+
+        if (alert != "failover")
+        {
+            await Sweep(false, true);
+            Assert.Equal(new[] { opened[0] }, DedupKeys(pagerDuty, "resolve"));
+        }
+    }
+
+    /// <summary>#14114: one server sends the alert and another judges the group or link when it recovers. The recovery closes the incident
+    /// of the server that sent it. The two servers have one display name, so only their ids tell the incidents apart.</summary>
+    [Theory]
+    [InlineData("suspended")]
+    [InlineData("behind")]
+    [InlineData("disconnected")]
+    [InlineData("unhealthy")]
+    [InlineData("lag")]
+    public async Task ARecoverySeenByAnotherServer_ClosesTheAlertOfTheServerThatSentIt(string alert)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pagerDuty = new List<string>();
+        var rig = Rig.Build(PagerDutyConfig(), pagerDuty);
+        var evaluator = new DarlingSelfAlertEvaluator(
+            new DarlingSelfAlertTests.Harness().Settings, rig.Deliverer, rig.History, _ => false,
+            utcNow: () => rig.Now, notifyAgHealth: () => true, agLagAlertSeconds: () => 300);
+
+        Task Sweep(int serverId, bool bad) => alert switch
+        {
+            "suspended" or "behind" => evaluator.ApplyAgDatabaseHealthAsync(
+                serverId, Server,
+                new[]
+                {
+                    new AgDatabaseReading(
+                        "AG1", "Sales", "NODE2", alert == "behind" && bad ? 900 : 0, 0, alert == "suspended" && bad,
+                        alert == "suspended" && bad ? "SUSPEND_FROM_USER" : null),
+                }, ct),
+            "lag" => evaluator.ApplyDagLagAsync(
+                serverId, Server, new[] { new DagLagReading("dag-one", "ag-two", "Sales", bad ? 900 : 0, false) }, ct),
+            _ => evaluator.ApplyDagLinkHealthAsync(
+                serverId, Server,
+                new[]
+                {
+                    new DagLinkReading(
+                        "dag-one", "ag-two", "SECONDARY", alert == "disconnected" && bad ? "DISCONNECTED" : "CONNECTED",
+                        alert == "unhealthy" && bad ? "NOT_HEALTHY" : "HEALTHY", true),
+                }, ct),
+        };
+
+        await Sweep(7, false);
+        await Sweep(7, true);
+        var opened = Assert.Single(DedupKeys(pagerDuty, "trigger"));
+
+        rig.Now = rig.Now.AddHours(2);
+        await Sweep(8, false);
+        Assert.Equal(new[] { opened }, DedupKeys(pagerDuty, "resolve"));
+
+        /* The next alert of the same group or link is the new judge's own. */
+        await Sweep(8, true);
+        Assert.NotEqual(opened, DedupKeys(pagerDuty, "trigger")[^1]);
     }
 
     private static DarlingConfig PagerDutyConfig()

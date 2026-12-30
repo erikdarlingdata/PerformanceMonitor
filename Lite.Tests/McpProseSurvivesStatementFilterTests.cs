@@ -19,6 +19,7 @@ namespace Lite.Tests;
 /// the withheld marker. A tool guide is prose the product wrote, so a guide the judge names is a wording defect
 /// caught here, not a leak caught on a store. Darling's twin is <c>Darling.Tests/McpProseSurvivesStatementFilterTests</c>.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpProseSurvivesStatementFilterTests
 {
     /// <summary>Every served tool's guide tail, discovered from the served list and not a hand-kept roster, comes

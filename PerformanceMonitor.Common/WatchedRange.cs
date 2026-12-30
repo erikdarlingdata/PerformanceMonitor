@@ -183,7 +183,7 @@ public readonly record struct LostSpan(DateTime? FromUtc, DateTime ToUtc);
 /// <param name="FreshHoleToUtc">Its end.</param>
 /// <param name="FirstLookUtc">Where the collector's first good run ever started to read, when that run came after the start of the range and
 /// reached into it (#13314). Null for a collector whose first run reads nothing from before itself.</param>
-/// <param name="PartReadUtc">The newest run that covers the range and left a part of its source unread (#13386), else null.</param>
+/// <param name="PartReadUtc">The newest run that covers the range and left a part of its source unread (#13386), and that no later run made up for (#14164), else null.</param>
 /// <param name="Lost">The times that touch the range and can no longer be read (#13524), or null when that was not asked.</param>
 /// <param name="HoleTotal">The length of the holes of <paramref name="HoleCount"/> together (#13522).</param>
 /// <param name="FreshHoleTotal">The length of the holes of <paramref name="FreshHoleCount"/> together.</param>

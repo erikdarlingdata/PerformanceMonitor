@@ -1136,7 +1136,7 @@ WHERE user_view_schema = 'collect' AND user_view_name = '{view}'", ct);
             var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
             Assert.SkipWhen(!timescaleEnabled, "The live #10634 tests need TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
             /* A plain store's V337 made plain views. An upgraded store has none: V337 meets a hypertable and no relation by the aggregate's name. */
             await ExecuteAsync(connection, $"DROP VIEW collect.{CpuHourlyRollup.SqlServerView}; DROP VIEW collect.{CpuHourlyRollup.PostgresView};", ct);

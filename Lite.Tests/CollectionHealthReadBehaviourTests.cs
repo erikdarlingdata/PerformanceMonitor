@@ -619,7 +619,7 @@ public sealed class CollectionHealthCancellationLogTests : IDisposable
         Assert.Contains(" ms (superseded)", line, StringComparison.Ordinal);
         Assert.DoesNotContain("SLOW METHOD", line, StringComparison.Ordinal);
         Assert.Single(lines, l => l.Contains("slow-cancelled-void-context cancelled after ", StringComparison.Ordinal));
-        var profile = System.IO.File.Exists(logFile) ? System.IO.File.ReadAllText(logFile) : "";
+        var profile = System.IO.File.Exists(logFile) ? ReadProfile(logFile) : "";
         Assert.DoesNotContain("slow-cancelled", profile, StringComparison.Ordinal);
     }
 
@@ -633,7 +633,7 @@ public sealed class CollectionHealthCancellationLogTests : IDisposable
             "fast-cancelled-context", async () => { await Task.Delay(5); throw new OperationCanceledException(); }));
 
         Assert.DoesNotContain(AppLogger.DrainBufferedLines(), l => l.Contains("fast-cancelled-context", StringComparison.Ordinal));
-        var profile = System.IO.File.Exists(logFile) ? System.IO.File.ReadAllText(logFile) : "";
+        var profile = System.IO.File.Exists(logFile) ? ReadProfile(logFile) : "";
         Assert.DoesNotContain("fast-cancelled-context", profile, StringComparison.Ordinal);
     }
 
@@ -645,7 +645,7 @@ public sealed class CollectionHealthCancellationLogTests : IDisposable
 
         await PerformanceMonitorLite.Helpers.MethodProfiler.TimeAsync<int>("slow-completed-context", async () => { await Task.Delay(120); return 1; });
 
-        var profile = System.IO.File.ReadAllText(logFile);
+        var profile = ReadProfile(logFile);
         Assert.Contains("SLOW METHOD", profile, StringComparison.Ordinal);
         Assert.Contains("slow-completed-context", profile, StringComparison.Ordinal);
         Assert.DoesNotContain(AppLogger.DrainBufferedLines(), l => l.Contains("slow-completed-context", StringComparison.Ordinal));
@@ -671,7 +671,7 @@ public sealed class CollectionHealthCancellationLogTests : IDisposable
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => PerformanceMonitorLite.Helpers.MethodProfiler.TimeAsync<int>(
             "failed-context", async () => { await Task.Delay(5); throw new InvalidOperationException(); }));
-        Assert.Contains("failed-context", System.IO.File.ReadAllText(logFile), StringComparison.Ordinal);
+        Assert.Contains("failed-context", ReadProfile(logFile), StringComparison.Ordinal);
     }
 
     /// <summary>#14022: the Server Inventory store read's own entry says how long it waited for the store lock.</summary>
@@ -701,10 +701,18 @@ public sealed class CollectionHealthCancellationLogTests : IDisposable
         }
 
         Assert.True(queued, "the read never reached the lock wait");
-        var waits = System.Text.RegularExpressions.Regex.Matches(await System.IO.File.ReadAllTextAsync(logFile, TestContext.Current.CancellationToken),
+        var waits = System.Text.RegularExpressions.Regex.Matches(ReadProfile(logFile),
                 @"FinOps-ServerInventory-Store \(lock wait (\d+) ms")
             .Select(m => double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
         Assert.Contains(waits, ms => ms > 0);
+    }
+
+    /// <summary>The profiler is shared by the whole process, so a test beside this one can be writing its log while it is read (#14173).</summary>
+    private static string ReadProfile(string logFile)
+    {
+        using var stream = new System.IO.FileStream(logFile, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite);
+        using var reader = new System.IO.StreamReader(stream);
+        return reader.ReadToEnd();
     }
 
     private string ArmProfiler(double thresholdMs)

@@ -33,6 +33,7 @@ namespace PerformanceMonitorLite.Tests;
 /// cannot be bound from defaults (a required query hash, a plan id) is not driven here: its refusal carries no figure. The floor test holds
 /// how many reads answered with figures, so the scan cannot go quiet.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpReplyFloatNoiseTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
     private const string ServerName = "NoiseServer";

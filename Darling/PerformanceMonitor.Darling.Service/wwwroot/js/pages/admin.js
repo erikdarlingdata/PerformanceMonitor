@@ -29,7 +29,8 @@
 
 import { VIZ } from "../panels.js";
 import { keepScroll } from "../refresh-in-place.js";
-import { routeHash, el, mount, showRefusal, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, isSessionExpired, localizeIsoText, storeHash, splitStoreHash, currentStore } from "../util.js";
+import { distinctLabels } from "../server-order.js";
+import { routeHash, el, mount, titleFromPick, showRefusal, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, isSessionExpired, localizeIsoText, storeHash, splitStoreHash, currentStore } from "../util.js";
 import { getSession } from "../views-api.js";
 import { watchDrafts, askBeforeLeaving, dropSettledAsk } from "../unsaved-edits.js";
 import { severityLabel } from "./analysis-findings.js";
@@ -38,6 +39,7 @@ import { dailyReportEditor, dailyReportPreviewOnly, clearDailyReportDraft, hasDa
 import { databaseProtectionEditor, clearDatabaseProtectionDraft, hasDatabaseProtectionEdits } from "./admin-database-protection.js";
 import { sectionNodes, clearSectionDrafts, hasSectionEdits } from "./admin-settings-edit.js";
 import { buildAgentChanges, resetAgentChangesStatus } from "./admin-agent-changes.js";
+import { buildAgentIdentities } from "./admin-agent-identities.js";
 import { buildServerActions, resetServerActionsStatus, engineWord } from "./admin-server-actions.js";
 import { buildPeople, resetPeopleStatus } from "./admin-people.js";
 import { buildDatabaseStates, buildCollectorSchedules, resetSchedulesStatus, hasScheduleEdits } from "./admin-schedules.js";
@@ -818,6 +820,7 @@ export const TABS = [
   { id: "pending", label: "Notes" },
   { id: "overrides", label: "Threshold Overrides" },
   { id: "agent-changes", label: "Agent Changes" },
+  { id: "agent-identities", label: "Agent Identities" },
   { id: "server-actions", label: "Server Actions" },
   { id: "profiles", label: "Environment Profiles" },
   { id: "people", label: "People" },
@@ -1446,6 +1449,11 @@ async function buildRoutes(body, generation, keepPlace) {
   else mount(body, nodes);
 }
 
+/* A row of the Servers read or a fleet card as distinctLabels takes it. */
+const serverOption = (s) => ({ value: s.server_id, label: s.display_name || s.server_name || "server " + s.server_id, address: s.server_name, disabled: s.status === "Disabled" });
+/* The text of such an option in a pick list. */
+const pickText = (o) => (o.disabled ? o.label + " (disabled)" : o.label);
+
 /** The servers and tags the scope pickers offer: [{id, name, disabled}] and [{id, name}]. #7949: the servers come from the Servers tab's read, which
     lists every configured server with its enabled state, so a disabled server is still in a picker and its name says so. The fleet read lists
     enabled servers only; it is the tags' source and the servers' fallback. `complete` is false when either read failed, so a tab can say that a
@@ -1456,10 +1464,10 @@ export async function readScopes() {
   const d = fleetRead ? fleet.data || {} : {};
   const listed = list && list.kind === "data" && list.data && Array.isArray(list.data.servers) ? list.data.servers : null;
   const rows = listed
-    ? listed.filter((s) => Number.isInteger(s.server_id)).map((s) => ({ id: s.server_id, name: s.display_name || s.server_name || "server " + s.server_id, disabled: s.status === "Disabled" }))
-    : (Array.isArray(d.cards) ? d.cards : []).filter((c) => Number.isInteger(c.server_id)).map((c) => ({ id: c.server_id, name: c.display_name || "server " + c.server_id, disabled: false }));
+    ? listed.filter((s) => Number.isInteger(s.server_id)).map(serverOption)
+    : (Array.isArray(d.cards) ? d.cards : []).filter((c) => Number.isInteger(c.server_id)).map(serverOption);
   return {
-    servers: rows.map((s) => ({ id: s.id, name: s.disabled ? s.name + " (disabled)" : s.name, disabled: s.disabled })),
+    servers: distinctLabels(rows).map((s) => ({ id: s.value, name: pickText(s), disabled: s.disabled })),
     tags: (Array.isArray(d.tags) ? d.tags : []).filter((t) => Number.isInteger(t.id)).map((t) => ({ id: t.id, name: t.name || "tag " + t.id })),
     complete: listed !== null && fleetRead,
   };
@@ -2032,13 +2040,14 @@ function noteWriteForm(servers) {
   const missing = (id) => id !== "" && !known.has(id);
   const server = el("select", { class: "tag-input", "data-note-field": "server_id", "aria-label": "Server the note is about" },
     [el("option", { value: "", text: "All servers" })].concat(
-      listed.map((s) => el("option", { value: String(s.server_id), text: s.display_name || s.server_name || "server " + s.server_id })),
+      distinctLabels(listed.map(serverOption)).map((o) => el("option", { value: String(o.value), text: pickText(o) })),
       /* #12974: a picked server the list no longer has stays the choice, because a blank box means every server. */
       missing(noteDraft.server_id) ? [el("option", { value: noteDraft.server_id, text: "Server " + noteDraft.server_id + ", not in the list" })] : []));
   const metric = el("input", { type: "text", class: "tag-input", "data-note-field": "metric_name", placeholder: "optional, such as Blocking", "aria-label": "Metric the note is about" });
   const text = el("textarea", { class: "tag-input", "data-note-field": "note_text", rows: "3", "aria-label": "Note text" });
   const days = el("input", { type: "number", class: "tag-input", "data-note-field": "days", min: "1", max: String(NOTE_MAX_DAYS), "aria-label": "Keep for days" });
   server.value = noteDraft.server_id;
+  titleFromPick(server);
   metric.value = noteDraft.metric_name;
   text.value = noteDraft.note_text;
   days.value = noteDraft.days;
@@ -2256,6 +2265,7 @@ function overrideFormNode(servers, keys, tags) {
   const database = el("input", { type: "text", class: "tag-input", "data-field": "database", placeholder: "blank = whole server" });
   const value = el("input", { type: "text", class: "tag-input", "data-field": "value", inputmode: "numeric" });
   server.value = overrideEntries.server;
+  titleFromPick(server);
   tag.value = overrideEntries.tag;
   key.value = overrideEntries.key;
   database.value = overrideEntries.database;
@@ -2342,6 +2352,16 @@ const agentChangesContext = {
 };
 const buildAgentChangesTab = (body, generation) => buildAgentChanges(body, generation, agentChangesContext);
 
+/* Agent identities (#14040) lives in its own file too, with the same helpers. */
+const agentIdentitiesContext = {
+  ...agentChangesContext,
+  repaint: () => {
+    if (shownTab === "agent-identities" && shownBody) return startBuilder("agent-identities", shownBody, ++renderGeneration);
+    return null;
+  },
+};
+const buildAgentIdentitiesTab = (body, generation) => buildAgentIdentities(body, generation, agentIdentitiesContext);
+
 /* Server actions (#6269) lives in its own file too, with the same helpers. */
 const serverActionsContext = {
   ...agentChangesContext,
@@ -2367,7 +2387,7 @@ const buildPeopleTab = (body, generation) => buildPeople(body, generation, peopl
 const scheduleEditorTab = (tabId, build) => (body, generation) => build(body, () => onAdmin && generation === renderGeneration,
   () => (shownTab === tabId && shownBody ? startBuilder(tabId, shownBody, ++renderGeneration) : undefined));
 
-const BUILDERS = { states: scheduleEditorTab("states", buildDatabaseStates), schedules: scheduleEditorTab("schedules", buildCollectorSchedules), servers: buildServers, routes: buildRoutes, settings: buildSettings, feedback: buildFeedback, practice: buildPractice, pending: buildPending, overrides: buildOverrides, "agent-changes": buildAgentChangesTab, profiles: buildProfilesTab, "server-actions": buildServerActionsTab, people: buildPeopleTab };
+const BUILDERS = { states: scheduleEditorTab("states", buildDatabaseStates), schedules: scheduleEditorTab("schedules", buildCollectorSchedules), servers: buildServers, routes: buildRoutes, settings: buildSettings, feedback: buildFeedback, practice: buildPractice, pending: buildPending, overrides: buildOverrides, "agent-changes": buildAgentChangesTab, "agent-identities": buildAgentIdentitiesTab, profiles: buildProfilesTab, "server-actions": buildServerActionsTab, people: buildPeopleTab };
 
 /* Run a tab's builder. A builder that throws leaves an error strip: in the Servers tab's table area when its boxes are on the
    page (the form above it is never replaced), else in the body. */

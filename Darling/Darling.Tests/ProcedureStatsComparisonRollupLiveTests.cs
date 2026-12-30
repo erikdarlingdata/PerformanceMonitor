@@ -534,10 +534,7 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         /* The text lookup seeks each procedure's rows through the name index, which the service's start path builds. */
         await using (var index = new NpgsqlCommand(ProcedureStatsNameIndex.CreateSql, connection))

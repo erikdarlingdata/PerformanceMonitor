@@ -260,7 +260,7 @@ VALUES (TIMESTAMP '{At(collectionTime)}', {serverId}, 'dbX', 99, 99, 'Regular', 
 
             /* Move a server-2 row out of an older built hour into the current hour (the open interval's refresh): the OLD hour is marked. */
             await ExecAsync(connection, $@"
-UPDATE collect.query_store_interval_wide SET collection_time = TIMESTAMP '{At(hourNow.AddMinutes(5))}'
+UPDATE collect.query_store_interval_wide SET collection_time = TIMESTAMP '{At(ComposeStampLiveSupport.InOpenHour(hourNow))}'
 WHERE ctid = (SELECT ctid FROM collect.query_store_interval_wide WHERE server_id = 2 AND collection_time >= TIMESTAMP '{At(older)}'
                 AND collection_time < TIMESTAMP '{At(older.AddHours(1))}' ORDER BY collection_time, query_id, plan_id LIMIT 1)", ct);
             Assert.Equal(Pair(1, youngest) + "," + Pair(2, older), string.Join(",", (await StaleListAsync(connection, ct)).Split(',').OrderBy(x => x, StringComparer.Ordinal)).Replace(Pair(2, older) + "," + Pair(1, youngest), Pair(1, youngest) + "," + Pair(2, older), StringComparison.Ordinal));

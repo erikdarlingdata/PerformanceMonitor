@@ -30,8 +30,8 @@ namespace Darling.Tests;
 /// search uses, inside its one budget, so a budget that runs out hands back the newest matches and says how much of the window was searched,
 /// and every server, query_hash and database is listed once, with its newest sighting. The budget is spent through the source's test clock, so
 /// where it runs out is a fixed point, not a race: the clock reads zero until the first span's statement has run and past the budget after it.
-/// #9605: the newest samples are read first, in a lookup span, and the matched texts only when that leaves the page short, under a timeout of
-/// their own inside a savepoint; every lookup span is sized by a row count and by nothing else, so a store of fewer samples than the first
+/// #9605: the newest samples are read first, in a lookup span, and the matched texts only when that leaves the page short, on a
+/// connection of their own (#14120); every lookup span is sized by a row count and by nothing else, so a store of fewer samples than the first
 /// span reads is searched whole by the first statement. The seeds here hold a handful of samples, so the tests that follow a search past its
 /// first statement read two samples a span (<see cref="SmallSpanRows"/>). A search that finishes lists what the whole-window join lists.
 /// </summary>
@@ -99,6 +99,12 @@ public sealed class FindQueriesByTextAllServersSpansLiveTests
         string connectionString, string pattern, DarlingMcpFindQueriesByTextTools.SourceBudget planCache, int limit, CancellationToken ct)
     {
         await using var data = NpgsqlDataSource.Create(connectionString);
+        return await PlanCacheAsync(data, pattern, planCache, limit, ct);
+    }
+
+    private static async Task<JsonElement> PlanCacheAsync(
+        NpgsqlDataSource data, string pattern, DarlingMcpFindQueriesByTextTools.SourceBudget planCache, int limit, CancellationToken ct)
+    {
         var reply = await DarlingMcpFindQueriesByTextTools.FindQueriesByText(
             data, pattern, null, null, limit, McpDataDetail.Full,
             DarlingMcpFindQueriesByTextTools.SourceBudget.Default, planCache, ct, ReadyTracker());
@@ -432,7 +438,7 @@ public sealed class FindQueriesByTextAllServersSpansLiveTests
         Assert.Equal(await JoinKeysAsync(scratch.ConnectionString, "dbo.Common", 1, ct), Keys(planCache));
     }
 
-    /// <summary>The match read's timeout is 50 ms and the read is held for five seconds behind it, so the timeout cancels it at a fixed point.</summary>
+    /// <summary>The search waits 50 ms for its match read, which is held for five seconds, so the wait ends first.</summary>
     private static DarlingMcpFindQueriesByTextTools.SourceBudget MatchReadRunsOut(Action? counted = null) =>
         new(DarlingMcpFindQueriesByTextTools.BudgetMilliseconds)
         {
@@ -442,8 +448,7 @@ public sealed class FindQueriesByTextAllServersSpansLiveTests
             BeforeStatement = (_, _, _) => { counted?.Invoke(); return Task.CompletedTask; },
         };
 
-    /// <summary>#9605: a match read that runs out of its own timeout is rolled back to its savepoint and the search goes on in lookup spans, in the
-    /// same transaction: the rows the newest span found are kept, every span runs (three of them on either seed, at two samples a part), and
+    /// <summary>#9605: a match read that takes longer than the search waits for it leaves the search going on in lookup spans: the rows the newest span found are kept, every span runs (three of them on either seed, at two samples a part), and
     /// the page is the whole-window join's, for a pattern many texts contain and for one two texts contain. The matched texts were never
     /// counted, so the word is <c>lookup</c>.</summary>
     [Theory]
@@ -468,6 +473,230 @@ public sealed class FindQueriesByTextAllServersSpansLiveTests
         Assert.Equal(Stamp(newestSample), planCache.GetProperty("rows")[0].GetProperty("last_collected_at").GetString());
         Assert.True(planCache.GetProperty("searched").GetProperty("complete").GetBoolean());
     }
+
+    /// <summary>#14120: a search that stops while its match read still runs leaves the match running and says so. The same search then answers
+    /// complete by the kept texts, with no match of its own, and it finds a text stored after that match as well.</summary>
+    [Fact]
+    public async Task ASearchThatStopsBeforeItsMatch_LeavesItRunning_AndTheNextSearchReadsByItsTexts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, newestSample) = await OpenScratchAsync(ct);
+        await using var _ = scratch;
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var matches = 0;
+        var statements = 0;
+        var first = await PlanCacheAsync(data, "dbo.Ledger", HeldMatch(hold, () => matches++, () => statements++) with
+        {
+            ElapsedClock = () => statements >= 1 ? TimeSpan.FromMilliseconds(DarlingMcpFindQueriesByTextTools.BudgetMilliseconds - 2100 + (statements * 1100)) : TimeSpan.Zero,
+        }, 20, ct);
+        Assert.Equal("stopped", first.GetProperty("status").GetString());
+        Assert.True(first.GetProperty("text_match_running").GetBoolean());
+
+        hold.SetResult();
+        await QueryTextMatchReads.WhenIdleAsync(data);
+        await using (var c = await data.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.query_text_dim (digest, query_text, last_seen) VALUES (sha256('late'::text::bytea), 'SELECT MAX(LedgerId) FROM dbo.Ledger', timezone('UTC', now()))");
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text_digest)
+                  VALUES ($1,$2,2,'span-b','Books','0xEE05',sha256('late'::text::bytea))",
+                CollectionIdGenerator.Next(), newestSample - TimeSpan.FromHours(1));
+        }
+
+        var second = await PlanCacheAsync(data, "dbo.Ledger", HeldMatch(hold, () => matches++), 20, ct);
+        Assert.Equal("ok", second.GetProperty("status").GetString());
+        Assert.Equal("probe", second.GetProperty("sample_read").GetString());
+        Assert.False(second.GetProperty("text_match_running").GetBoolean());
+        Assert.Equal(3, second.GetProperty("matched_texts").GetInt32());
+        Assert.Contains("span-b@0xEE05@Books", Keys(second));
+        Assert.Equal(await JoinKeysAsync(scratch.ConnectionString, "dbo.Ledger", 20, ct), Keys(second));
+        Assert.Equal(1, matches);
+    }
+
+    /// <summary>#14133: a match that ends after the search's last look at it is kept, so the search that stops says to repeat it, and the
+    /// repeated one answers by those texts.</summary>
+    [Fact]
+    public async Task ASearchThatStopsAsItsMatchEnds_SaysToRepeatIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, _) = await OpenScratchAsync(ct);
+        await using var _s = scratch;
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var matches = 0;
+        var statements = 0;
+        var first = await PlanCacheAsync(data, "dbo.Ledger", HeldMatch(hold, () => matches++) with
+        {
+            BeforeStatement = async (_, _, _) =>
+            {
+                if (++statements < 2) return;
+                hold.TrySetResult();
+                await QueryTextMatchReads.WhenIdleAsync(data);
+            },
+            ElapsedClock = () => statements >= 1 ? TimeSpan.FromMilliseconds(DarlingMcpFindQueriesByTextTools.BudgetMilliseconds - 2100 + (statements * 1100)) : TimeSpan.Zero,
+        }, 20, ct);
+        Assert.Equal("stopped", first.GetProperty("status").GetString());
+        Assert.False(first.GetProperty("text_match_running").GetBoolean());
+        Assert.Contains("Repeat", first.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        var second = await PlanCacheAsync(data, "dbo.Ledger", HeldMatch(hold, () => matches++), 20, ct);
+        Assert.Equal("ok", second.GetProperty("status").GetString());
+        Assert.Equal("probe", second.GetProperty("sample_read").GetString());
+        Assert.Equal(1, matches);
+    }
+
+    /// <summary>#14133: a search that took up its match and found more texts than the sample read takes does not say to repeat it: each repeat
+    /// ends the same way.</summary>
+    [Fact]
+    public async Task ASearchWhoseTextsOutgrewTheSampleRead_DoesNotSayToRepeatIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, _) = await OpenScratchAsync(ct);
+        await using var _s = scratch;
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        async Task TextsAsync(int from, int to)
+        {
+            await using var c = await data.OpenConnectionAsync(ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_text_dim (digest, query_text, last_seen)
+                  SELECT sha256(('more' || i)::bytea), 'SELECT ' || i || ' FROM dbo.Ledger', timezone('UTC', now()) FROM generate_series($1::integer, $2::integer) AS i", from, to);
+        }
+
+        await TextsAsync(3, DarlingMcpFindQueriesByTextTools.ProbeDigestCap);
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var matches = 0;
+        var statements = 0;
+        DarlingMcpFindQueriesByTextTools.SourceBudget Stopping() => HeldMatch(hold, () => matches++, () => statements++) with
+        {
+            ElapsedClock = () => statements >= 1 ? TimeSpan.FromMilliseconds(DarlingMcpFindQueriesByTextTools.BudgetMilliseconds - 2100 + (statements * 1100)) : TimeSpan.Zero,
+        };
+        var first = await PlanCacheAsync(data, "dbo.Ledger", Stopping(), 20, ct);
+        Assert.True(first.GetProperty("text_match_running").GetBoolean());
+        hold.SetResult();
+        await QueryTextMatchReads.WhenIdleAsync(data);
+        await TextsAsync(DarlingMcpFindQueriesByTextTools.ProbeDigestCap + 1, DarlingMcpFindQueriesByTextTools.ProbeDigestCap + 1);
+
+        statements = 0;
+        var second = await PlanCacheAsync(data, "dbo.Ledger", Stopping(), 20, ct);
+        Assert.Equal("stopped", second.GetProperty("status").GetString());
+        Assert.Equal("join", second.GetProperty("sample_read").GetString());
+        Assert.DoesNotContain("Repeat", second.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Equal(1, matches);
+    }
+
+    /// <summary>#14133: a store keeps the newest matches up to the limit, also when each call keeps its own after it ended.</summary>
+    [Fact]
+    public async Task KeptMatches_StayWithinTheLimit()
+    {
+        await using var data = NpgsqlDataSource.Create("Host=127.0.0.1");
+        var reads = new List<string>();
+        async Task SearchAsync(string pattern)
+        {
+            var match = QueryTextMatchReads.Join(data, pattern, _ => { reads.Add(pattern); return Task.FromResult(new List<byte[]>()); });
+            await match.Task;
+            QueryTextMatchReads.KeepForNextCall(data, match);
+            QueryTextMatchReads.Leave(data, pattern, match);
+        }
+
+        var patterns = Enumerable.Range(0, QueryTextMatchReads.KeepPatterns + 1).Select(i => $"pattern {i}").ToArray();
+        foreach (var pattern in patterns) await SearchAsync(pattern);
+        Assert.Equal(patterns, reads);
+
+        await SearchAsync(patterns[^1]);
+        await SearchAsync(patterns[1]);
+        Assert.Equal(patterns.Length, reads.Count);
+
+        await SearchAsync(patterns[0]);
+        Assert.Equal(patterns.Length + 1, reads.Count);
+    }
+
+    /// <summary>#14120: one match runs on at a time, so a second pattern's search that stops says its own does not, a search that finishes
+    /// without its match cancels it, and a service stop ends the one that runs on.</summary>
+    [Fact]
+    public async Task WhileOneMatchRunsOn_AnotherPatternsMatchDoesNot_AndAStopEndsIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, _) = await OpenScratchAsync(ct);
+        await using var _s = scratch;
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tokens = new System.Collections.Concurrent.ConcurrentQueue<CancellationToken>();
+        async Task<JsonElement> SearchAsync(string pattern, bool stops)
+        {
+            var statements = 0;
+            var budget = HeldMatch(hold, () => { }, () => statements++) with
+            {
+                MatchHeld = token => { tokens.Enqueue(token); return hold.Task.WaitAsync(token); },
+            };
+            return await PlanCacheAsync(data, pattern, !stops ? budget : budget with
+            {
+                ElapsedClock = () => statements >= 1 ? TimeSpan.FromMilliseconds(DarlingMcpFindQueriesByTextTools.BudgetMilliseconds - 2100 + (statements * 1100)) : TimeSpan.Zero,
+            }, 20, ct);
+        }
+
+        var kept = await SearchAsync("dbo.Ledger", stops: true);
+        var other = await SearchAsync("dbo.Other", stops: true);
+        var finished = await SearchAsync("COUNT(*)", stops: false);
+        var whileItRuns = tokens.Select(t => t.IsCancellationRequested).ToArray();
+        await QueryTextMatchReads.StopAsync(data);
+
+        Assert.True(kept.GetProperty("text_match_running").GetBoolean());
+        Assert.Equal("stopped", other.GetProperty("status").GetString());
+        Assert.False(other.GetProperty("text_match_running").GetBoolean());
+        Assert.True(finished.GetProperty("searched").GetProperty("complete").GetBoolean());
+        Assert.Equal([false, true, true], whileItRuns);
+        Assert.All(tokens, t => Assert.True(t.IsCancellationRequested));
+    }
+
+    /// <summary>#14120: a match that fails, or that reaches its time limit, is no answer that nothing matches. The search says it stopped, and
+    /// the next one still finds the rows. Only the match that reached the limit is not started again at once.</summary>
+    [Theory]
+    [InlineData("57014", 1)]
+    [InlineData("57P01", 2)]
+    public async Task AMatchThatEndsWithoutItsTexts_IsNeverReadAsNoTexts(string sqlState, int matchesStarted)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, _) = await OpenScratchAsync(ct);
+        await using var _s = scratch;
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var matches = 0;
+        var statements = 0;
+        var budget = new DarlingMcpFindQueriesByTextTools.SourceBudget(DarlingMcpFindQueriesByTextTools.BudgetMilliseconds)
+        {
+            SpanRows = SmallSpanRows,
+            AllServersMatchMilliseconds = 60_000,
+            MatchHeld = _ => { matches++; throw new PostgresException("ended by the test", "ERROR", "ERROR", sqlState); },
+        };
+        var first = await PlanCacheAsync(data, "dbo.Ledger", budget with
+        {
+            BeforeStatement = (_, _, _) => { statements++; return Task.CompletedTask; },
+            ElapsedClock = () => statements >= 1 ? TimeSpan.FromMilliseconds(DarlingMcpFindQueriesByTextTools.BudgetMilliseconds - 2100 + (statements * 1100)) : TimeSpan.Zero,
+        }, 20, ct);
+        Assert.Equal("stopped", first.GetProperty("status").GetString());
+        Assert.False(first.GetProperty("text_match_running").GetBoolean());
+
+        var second = await PlanCacheAsync(data, "dbo.Ledger", budget, 20, ct);
+        Assert.Equal("ok", second.GetProperty("status").GetString());
+        Assert.Equal("lookup", second.GetProperty("sample_read").GetString());
+        Assert.Equal(await JoinKeysAsync(scratch.ConnectionString, "dbo.Ledger", 20, ct), Keys(second));
+        Assert.Equal(matchesStarted, matches);
+    }
+
+    /// <summary>Two samples a span, and a match read that waits for <paramref name="hold"/>, which the search gives a second.</summary>
+    private static DarlingMcpFindQueriesByTextTools.SourceBudget HeldMatch(TaskCompletionSource hold, Action matched, Action? counted = null) =>
+        new(DarlingMcpFindQueriesByTextTools.BudgetMilliseconds)
+        {
+            SpanRows = SmallSpanRows,
+            AllServersMatchMilliseconds = hold.Task.IsCompleted ? 60_000 : 1_000,
+            MatchHeld = token => { matched(); return hold.Task.WaitAsync(token); },
+            BeforeStatement = (_, _, _) => { counted?.Invoke(); return Task.CompletedTask; },
+        };
 
     /// <summary>#9605: a budget that ends after the match read ran out stops with the rows of the spans searched and names that part: it never
     /// reads "nothing was searched" once the newest span is done. The clock reads zero until the second lookup span has run and past the budget

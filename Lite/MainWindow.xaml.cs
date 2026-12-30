@@ -46,7 +46,8 @@ public partial class MainWindow : Window
     private RemoteCollectorService? _collectorService;
     private CollectionBackgroundService? _backgroundService;
     private AnalysisNotificationService? _analysisNotificationService;
-    private CancellationTokenSource? _backgroundCts;
+    /* The app-lifetime token, cancelled once at the close. It exists before the start's first wait, so a tab opened during the start has it (#14064). */
+    private readonly CancellationTokenSource _backgroundCts = new();
     private SystemTrayService? _trayService;
     private WindowResumeGuard? _resumeGuard;
     private readonly Dictionary<string, TabItem> _openServerTabs = new();
@@ -210,6 +211,7 @@ public partial class MainWindow : Window
     /// fire on identical rules under identical metric names.</summary>
     private readonly Services.AgAlertEvaluator _agAlertEvaluator;
     private readonly Services.DagAlertEvaluator _dagAlertEvaluator = new();
+    private Services.AgentIdentityAlertEvaluator? _agentIdentityAlerts;
 
     /// <summary>#5642: when the current connection to each server began collecting, the alert snapshot's
     /// <c>WatchingSinceUtc</c>. Keyed by the connection's id, the key <see cref="_previousConnectionStates"/> uses.</summary>
@@ -518,7 +520,7 @@ public partial class MainWindow : Window
             var storedServerNames = App.HadLiteDataAtStart ? await Task.Run(ReadStoredServerNames) : [];
             _serverManager.BindHostsOnFirstRun(App.HadLiteDataAtStart, storedServerNames);
 
-            /* #5775: remove route credentials no route points at (a crash between writing a new generation and the row, or a
+            /* #5775: remove route credentials this database left over (a crash between writing a new generation and the row, or a
                delete that failed). Off the UI thread and not awaited: the sweep takes the write lock briefly, logs only a count
                and never throws. It runs once the file is open, which the store's constructor above cannot wait for. */
             _ = Task.Run(() => NotificationRouteStore.SweepOrphanedSecretsAsync());
@@ -573,11 +575,7 @@ public partial class MainWindow : Window
                door, and a survey queued behind a long archival could not be interrupted by anything: not a
                shutdown, not the operator closing the window. The service is already written to be abandoned
                at every one of those points (#2465) — the marker is withheld and the next launch redoes the
-               work — so what was missing was only a token that can actually fire.
-
-               The CTS is created here rather than at its old site a few lines below purely so this call can
-               have it; it is still the same single app-lifetime source, cancelled once in MainWindow_Closing. */
-            _backgroundCts = new CancellationTokenSource();
+               work — so what was missing was only a token that can actually fire. */
             _ = Task.Run(() => sliceRepair.RepairOnStartupAsync(_backgroundCts.Token));
 
             /* #5477: build the statement filter's first-call costs off the startup path, so the first alert with a
@@ -622,8 +620,6 @@ public partial class MainWindow : Window
             // Start background collection off the UI thread: DuckDB.NET is synchronous and there is no
             // ConfigureAwait(false), so starting from the Loaded handler would run collection, checkpoint and archive
             // on the dispatcher and freeze the window. The UI reads DuckDB on its own timers.
-            /* #2761 moved the CTS construction above the slice-repair launch so that call can take the same
-               app-lifetime token; this stays the only place the background service is started with it. */
             _ = Task.Run(() => _backgroundService.StartAsync(_backgroundCts.Token));
 
             /* #5820: the investigation expiry sweep, every 60 seconds whatever the MCP settings say: a lapsed claim is
@@ -702,6 +698,13 @@ public partial class MainWindow : Window
                    on this SKU either. Passed explicitly rather than defaulted inside the engine so a test
                    constructs its own and cannot pollute this one. */
                 readFailures: AlertReadFailureCounter.Shared);
+
+            _agentIdentityAlerts = new Services.AgentIdentityAlertEvaluator(
+                new Database.AgentIdentityStore(_databaseInitializer),
+                new LiteAlertDeliverer(_emailAlertService, _muteRuleService, _serverManager, () => _trayService, Dispatcher),
+                _muteRuleService.IsAlertMuted,
+                () => TimeSpan.FromMinutes(App.AlertCooldownMinutes),
+                new AppLoggerAdapter<Services.AgentIdentityAlertEvaluator>());
 
             /* Load mute rules from the local store. A failed read THROWS — the store reports a fault as a
                fault rather than as an empty rule set — and it is swallowed here for the reason Darling
@@ -914,8 +917,17 @@ public partial class MainWindow : Window
             Hardcodet.Wpf.TaskbarNotification.BalloonIcon.Info);
     }
 
-    private bool _closingCleanupStarted;
-    private bool _closingCleanupDone;
+    /* Set when the closing work starts and completed when it has ended, so every way out waits for the same run (#14088). */
+    private TaskCompletionSource? _closingCleanup;
+    private bool ClosingCleanupStarted => _closingCleanup is not null;
+    private bool ClosingCleanupDone => _closingCleanup is { Task.IsCompleted: true };
+
+    private static readonly TimeSpan s_shutdownWaitLimit = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan s_sessionEndSaveLimit = TimeSpan.FromSeconds(1);
+
+    /* Linked into every wait of the closing work, because Windows ends the process a few seconds after it announces the session end (#14138). */
+    private readonly CancellationTokenSource _sessionEndWaits = new();
+    private bool _sessionEnding;
 
     private async void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
@@ -924,9 +936,9 @@ public partial class MainWindow : Window
            continuations below could be abandoned mid-flight (the graceful collector stop was
            effectively dead on the common close path). Cancel this close, run the cleanup to
            completion, then Close() again; the second pass returns early and closes for real. */
-        if (_closingCleanupDone) return;
+        if (ClosingCleanupDone) return;
         e.Cancel = true;
-        if (_closingCleanupStarted) return;
+        if (ClosingCleanupStarted) return;
 
         await RunShutdownCleanupAsync();
 
@@ -936,90 +948,205 @@ public partial class MainWindow : Window
            InternalClose → VerifyNotClosing() throws "Cannot ... call Close ... while a Window is
            closing" (#1050 follow-up). BeginInvoke lets this Closing event fully unwind — clearing
            _isClosing — before the real close runs; the second pass returns early on
-           _closingCleanupDone and the window closes for real. */
+           ClosingCleanupDone and the window closes for real. */
         _ = Dispatcher.BeginInvoke(new Action(Close));
     }
 
     /// <summary>
-    /// The shutdown work: stop the tray, collection, MCP and timers, then close the store. Runs once. The window's Closing
-    /// handler runs it, and a headless instance (no window to close) runs it directly when it is asked to stop (#9142).
+    /// The shutdown work: stop the tray, collection, MCP and timers, then close the store. It runs once, and every caller
+    /// waits for the end of that run (#14088). It never throws: a failure is logged, and the exit goes on.
     /// </summary>
     internal async Task RunShutdownCleanupAsync()
     {
-        if (_closingCleanupStarted) return;
-        _closingCleanupStarted = true;
+        if (_closingCleanup is { } running)
+        {
+            await running.Task;
+            return;
+        }
 
+        var ended = new TaskCompletionSource();
+        _closingCleanup = ended;
+        try
+        {
+            await StopServicesAndCloseStoreAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("MainWindow", "The closing work failed. Lite closes anyway.", ex);
+        }
+        finally
+        {
+            ended.SetResult();
+        }
+    }
+
+    /// <summary>
+    /// The steps of <see cref="RunShutdownCleanupAsync"/>. A step that gets a longer limit here also needs a longer wait in
+    /// <c>SingleInstanceCoordinator</c>, which ends the process of an old build that is not gone in time.
+    /// </summary>
+    private async Task StopServicesAndCloseStoreAsync()
+    {
         /* Not on the tab's Unloaded, which a switch to another main tab also raises. */
-        FinOpsContent.CancelIndexAnalysis();
+        RunClosingStep("index analysis", FinOpsContent.CancelIndexAnalysis);
 
-        // Dispose system tray
-        _resumeGuard?.Dispose();
-        _trayService?.Dispose();
+        RunClosingStep("resume guard", () => _resumeGuard?.Dispose());
+        RunClosingStep("system tray", () => _trayService?.Dispose());
         AppDomain.CurrentDomain.FirstChanceException -= _databaseInitializer.OnFirstChanceException;
 
-        // Stop background collection with timeout
-        _backgroundCts?.Cancel();
+        RunClosingStep("background cancellation", _backgroundCts.Cancel);
 
-        await StopMcpServerAsync();
+        await RunClosingStepAsync("MCP server", StopMcpServerAsync);
 
-        if (_backgroundService != null)
+        /* #14064: one limit for the background service and the runs of the server tabs together. They all stop on _backgroundCts. */
+        using (var shutdownCts = NewShutdownWaitLimit())
         {
-            try
+            await RunClosingStepAsync("background service", async () =>
             {
-                using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await _backgroundService.StopAsync(shutdownCts.Token);
-            }
-            catch (OperationCanceledException)
+                if (_backgroundService != null)
+                {
+                    try
+                    {
+                        await _backgroundService.StopAsync(shutdownCts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        /* Shutdown timed out, proceeding anyway */
+                    }
+                }
+            });
+
+            await RunClosingStepAsync("server tab collection", async () =>
             {
-                /* Shutdown timed out, proceeding anyway */
-            }
+                if (_collectorService != null && !await _collectorService.WaitForTabRunsAsync(shutdownCts.Token))
+                {
+                    AppLogger.Warn("MainWindow", "The collection of an open server tab had not ended at the close. What it was storing can be incomplete until its next run.");
+                }
+            });
         }
 
         /* #14023: no next pass follows, so state still in memory is written now, unless the store is damaged. The wait has a limit, because a
            long read or export can hold the lock and the window stays open until this returns. */
-        if (_collectorService is { } collectorService
-            && !_databaseInitializer.LocalDatabaseHealth.CollectionStopped
-            && !await Task.Run(() => collectorService.SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, CancellationToken.None)))
+        await RunClosingStepAsync("collector state", async () =>
         {
-            AppLogger.Warn("MainWindow", "The last collector state could not be stored at the close. The next start goes on from the state before it.");
-        }
+            if (_collectorService is { } collectorService
+                && !_databaseInitializer.LocalDatabaseHealth.CollectionStopped
+                && !await SaveCollectorStateAtCloseAsync(collectorService))
+            {
+                AppLogger.Warn("MainWindow", "The last collector state could not be stored at the close. The next start goes on from the state before it.");
+            }
+        });
 
         /* #5820: the sweep loop ends on _backgroundCts, cancelled above; a pass in flight gets the same five seconds. */
-        if (_investigationSweepLoop != null)
+        await RunClosingStepAsync("investigation sweep", async () =>
         {
-            try
+            if (_investigationSweepLoop != null)
             {
-                await _investigationSweepLoop.WaitAsync(TimeSpan.FromSeconds(5));
+                try
+                {
+                    await _investigationSweepLoop.WaitAsync(s_shutdownWaitLimit, _sessionEndWaits.Token);
+                }
+                catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+                {
+                    /* Shutdown timed out, proceeding anyway */
+                }
             }
-            catch (TimeoutException)
-            {
-                /* Shutdown timed out, proceeding anyway */
-            }
-        }
+        });
 
         /* #3916 PR B: drop the analysis hold-back queue unstamped once collection has stopped — a page queued
            at close is not a delivery, so nothing holds its story and the next launch re-attempts it. */
-        _analysisNotificationService?.Dispose();
+        RunClosingStep("analysis notifications", () => _analysisNotificationService?.Dispose());
 
         // Stop all server tab refresh timers
         foreach (var tab in _openServerTabs.Values)
         {
             if (tab.Content is ServerTab serverTab)
             {
-                serverTab.StopRefresh();
+                RunClosingStep("server tab refresh", serverTab.StopRefresh);
             }
         }
 
-        _statusTimer.Stop();
-        CollectionAgeTimer.Stop();
+        RunClosingStep("status timer", _statusTimer.Stop);
+        RunClosingStep("collection age timer", CollectionAgeTimer.Stop);
 
         /* Close the sentinel connection (#4262) now that collection/archival can no longer run against
            it — dispose is a write-lock acquire, and by this point nothing should still be holding a read
            lock behind it. */
-        _databaseInitializer.Dispose();
-
-        _closingCleanupDone = true;
+        await RunClosingStepAsync("local database", async () =>
+        {
+            if (_sessionEnding)
+            {
+                /* Its lock wait would hold this thread, and the limit of the session end is a timer on this thread. */
+                await Task.Run(_databaseInitializer.Dispose);
+            }
+            else
+            {
+                _databaseInitializer.Dispose();
+            }
+        });
     }
+
+    /// <summary>The Windows session ends: every wait of the closing work ends after half of <paramref name="limit"/>, also in a run that has started.</summary>
+    internal void ShortenShutdownWaits(TimeSpan limit)
+    {
+        _sessionEnding = true;
+        _sessionEndWaits.CancelAfter(limit / 2);
+    }
+
+    private CancellationTokenSource NewShutdownWaitLimit()
+    {
+        var source = CancellationTokenSource.CreateLinkedTokenSource(_sessionEndWaits.Token);
+        source.CancelAfter(s_shutdownWaitLimit);
+        return source;
+    }
+
+    /// <summary>Stores the collector state. At the end of a Windows session the write gets one second, also when it waits already.</summary>
+    private async Task<bool> SaveCollectorStateAtCloseAsync(RemoteCollectorService collectorService)
+    {
+        var lockBudget = _sessionEnding ? s_sessionEndSaveLimit : LocalDataService.WriteLockBudget;
+        var save = Task.Run(() => collectorService.SaveUnsavedCollectorStateAsync(lockBudget, CancellationToken.None));
+        try
+        {
+            return await save.WaitAsync(_sessionEndWaits.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                return await save.WaitAsync(s_sessionEndSaveLimit);
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+        }
+    }
+
+    private static void RunClosingStep(string step, Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            LogFailedClosingStep(step, ex);
+        }
+    }
+
+    private static async Task RunClosingStepAsync(string step, Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            LogFailedClosingStep(step, ex);
+        }
+    }
+
+    private static void LogFailedClosingStep(string step, Exception ex) =>
+        AppLogger.Error("MainWindow", $"A step of the closing work failed ({step}). The steps after it still run.", ex);
 
     private void ServerTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1112,7 +1239,7 @@ public partial class MainWindow : Window
 
             _mcpService = new McpHostService(_dataService!, _serverManager, _muteRuleService, _databaseInitializer, mcpSettings.Port, InvestigationStore, mcpToken, mcpSettings.AllowTokenlessLoopback, _scheduleManager, mcpSettings.AllowWrites, mcpSettings.AllowInvestigations, mcpSettings.DataDetail, _pseudonymKeys, mcpSettings.AllowServerAdmin, McpServerAdminHooksFor(mcpSettings.AllowWindowsAuthOverUnverifiedTls));
             _mcpDataDetail = mcpSettings.DataDetail;
-            _ = _mcpService.StartAsync(_backgroundCts!.Token);
+            _ = _mcpService.StartAsync(_backgroundCts.Token);
         }
         catch (Exception ex)
         {
@@ -1154,7 +1281,7 @@ public partial class MainWindow : Window
         {
             try
             {
-                using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var shutdownCts = NewShutdownWaitLimit();
                 await _mcpService.StopAsync(shutdownCts.Token);
             }
             catch (OperationCanceledException)
@@ -1429,7 +1556,7 @@ public partial class MainWindow : Window
                     var summary = await Task.Run(() => _dataService.GetServerSummaryAsync(serverId, server.DisplayNameWithIntent, server.RegisteredAtUtc));
                     if (summary != null)
                     {
-                        summary.ServerName = server.ServerName;
+                        summary.TakeNames(server);
                         summary.Clock = await ReadOverviewClockAsync(serverId, refreshClocks);
                         summary.IsSilenced = _alertStateService.IsServerSilenced(server.Id);
                         summary.IsEnabled = server.IsEnabled;
@@ -1639,7 +1766,7 @@ public partial class MainWindow : Window
     /// Overview and sidebar use.</summary>
     private static string?[] SearchFields(ServerSummaryItem s)
     {
-        var fields = new List<string?> { s.DisplayName, s.ServerName };
+        var fields = new List<string?> { s.DisplayName, s.ServerName, s.ShownName };
         foreach (var pill in s.TagPills)
         {
             fields.Add(pill.Name);
@@ -1761,6 +1888,12 @@ public partial class MainWindow : Window
             ForgetOpening(server.Id, opening);
         }
 
+        /* #14064: the app can close during any wait of this method. The window and the store are then not to be used any more. */
+        if (ClosingCleanupStarted)
+        {
+            return;
+        }
+
         // Check if tab already open
         if (_openServerTabs.TryGetValue(server.Id, out var existingTab))
         {
@@ -1806,6 +1939,11 @@ public partial class MainWindow : Window
             await serverTab.ShowIncidentAsync(first.View, first.FromUtc, first.ToUtc, reload: false);
         }
 
+        if (ClosingCleanupStarted)
+        {
+            return;
+        }
+
         // Show existing historical data immediately
         serverTab.RefreshData();
 
@@ -1816,13 +1954,16 @@ public partial class MainWindow : Window
             StatusText.Text = collecting;
             try
             {
-                await Task.Run(() => _collectorService.RunAllCollectorsForServerAsync(server));
+                await _collectorService.StartTabOpenRunAsync(server, _backgroundCts.Token);
+                if (ClosingCleanupStarted) return;
                 serverTab.FirstCollectionFinished();
                 /* The collectors reached the server, so a connection status the cycle's check has not filled in yet is checked
                    now: the status bar, the Overview card and the sidebar dot then say the same thing about this server. */
                 if (_serverManager.GetConnectionStatus(server.Id).IsOnline is null)
                     await _serverManager.CheckConnectionAsync(server.Id);
+                if (ClosingCleanupStarted) return;
                 var collectionOff = !server.IsEnabled && !await serverTab.HasCollectedAsync();
+                if (ClosingCleanupStarted) return;
                 _serverStatusSuffix[server.Id] = collectionOff ? CollectionOffSuffix : "Data loaded";
                 /* #8304: worded from the connection check, so a server the check could not reach is called offline, not connected:
                    its collectors just ran and reached nothing, and the tab shows stored data. When the person has moved to another
@@ -1838,6 +1979,10 @@ public partial class MainWindow : Window
                 serverTab.RefreshData();
                 UpdateCollectorHealth();
                 _ = RefreshOverviewAsync();
+            }
+            catch (Exception) when (ClosingCleanupStarted)
+            {
+                /* The close stopped the run, or closed the store under a read above: not a collection error. */
             }
             catch (Exception ex)
             {
@@ -1863,7 +2008,7 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Connects to a server that has no tab and adds its tab, or returns null when the person did not go on to connect.</summary>
+    /// <summary>Connects to a server that has no tab and adds its tab, or returns null when the person did not go on to connect or the app is closing.</summary>
     private async Task<(ServerTab Tab, TabItem Item)?> AddServerTabAsync(ServerConnection server)
     {
         /* A server whose host this user has not confirmed opens Edit Server instead, once, with the sentence saying what
@@ -1903,6 +2048,10 @@ public partial class MainWindow : Window
             // Allow interactive auth (MFA) when user explicitly opens a server
             status = await (CheckServerOnOpen?.Invoke(server.Id)
                 ?? _serverManager.CheckConnectionAsync(server.Id, allowInteractiveAuth: true));
+            if (ClosingCleanupStarted)
+            {
+                return null;
+            }
         }
 
         var utcOffset = status.UtcOffsetMinutes ?? 0;
@@ -1941,37 +2090,8 @@ public partial class MainWindow : Window
                 }
             });
         };
-        Func<Task> refreshHandler = async () =>
-        {
-            if (_collectorService != null)
-            {
-                /* Registered with the reset gate for the whole run, the way the scheduled sweep and the
-                   tab-open sweep are. Unregistered, the size-triggered reset could delete monitor.duckdb
-                   while these collectors held connections to it; connections opened afterwards attach to
-                   the deleted instance, the reset's re-initialization binds to it too, and everything
-                   collected until the next restart is lost. The registration belongs here and not inside
-                   RunCollectorAsync: that method also runs inside the registered sweeps, and a nested
-                   registration there would wait out the reset's drain timeout. */
-                using var collectionScope = await CollectionResetGate.BeginCollectionAsync();
-
-                /* #7215: this server's turn, so these runs and a scheduled sweep or tab-open run on the same server never share its
-                   telemetry slot. */
-                using var serverTurn = await _collectorService.AcquireServerRunAsync(server);
-
-                var onLoadCollectors = _scheduleManager.GetOnLoadCollectorsForServer(server.Id);
-                foreach (var collector in onLoadCollectors)
-                {
-                    try
-                    {
-                        await _collectorService.RunCollectorAsync(server, collector.Name);
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLogger.Info("MainWindow", $"Re-collection of {collector.Name} failed: {ex.Message}");
-                    }
-                }
-            }
-        };
+        Func<Task> refreshHandler = () =>
+            _collectorService?.StartOnLoadRunAsync(server, _backgroundCts.Token) ?? Task.CompletedTask;
 
         serverTab.AlertCountsChanged += alertHandler;
         serverTab.ApplyTimeRangeRequested += timeRangeHandler;
@@ -2420,12 +2540,18 @@ public partial class MainWindow : Window
         }
     }
 
-    /* #5904: the read-only investigations panel. Modeless, so it can stay open beside the servers; it reads through the
+    /* #5904: the investigations panel. Modeless, so it can stay open beside the servers; it reads through the
        store at Full, as the operator's own window (mcp.dataDetail masks agents over MCP only, so _mcpDataDetail is not used here). */
     private void InvestigationsButton_Click(object sender, RoutedEventArgs e)
     {
         var reader = new PerformanceMonitorLite.Investigations.InvestigationPanelReader(InvestigationStore);
-        new PerformanceMonitorLite.Windows.InvestigationsWindow(reader) { Owner = this }.Show();
+        var agentIdentities = _dataService is { } dataService
+            ? new PerformanceMonitorLite.Windows.AgentIdentitiesViewModel(
+                new Database.AgentIdentityStore(_databaseInitializer),
+                () => AgentIdentityServers.CoveredAsync(_serverManager, dataService),
+                () => AgentIdentityServers.Names(_serverManager))
+            : null;
+        new PerformanceMonitorLite.Windows.InvestigationsWindow(reader, agentIdentities) { Owner = this }.Show();
     }
 
     private async void ManageTagsButton_Click(object sender, RoutedEventArgs e)
@@ -2852,6 +2978,7 @@ public partial class MainWindow : Window
         _collectorService?.ClearHealthForServer(removedServerId);
         _agAlertEvaluator.Forget(removedServerId);
         _dagAlertEvaluator.Forget(removedServerId);
+        _agentIdentityAlerts?.Forget(removedServerId);
         _watchingSince.Forget(server.Id);
         _alertStateService.RemoveServerState(server.Id);
         /* #4795: the connection alert keeps its own per-server state, keyed by the connection's id rather than the

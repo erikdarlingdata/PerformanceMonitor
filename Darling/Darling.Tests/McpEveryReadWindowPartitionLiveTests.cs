@@ -49,6 +49,7 @@ namespace Darling.Tests;
 /// reads dropping out of it. The output lists, for every read held, which of the three rows each window counts.</para>
 /// </summary>
 [Collection("gap-cache-serial")]
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEveryReadStore>
 {
     /// <summary>The least share of the windowed reads the rule is applied to. The seed's generated values do not reach a few reads, which

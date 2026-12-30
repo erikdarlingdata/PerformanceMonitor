@@ -37,7 +37,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `compare_pg_plans` | `collect.pg_plan_capture` |
 | `find_database` | `collect.database_states`<br>`collect.servers` |
 | `find_hotspots` | `collect.tempdb_stats` (through `collect.v_tempdb_stats`)<br>`collect.database_size_stats` (through `collect.v_database_size_stats`)<br>`collect.perfmon_stats` (through `collect.v_perfmon_stats`, when `auto_analyze_single=true`)<br>`collect.query_snapshots` (through `collect.v_query_snapshots`, when `auto_analyze_single=true`)<br>`collect.default_trace_events` (when `auto_analyze_single=true`)<br>`collect.server_properties` (when `auto_analyze_single=true`) |
-| `find_queries_by_text` | `collect.query_store_text`<br>`collect.query_store_text_seen`<br>`collect.query_stats`<br>`collect.query_text_dim`<br>`collect.servers` |
+| `find_queries_by_text` | `collect.query_store_text`<br>`collect.query_store_text_seen`<br>`collect.query_stats`<br>`collect.query_text_dim`<br>`collect.query_text_dim_seen`<br>`collect.servers` |
 | `find_schema_objects` | `collect.schema_objects`<br>`collect.schema_columns`<br>`collect.schema_constraints`<br>`collect.schema_indexes`<br>`collect.schema_capture_state`<br>`collect.ag_database_replica_states`<br>`collect.servers` |
 | `get_active_queries` | `collect.query_snapshots`<br>`config.query_tag_map` (only when tag given)<br>`config.query_tags` (only when tag given) |
 | `get_active_query_plan_xml` | `collect.query_snapshots` |
@@ -225,7 +225,10 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `call_tool` | None. It calls the tool it names, and that tool reads its own store objects. |
 | `describe_custom_view_catalog` | None. The catalog is built into the service. |
 | `find_tools` | None. It searches the tools the connection can call. |
+| `get_agent_activity` | `collect.agent_activity`<br>`config.agent_identities`<br>`collect.servers`<br>`collect.collection_log` (coverage) |
 | `get_agent_changes` | `config.investigation_journal`<br>`config.config_alert_log`<br>`config.investigation_requests`<br>`config.investigation_evidence`<br>`config.config_service`<br>`collect.servers` |
+| `get_agent_permission_changes` | `collect.agent_permission_changes`<br>`collect.agent_permission_snapshots` (empty answer)<br>`config.agent_identities` (empty answer)<br>`collect.servers` |
+| `get_agent_permissions` | `config.agent_identities`<br>`collect.agent_permission_snapshots`<br>`collect.servers` |
 | `get_alert_settings` | `config.config_alert_settings`<br>`config.config_notification`<br>`config.config_threshold_overrides` |
 | `get_change_watches` | `config.change_watches`<br>`config.change_watch_changes`<br>`config.perfcast_applied_changes` (the applied keys, when no `watch_id` is given) |
 | `get_change_windows` | `config.investigation_change_windows`<br>`config.investigation_requests`<br>`collect.servers` |
@@ -274,6 +277,8 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `list_investigation_requests` | `config.investigation_requests`<br>`config.investigation_request_alerts`<br>`config.investigation_change_windows`<br>`collect.servers` |
 | `list_query_tag_rules` | `config.query_tag_rules`<br>`config.query_tags`<br>`config.query_tag_state` |
 | `list_query_tags` | `config.query_tags`<br>`config.query_tag_assignments`<br>`config.query_tag_rules`<br>`config.query_tag_state`<br>`collect.servers` |
+| `list_agent_identities` | `config.agent_identities`<br>`config.config_monitored_servers` |
+| `suggest_agent_identities` | `collect.query_snapshots`<br>`config.agent_identities`<br>`config.config_monitored_servers` |
 | `list_servers` | `collect.servers`<br>`config.config_monitored_servers`<br>`collect.collection_log`<br>`collect.v_collection_log` |
 | `measure_store_table` | `collect.store_metrics`<br>TimescaleDB's `timescaledb_information.hypertables` and `timescaledb_information.chunks`, measured with `pgstattuple` |
 | `validate_custom_alert_rule` | None. It checks the definition that you pass in. |
@@ -329,6 +334,8 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `kill_session` | `collect.server_properties`<br>`collect.dmv_blocking_snapshots` (through the view `collect.v_dmv_blocking_snapshots`)<br>`collect.blocked_process_reports` |
 | `mark_perfcast_problem_resolved` | `config.perfcast_problem_marks` (insert) |
 | `merge_deadlock_signatures` | `config.investigation_signature_merges`<br>`config.investigation_signature_days` |
+| `mark_agent_identity` | `config.agent_identities` (insert or update, as the store owner)<br>`config.config_monitored_servers` |
+| `unmark_agent_identity` | `config.agent_identities` (delete, as the store owner) |
 | `mint_personal_token` | `config.mcp_personal_token` (insert)<br>`config.investigation_journal` |
 | `mute_analysis_finding` | `config.analysis_muted`<br>`collect.analysis_findings` |
 | `new_password_key` | None. It writes a key file into the service's own pending-password-keys folder on its machine and answers with the file's path and the key's fingerprint. |

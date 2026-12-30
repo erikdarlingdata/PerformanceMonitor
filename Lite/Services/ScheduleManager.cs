@@ -650,6 +650,21 @@ public class ScheduleManager
         }
     }
 
+    /// <summary>#14072: the longest interval of an enabled daily-or-longer collector in any server's schedule, at least a day.
+    /// One archive read of last runs that reaches back this far serves every server.</summary>
+    internal int GetLongestDailyIntervalMinutes()
+    {
+        lock (_lock)
+        {
+            return _serverOverrides.Values.SelectMany(over => over.Collectors)
+                .Concat(_defaultSchedule)
+                .Where(s => s.Enabled)
+                .Select(s => CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(s.FrequencyMinutes))
+                .Append(DailyIntervalMinutes)
+                .Max();
+        }
+    }
+
     /// <summary>
     /// #4938: fills in the last run of collectors from the local collection_log at start-up. The run state lives in
     /// memory, so without this every collector is "never run, due now" after a launch. A run already on record
@@ -852,7 +867,7 @@ public class ScheduleManager
 
     /// <summary>
     /// #4938: records a failed attempt as the run of a daily-or-longer collector (<see cref="IsDailyOrLonger"/>), matching
-    /// the start-up read, which counts every collection_log row. Otherwise a failing collector runs every sweep.
+    /// the start-up read, which counts every collection_log row but a CANCELLED one. Otherwise a failing collector runs every sweep.
     /// </summary>
     public void MarkCollectorAttemptForServer(string serverId, string collectorName, DateTime attemptTime)
     {
@@ -1566,6 +1581,7 @@ public class ScheduleManager
             new() { Name = "default_trace_events", Enabled = true, FrequencyMinutes = 5, RetentionDays = 30, Description = "Built-in Default Trace events via sys.fn_trace_gettable: file auto-grow/shrink stalls, severe ErrorLog writes, schema DDL, security audits, and Server Memory Change (not collected on Azure SQL DB)" },
             new() { Name = "job_history", Enabled = true, FrequencyMinutes = 5, RetentionDays = 365, Description = "Retained SQL Agent job-run history from msdb.dbo.sysjobhistory (per-step results, retries, durations, failures) deduped on the instance_id high-water mark; up to a year retained for the Job History tab (not collected on Azure SQL DB)" },
             new() { Name = "agent_status", Enabled = true, FrequencyMinutes = 5, RetentionDays = 7, Description = "SQL Agent service status (Running/Stopped from sys.dm_server_services) and next scheduled run from msdb; drives the Job History tab header (not collected on Azure SQL DB)" },
+            new() { Name = "agent_permission_snapshots", Enabled = true, FrequencyMinutes = 60, RetentionDays = 90, Description = "What each marked agent identity holds: server roles and permissions, and in each online database its users, roles and permissions. Checked hourly, stored when it changed or once a day; reads nothing until an identity is marked (not collected on Azure SQL DB)" },
             new() { Name = "ag_replica_states", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Availability Group replica health (role, operational/connected state, recovery and synchronization health) from sys.dm_hadr_availability_replica_states; zero rows on a server with no AGs (not collected on Azure SQL DB)" },
             new() { Name = "ag_database_replica_states", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Availability Group per-database replica health (synchronization state, send/redo queue sizes and rates, secondary lag) from sys.dm_hadr_database_replica_states; zero rows on a server with no AGs (not collected on Azure SQL DB)" },
             new() { Name = "dag_link_states", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Distributed availability group link state (connected state, synchronization health, last connection error between the two member groups) from sys.dm_hadr_availability_replica_states; zero rows on a server with no distributed AG (not collected on Azure SQL DB)" },

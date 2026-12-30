@@ -101,7 +101,7 @@ VALUES ($1, $2, $3, 'route-11356', $4, $5, $5, $6, $6, $7, 0, $8, $9, $10)",
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await ExecAsync(connection, "SET search_path = " + PgSchemaGenerator.SearchPath, ct);
         await ExecAsync(connection, @"
 INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES ($1, 'route-11356', TRUE), ($2, 'route-11357', TRUE)

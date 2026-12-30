@@ -5676,6 +5676,26 @@ public sealed class DarlingSelfAlertTests
         Assert.All(h.Deliverer.Outcomes, o => Assert.Equal("AG Failover", o.MetricName));
     }
 
+    /// <summary>#14114: the reconnect notice closes the row of the server that sent the disconnect, not of the one that saw the reconnect.</summary>
+    [Fact]
+    public async Task AReplicaReconnectSeenByAnotherServer_IsSentUnderTheServerThatSentTheDisconnect()
+    {
+        var h = new Harness();
+        var e = h.Build();
+        AgReplicaReading[] Group(string connected) =>
+            [ReplicaRow(role: "SECONDARY", connected: connected, replica: "NODE2", isLocal: false, groupId: GroupA)];
+
+        await e.ApplyAgReplicaHealthAsync(200001, "NODE1", Group("CONNECTED"), Ct);
+        await e.ApplyAgReplicaHealthAsync(200001, "NODE1", Group("DISCONNECTED"), Ct);
+        h.Now = h.Now.AddHours(2);
+        await e.ApplyAgReplicaHealthAsync(200003, "NODE3", Group("CONNECTED"), Ct);
+
+        Assert.Equal(
+            new[] { ("AG Replica Disconnected", "NODE1"), ("AG Replica Reconnected", "NODE1") },
+            h.Deliverer.Outcomes.Select(o => (o.MetricName, o.ServerName)));
+        Assert.Equal(h.Deliverer.Outcomes[0].ServerKey, h.Deliverer.Outcomes[1].ServerKey);
+    }
+
     /* ---------------- #13889: without a cluster, the id is a hash of the group's name ---------------- */
 
     private const string NoClusterAg = "DAG1";

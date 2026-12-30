@@ -270,10 +270,7 @@ public sealed class QueryTrendRollupRawTailLiveTests
                     "The hourly tier needs TimescaleDB: it is the rollup's continuous aggregate.");
                 await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
-                await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-                {
-                    await stop.ExecuteNonQueryAsync(ct);
-                }
+                await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
                 await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 

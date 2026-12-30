@@ -20,7 +20,7 @@
  * KnownPatternsPageBehaviourTests. All entry text, the note above all, reaches the DOM through el()/textContent.
  */
 
-import { storeHeaders, el, mount, showRefusal, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, parseUtc, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
+import { storeHeaders, el, mount, titleFromPick, showRefusal, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, parseUtc, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
 import { METRIC_NAMES } from "../metric-names.js";
 import * as api from "../alerts-api.js";
 import { distinctLabels } from "../server-order.js";
@@ -168,7 +168,7 @@ let form = null;
 let busy = false;
 /* The open form's Save button, disabled while a save is out. */
 let saveButton = null;
-/* The registered servers, {id, label}, for the picker and the Scope column. */
+/* The registered servers, {id, label, disabled}, for the picker and the Scope column. */
 let servers = [];
 
 function serverLabel(id) {
@@ -183,7 +183,7 @@ async function loadServers() {
   const rows = Array.isArray(res.data) ? res.data : res.data && Array.isArray(res.data.servers) ? res.data.servers : [];
   servers = distinctLabels(rows
     .filter((r) => Number.isInteger(r.server_id))
-    .map((r) => ({ id: r.server_id, address: r.server_name, label: r.display_name || r.server_name || "server " + r.server_id })));
+    .map((r) => ({ id: r.server_id, address: r.server_name, label: r.display_name || r.server_name || "server " + r.server_id, disabled: r.status === "Disabled" })));
 }
 
 export async function renderKnownPatterns(main) {
@@ -309,14 +309,14 @@ function textInput(key, label, type, attrs) {
 
 function serverSelect() {
   const options = [el("option", { value: "", text: "All servers" })].concat(
-    servers.map((s) => el("option", { value: String(s.id), text: s.label })));
+    servers.map((s) => el("option", { value: String(s.id), text: s.disabled ? s.label + " (disabled)" : s.label })));
   const current = form.values.server_id || "";
   /* A server the picker no longer lists stays selectable so an edit does not silently widen the entry to every server. */
   if (current && !servers.some((s) => String(s.id) === current)) options.push(el("option", { value: current, text: "server " + current }));
   const select = el("select", { class: "mute-input", "aria-label": "Server", "data-field": "server_id" }, options);
   select.value = current;
   select.addEventListener("change", () => { form.values.server_id = select.value; });
-  return select;
+  return titleFromPick(select);
 }
 
 function formNode() {

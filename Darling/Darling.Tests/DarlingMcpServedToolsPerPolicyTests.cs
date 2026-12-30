@@ -33,6 +33,7 @@ namespace Darling.Tests;
 /// PM_SERVED_TOOLS_CAPTURE set, the test writes the rows, the hashes and the pinned hashes in <see cref="ExpectedHashes"/>. The hashes are not
 /// asserted, because any description edit moves them.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class DarlingMcpServedToolsPerPolicyTests
 {
     private static readonly (string Name, DarlingMcpWritePolicy.Effective Policy, bool AgentMuteRules)[] Policies =
@@ -176,8 +177,11 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_active_queries 11111 FanOut server_name",
         "get_active_query_plan_xml 11111 FanOut server_name",
         "get_ag_health 11111 FanOut server_name",
+        "get_agent_activity 11111 FanOut server_name",
         "get_agent_alerts 11111 FanOut server_name",
         "get_agent_changes 11111 FanOut",
+        "get_agent_permission_changes 11111 FanOut server_name",
+        "get_agent_permissions 11111 FanOut server_name",
         "get_alert_history 11111 FanOut server_name",
         "get_alert_settings 11111 FanOut server_name",
         "get_analysis_facts 11111 FanOut server_name",
@@ -390,6 +394,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_waiting_tasks 11111 FanOut server_name",
         "get_web_access_groups 00100 StoreRequired",
         "kill_session 01111 StoreRequired server_name",
+        "list_agent_identities 00100 StoreRequired",
         "list_alert_sources 11111 FanOut",
         "list_custom_alert_rules 11111 FanOut",
         "list_custom_alert_templates 11111 AnyOneStore",
@@ -398,6 +403,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "list_query_tag_rules 11111 FanOut",
         "list_query_tags 11111 FanOut",
         "list_servers 11111 FanOut",
+        "mark_agent_identity 00100 StoreRequired server_name",
         "mark_perfcast_problem_resolved 01100 StoreRequired server_name",
         "measure_store_table 11111 FanOut",
         "merge_deadlock_signatures 01111 StoreRequired server_name",
@@ -452,6 +458,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "set_server_xe_session_databases 01100 StoreRequired server_name",
         "start_practice_request 01100 StoreRequired",
         "submit_investigation_report 00011 StoreRequired",
+        "suggest_agent_identities 00100 StoreRequired server_name",
         "test_connection 01100 StoreRequired server_name",
         "test_custom_alert_rule 11111 StoreRequired",
         "test_query_tag_rule 11111 FanOut",
@@ -460,6 +467,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "undo_agent_change 01100 StoreRequired",
         "undo_plan_change 01100 StoreRequired",
         "unforce_query_store_plan 01111 StoreRequired server_name",
+        "unmark_agent_identity 00100 StoreRequired",
         "unmute_analysis_finding 01100 StoreRequired server_name",
         "update_alert_settings 01100 StoreRequired",
         "update_custom_alert_rule 01111 StoreRequired",

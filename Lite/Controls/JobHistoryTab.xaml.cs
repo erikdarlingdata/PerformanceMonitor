@@ -36,6 +36,9 @@ public partial class JobHistoryTab : UserControl
     /// <c>MainWindow.AlertEngine.cs</c>, beside the engine editions it resolves a server's edition from. Null offers none, so the rows
     /// alone name the servers.</summary>
     internal Func<IReadOnlyDictionary<int, string>>? OfferedServers { get; set; }
+
+    /// <summary>The configured servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
     private Func<IReadOnlyDictionary<int, ServerClock>>? _openTabClocks;
     private DataGridFilterManager<JobHistoryRow>? _filterManager;
     private readonly ScopedLoadGenerations _loads = new();
@@ -151,7 +154,7 @@ public partial class JobHistoryTab : UserControl
     /// Puts one load's rows on the grid. Synchronous on purpose: <see cref="JobHistoryLoadSteps.BindWhenCurrentAsync{T}"/> runs it
     /// straight after the last supersede check, with nothing awaited between (#5703).
     /// </summary>
-    private void BindRows(List<JobHistoryRow> all, IReadOnlyDictionary<int, ServerClock> readClocks)
+    internal void BindRows(List<JobHistoryRow> all, IReadOnlyDictionary<int, ServerClock> readClocks)
     {
         foreach (var (id, readClock) in readClocks)
         {
@@ -624,6 +627,7 @@ public partial class JobHistoryTab : UserControl
             PopulateCategoryFilter(rows);
         });
 
+    /// <summary>Brings the Server filter up to date with a read, and gives the read's rows the names it shows (#14148).</summary>
     private void PopulateServerFilter(List<JobHistoryRow> rows)
     {
         /* #5703: the choices only grow (JobHistoryFilterChoices.MergeServers): those already on offer, every configured server (a read that
@@ -631,12 +635,12 @@ public partial class JobHistoryTab : UserControl
         var offered = ServerFilterComboBox.Items
             .OfType<ComboBoxItem>()
             .Skip(1)
-            .Where(i => int.TryParse(i.Tag?.ToString(), out _) && i.Content is string)
-            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!, System.Globalization.CultureInfo.InvariantCulture), (string)i.Content));
+            .Where(i => int.TryParse(i.Tag?.ToString(), out _) && (i.DataContext ?? i.Content) is string)
+            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!, System.Globalization.CultureInfo.InvariantCulture), (string)(i.DataContext ?? i.Content)));
         var currentSelection = ServerFilterComboBox.SelectedIndex > 0
             ? (ServerFilterComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString()
             : null;
-        JobHistoryFilterChoices.ServerChoice? selected = GetSelectedServerId() is int selectedId && ServerFilterComboBox.SelectedItem is ComboBoxItem { Content: string selectedName }
+        JobHistoryFilterChoices.ServerChoice? selected = GetSelectedServerId() is int selectedId && ServerFilterComboBox.SelectedItem is ComboBoxItem picked && (picked.DataContext ?? picked.Content) is string selectedName
             ? new JobHistoryFilterChoices.ServerChoice(selectedId, selectedName)
             : null;
         var servers = JobHistoryFilterChoices.MergeServers(
@@ -648,19 +652,30 @@ public partial class JobHistoryTab : UserControl
             .Select(i => i.Tag?.ToString())
             .ToList();
 
+        /* The item keeps the plain name in DataContext, because the next read merges by it. */
+        var labels = JobHistoryFilterChoices.ServerLabels(servers, RegisteredServers?.Invoke());
+
+        /* A row whose own name is not the choice's name keeps its own. */
+        var labelOf = servers.Zip(labels).ToDictionary(p => p.First, p => p.Second);
+        foreach (var row in rows)
+        {
+            if (labelOf.TryGetValue(new JobHistoryFilterChoices.ServerChoice(row.ServerId, row.ServerName), out var label)) row.ServerLabel = label;
+        }
+
         var newIds = servers.Select(s => s.ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
-        if (newIds.SequenceEqual(existingIds)) return;
+        if (newIds.SequenceEqual(existingIds) && labels.SequenceEqual(ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Content))) return;
 
         ServerFilterComboBox.SelectionChanged -= Filter_SelectionChanged;
 
         while (ServerFilterComboBox.Items.Count > 1)
             ServerFilterComboBox.Items.RemoveAt(1);
 
-        foreach (var (serverId, serverName) in servers)
+        foreach (var ((serverId, serverName), label) in servers.Zip(labels))
         {
             ServerFilterComboBox.Items.Add(new ComboBoxItem
             {
-                Content = serverName,
+                Content = label,
+                DataContext = serverName,
                 Tag = serverId.ToString(System.Globalization.CultureInfo.InvariantCulture)
             });
         }

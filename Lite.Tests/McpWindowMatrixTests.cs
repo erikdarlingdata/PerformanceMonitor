@@ -38,6 +38,7 @@ namespace PerformanceMonitorLite.Tests;
 /// these windows does not error. A tool that breaks the contract is listed in <see cref="ExemptTools"/> with its
 /// reason; a listed tool that now passes fails the test, so a fix deletes its row.</para>
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpWindowMatrixTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
     private static readonly string ServerName = McpReadToolBudgetTests.ServerName;
@@ -79,11 +80,12 @@ public sealed class McpWindowMatrixTests : IClassFixture<SharedDuckDbFixture>, I
     }
 
     /// <summary>
-    /// The tools the window contract does not hold for yet, one row each with the reason. A fix deletes its row. Empty since #7005 part 3: all 60 windowed tools answer the contract.
+    /// The tools the window contract does not hold for yet, one row each with the reason. A fix deletes its row.
     /// </summary>
     private static readonly Dictionary<string, string> ExemptTools = new(StringComparer.Ordinal)
     {
         ["get_slow_mcp_calls"] = "reads its own slow-call table and the in-memory call figures, never a collected metric, and this test builds its recorder as an empty object (#9423)",
+        ["get_agent_permission_changes"] = "stored change rows with their own 365 day retention, not a span of the collector's data (#14040)",
     };
 
     public enum AsOfCase { None, PartlyInside, WhollyBefore }

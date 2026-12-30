@@ -29,12 +29,6 @@ public sealed class SetLocalOutsideTransactionLiveTests
     private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #9343 tests.";
     private const string SetLocalWarning = "can only be used in transaction blocks";
 
-    private static async Task Exec(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(ct);
-    }
-
     /// <summary>A fresh store runs the continuous aggregate setup (which creates each view and then its index blocks), and a second pass runs the
     /// convergence path over views that already exist. Neither raises the SET LOCAL warning.</summary>
     [Fact]
@@ -56,7 +50,7 @@ public sealed class SetLocalOutsideTransactionLiveTests
             Assert.SkipWhen(!timescaleEnabled, "The live #9343 test needs TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
             var created = await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             Assert.True(created > 0, "the fresh-store setup created no aggregate, so it ran none of the index blocks");

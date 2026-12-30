@@ -106,7 +106,7 @@ public sealed class QueryHeatmapHourlyLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET is_enabled = TRUE WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct,

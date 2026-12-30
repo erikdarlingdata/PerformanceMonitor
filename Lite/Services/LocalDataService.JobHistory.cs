@@ -567,6 +567,13 @@ public class JobHistoryRow
     public DateTime CollectionTime { get; set; }
     public int ServerId { get; set; }
     public string ServerName { get; set; } = "";
+
+    /// <summary>What the Server column shows (#14148): <see cref="ServerName"/>, with the server's address when another server has that
+    /// name too. For reading only: everything that identifies the server takes the name or the id.</summary>
+    public string ServerLabel { get => _serverLabel ?? ServerName; set => _serverLabel = value; }
+
+    private string? _serverLabel;
+
     public long InstanceId { get; set; }
     public string JobId { get; set; } = "";
     public string JobName { get; set; } = "";

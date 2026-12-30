@@ -115,7 +115,7 @@ internal static class DarlingMcpInstructions
         served.Any(DarlingMcpWritePolicy.IsInvestigation) && !WritesArmServed(served);
 
     /// <summary>The preamble sentence that names <c>purge_now</c> (#6542) and <c>remove_perfcast_applied_change</c> (#10536), writes an agent token is never served.</summary>
-    private const string PurgeSentence = " With writes on, purge_now deletes history older than the retention given, and remove_perfcast_applied_change removes a PerfCast applied-change record made by mistake.";
+    private const string PurgeSentence = " With writes on, purge_now deletes history older than the given retention, and remove_perfcast_applied_change a mistaken PerfCast applied-change record.";
 
     /// <summary>The Workflow line's last step, which names a write tool; <see cref="Compose"/> drops it when that
     /// tool is not served. <c>RenderedInstructions_NameOnlyServedTools</c> fails if this stops matching the line.</summary>
@@ -287,18 +287,18 @@ internal static class DarlingMcpInstructions
 
     /// <summary>The preamble up to the settings paragraph, which <see cref="Compose"/> appends for the policy it renders.</summary>
     private const string PreambleHead = """
-        You are connected to a SQL Server and PostgreSQL performance monitor: PerformanceMonitor Darling, the headless collector service.
+        You are connected to PerformanceMonitor Darling, the headless collector service that monitors SQL Server and PostgreSQL.
 
         ## What this server can and cannot do
 
-        This server reads previously collected performance data. It cannot run SQL on a monitored server or run ad-hoc diagnostics; only the server action tools act on one. With writes on, purge_now deletes history older than the retention given, and remove_perfcast_applied_change removes a PerfCast applied-change record made by mistake.
+        It reads collected performance data and cannot run SQL or ad-hoc diagnostics on a monitored server; only the server action tools act on one. With writes on, purge_now deletes history older than the given retention, and remove_perfcast_applied_change a mistaken PerfCast applied-change record.
 
         """;
 
     private const string BodyHead = """
         ## How Data Is Collected
 
-        The Darling service collects 24/7; most collectors every 1 to 15 minutes, some hourly or daily (`get_collector_schedules` gives each interval). `server_name` resolves against the registry (exact, then partial). `analyze_server` needs 24+ hours of history (`wait_stats` for a SQL Server target, `pg_database_stats` for a PostgreSQL target) or returns `insufficient_data`.
+        The service collects 24/7, most collectors every 1 to 15 minutes, some hourly or daily (`get_collector_schedules` gives each interval). `server_name` resolves against the registry (exact, then partial). `analyze_server` needs 24+ hours of history (`wait_stats` for SQL Server, `pg_database_stats` for PostgreSQL) or returns `insufficient_data`.
 
         ## Tools
         """;

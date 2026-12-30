@@ -5064,7 +5064,7 @@ $previousManifest = Read-DarlingInstallManifest $manifestPath
 # between the two the service can legitimately have been stopped by someone else or crashed on its own.
 if ((Get-Service -Name $serviceName).Status -ne 'Stopped') {
     Note "Stopping '$serviceName'..."
-    Stop-Service -Name $serviceName -Force
+    Stop-Service -Name $serviceName -Force -NoWait
     try { (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(6)) }
     catch { Fail "'$serviceName' did not reach Stopped within six minutes. Nothing has been copied. Check what it is waiting on and re-run." }
 }

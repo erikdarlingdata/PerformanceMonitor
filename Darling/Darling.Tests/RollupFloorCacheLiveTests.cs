@@ -703,10 +703,7 @@ public sealed class RollupFloorCacheLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         Assert.True(await LiveTimescaleProbe.TryEnableAsync(connectionString, ct), "TimescaleDB must be available on CI for the live #4957 floor cache tests");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
     }

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -99,6 +100,9 @@ public partial class DuckDbInitializer
     /// test can shorten it.
     /// </summary>
     internal TimeSpan ReopenGateWarningInterval { get; set; } = CollectionResetGate.DrainTimeout;
+
+    /// <summary>How many holds of the store's lock the line about a fatal error names (#14161).</summary>
+    internal const int MaxHoldsNamedAtFailure = 12;
 
     /* Test seam: runs inside each reopen attempt, after it holds the collection gate and before it opens the file. */
     internal Action? BeforeReopenAttemptForTests { get; set; }
@@ -405,9 +409,10 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Called where a database operation failed. A FATAL error, whatever its text, marks the database reopening and
-    /// starts one background reopen, or marks it failed after <see cref="MaxReopenCycles"/>. A damaged-store error
-    /// (<see cref="IsDamagedStore"/>) queues a length check. Takes no lock, so a read-lock holder may call it.
+    /// Called where a database operation failed, and by a connection open that meets an invalidated database. A FATAL error,
+    /// whatever its text, marks the database reopening and starts one background reopen, or marks it failed after
+    /// <see cref="MaxReopenCycles"/>. A damaged-store error (<see cref="IsDamagedStore"/>) queues a length check. Takes no
+    /// store lock, so a read-lock holder may call it.
     /// </summary>
     public void ReportFailure(Exception exception)
     {
@@ -422,6 +427,8 @@ public partial class DuckDbInitializer
         }
 
         bool reopening;
+        IReadOnlyList<StoreLockHolder> holds;
+        int collections;
 
         lock (_healthGate)
         {
@@ -430,6 +437,9 @@ public partial class DuckDbInitializer
                 return;
             }
 
+            /* Read before the reopen starts, whose own write lock would be listed too (#14161). */
+            holds = StoreLockHolders.Snapshot();
+            collections = CollectionResetGate.CollectionsInFlight;
             reopening = _reopenCycles < MaxReopenCycles;
 
             if (reopening)
@@ -457,6 +467,11 @@ public partial class DuckDbInitializer
                 + "so collection and alerting stay stopped until Lite is restarted",
                 MaxReopenCycles);
         }
+
+        /* A collection writes without the store's lock, so it is not among the holds. */
+        _logger?.LogError(
+            "When the fatal error was reported, {Count} collections were running. {Holds}",
+            collections, holds.Count > 0 ? StoreLockTimeoutException.FormatHolders(holds, MaxHoldsNamedAtFailure) : "Nothing held the store's lock.");
     }
 
     /// <summary>

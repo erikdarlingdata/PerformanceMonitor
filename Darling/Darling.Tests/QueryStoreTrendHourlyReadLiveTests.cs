@@ -39,7 +39,7 @@ public sealed class QueryStoreTrendHourlyReadLiveTests
         var rig = await QueryStoreShortOldWindowLiveTests.StartAsync(ct);
         await QueryStoreShortOldWindowLiveTests.WriteAsync(rig, 6, s.AddHours(3), ct, collectedAfterMinutes: 30, executions: 10);
         await QueryStoreShortOldWindowLiveTests.WriteAsync(rig, 6, s.AddHours(3), ct, collectedAfterMinutes: 70, executions: 25);
-        await ExecAsync(rig.Connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(rig.Connection, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(rig.Connection, null, ct);
         foreach (var view in new[] { TimescaleSupport.QueryStoreStatsIntervalHourlyView, TimescaleSupport.QueryStoreStatsCorrectedHourlyView })
         {

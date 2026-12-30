@@ -78,10 +78,7 @@ public sealed class RawPurgeTriggerGateErrorTests
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, default);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
 
-            await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection) { CommandTimeout = SetupTimeoutSeconds })
-            {
-                await stop.ExecuteNonQueryAsync();
-            }
+            await ScratchPostgres.StopSchedulerAsync(connection, TestContext.Current.CancellationToken);
 
             return (connection, scratch);
         }

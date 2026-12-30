@@ -2099,8 +2099,13 @@ try {
     },
     /* #7949: what the scope pickers (routes, profiles and the People grant box all read it) are built from. */
     scopes: async (param) => {
-      scopeSetup(param, () => null);
-      return await page.readScopes();
+      scopeSetup(param, (method, url) => (param === "samename" && method === "GET" && url === "/api/investigation-notes/pending?all=true"
+        ? { status: 200, body: { notes_returned: 0, truncated: false, notes: [] } } : null));
+      if (param !== "samename") return await page.readScopes();
+      state.servers = [server(3, "Orders", { server_name: "sql-a" }), server(7, "Orders", { server_name: "sql-b", status: "Disabled" })];
+      const scopes = await page.readScopes();
+      await mountPage("pending");
+      return { ...scopes, note: optionValues(byAttr(main, "data-note-field", "server_id")[0]) };
     },
     pure: async () => {
       const request = JSON.parse(await readStdin());

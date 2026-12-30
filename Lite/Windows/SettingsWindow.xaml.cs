@@ -173,7 +173,7 @@ public partial class SettingsWindow : Window
             return new ServerScheduleRow
             {
                 ServerId = s.Id,
-                ServerName = s.DisplayName,
+                ServerName = s.PickerName,
                 Preset = summary.Preset,
                 Status = summary.Status,
                 PresetDetail = summary.PresetDetail
@@ -203,7 +203,7 @@ public partial class SettingsWindow : Window
         var server = _serverManager.GetAllServers().FirstOrDefault(s => s.Id == row.ServerId);
         if (server == null) return;
 
-        var editor = new CollectorScheduleEditorWindow(_scheduleManager, _serverManager, server.Id, server.DisplayName) { Owner = this };
+        var editor = new CollectorScheduleEditorWindow(_scheduleManager, _serverManager, server) { Owner = this };
         editor.ShowDialog();
 
         if (editor.Saved)

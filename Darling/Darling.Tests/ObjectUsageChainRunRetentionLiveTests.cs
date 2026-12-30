@@ -73,7 +73,7 @@ public sealed class ObjectUsageChainRunRetentionLiveTests
         var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, Node, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureObjectUsageHypertablesAsync(connection, NullLogger.Instance, ct));
 
@@ -265,7 +265,7 @@ AND   NOT EXISTS
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, Node, ct);
-            await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             Assert.True(await TimescaleSupport.EnsureObjectUsageHypertablesAsync(connection, NullLogger.Instance, ct));
             await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT set_chunk_time_interval('collect.index_object_stats', INTERVAL '24 hours')");

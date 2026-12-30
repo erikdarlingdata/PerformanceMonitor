@@ -341,6 +341,9 @@
             <TabItem Header="A_gent Changes">
                 <local:AgentChangesTab x:Name="AgentChangesView"/>
             </TabItem>
+            <TabItem Header="Agent Id_entities">
+                <local:AgentIdentitiesTab x:Name="AgentIdentitiesView"/>
+            </TabItem>
             <TabItem Header="Server Ac_tions">
                 <local:ServerActionsTab x:Name="ServerActionsView"/>
             </TabItem>

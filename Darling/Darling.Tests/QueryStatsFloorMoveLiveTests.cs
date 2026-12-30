@@ -96,7 +96,7 @@ public sealed class QueryStatsFloorMoveLiveTests
     /// </summary>
     private static async Task SeedAsync(NpgsqlConnection connection, DateTime lastCollection, CancellationToken ct)
     {
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         /* Migration leaves the tables plain (#7152): the service's conversion step makes query_stats a hypertable, and the store compresses its old chunks. */
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(QueryStatsCollector.Instance), ct);

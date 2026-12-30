@@ -17,6 +17,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -221,6 +222,80 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         var noon = await service.PlanObjectUsageDaysAsync(ServerId, _today.AddDays(-5).AddHours(12));
         Assert.Equal(4, noon.SummedDays.Count);
         Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-5)), noon.SummedDays);
+    }
+
+    private static (string Name, long Executions, DateTime? Last)[] NamesOf(ObjectReferenceWindow read, params string[] names) =>
+        read.References.Where(r => names.Contains(r.ObjectName)).OrderBy(r => r.ObjectName, StringComparer.Ordinal)
+            .Select(r => (r.ObjectName, r.Executions, r.LastExecutionUtc)).ToArray();
+
+    /// <summary>#14155: Query Store gave ids 60 (Sales) and 61 (Other) to another statement between two days. A snapshot of a day without
+    /// any text, and an id with one text beside a NULL one, are there too.</summary>
+    [Fact]
+    public async Task AQueryIdUsedForTwoStatements_CountsEachStatementsObjectsWithItsOwnExecutions_FromTheRowsAndFromTheSums()
+    {
+        var before = _today.AddDays(-7).AddHours(8);
+        var after = _today.AddDays(-2).AddHours(8);
+        var service = await OpenAsync(c =>
+        {
+            Snapshot(c, before.AddMinutes(5), before, "Sales", 60, 7001, 4, "Adhoc", "select 1 from dbo.vBefore", viaDimension: true);
+            Snapshot(c, before.AddMinutes(35), before, "Sales", 60, 7001, 30, "Adhoc", "select 1 from dbo.vBefore", viaDimension: true);
+            Snapshot(c, after.AddMinutes(5), after, "Sales", 60, 1, 5, "Adhoc", "select 1 from dbo.vAfter", viaDimension: false);
+            Snapshot(c, before.AddDays(1).AddMinutes(5), before.AddDays(1), "Sales", 60, 7002, 100, "Adhoc", null, viaDimension: false);
+
+            Snapshot(c, before.AddMinutes(5), before, "Other", 61, 7003, 11, "Adhoc", "select 1 from Sales.dbo.vCross", viaDimension: false);
+            Snapshot(c, after.AddMinutes(5), after, "Other", 61, 2, 1000, "Adhoc", "select 1 from dbo.Elsewhere", viaDimension: true);
+
+            Snapshot(c, before.AddMinutes(5), before, "Sales", 62, 7004, 3, "Adhoc", "select 1 from dbo.vOneText", viaDimension: true);
+            Snapshot(c, after.AddMinutes(5), after, "Sales", 62, 3, 6, "Adhoc", null, viaDimension: false);
+        });
+
+        var start = _today.AddDays(-9);
+        var plan = await AssertSameReplyAsync(service, "Sales", start);
+        Assert.Contains(DateOnly.FromDateTime(before), plan.SummedDays);
+        Assert.Contains(DateOnly.FromDateTime(after), plan.SummedDays);
+
+        var executions = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, plan);
+        var read = await service.GetObjectReferencesAsync(ServerId, "Sales", start, executions, null, null, plan);
+        Assert.Equal(
+            new (string, long, DateTime?)[]
+            {
+                ("vAfter", 5, after.AddMinutes(5)),
+                ("vBefore", 30, before.AddMinutes(35)),
+                ("vCross", 11, before.AddMinutes(5)),
+                ("vOneText", 9, after.AddMinutes(5)),
+            },
+            NamesOf(read, "vAfter", "vBefore", "vCross", "vOneText"));
+    }
+
+    /// <summary>#14155: on the day of the change the rows and the sums give each statement its own executions, and an object both statements
+    /// name counts once per execution. An interval both statements share counts for the newer one, and the older keeps its names.</summary>
+    [Fact]
+    public async Task TheDayAQueryIdChangesItsStatement_NamesBothStatementsObjects_FromTheRowsAndFromTheSums()
+    {
+        var hour = _today.AddDays(-2).AddHours(8);
+        var service = await OpenAsync(c =>
+        {
+            Snapshot(c, hour.AddMinutes(5), hour, "Sales", 60, 7001, 30, "Adhoc", "select 1 from dbo.vBefore", viaDimension: true);
+            Snapshot(c, hour.AddHours(2).AddMinutes(5), hour.AddHours(2), "Sales", 60, 1, 5, "Adhoc", "select 1 from dbo.vAfter", viaDimension: false);
+
+            Snapshot(c, hour.AddMinutes(5), hour, "Sales", 63, 1, 8, "Adhoc", "select 1 from dbo.vHidden", viaDimension: false);
+            Snapshot(c, hour.AddMinutes(35), hour, "Sales", 63, 1, 2, "Adhoc", "select 1 from dbo.vShown", viaDimension: false);
+
+            Snapshot(c, hour.AddMinutes(5), hour, "Sales", 64, 1, 30, "Adhoc", "select 1 from dbo.vShared", viaDimension: true);
+            Snapshot(c, hour.AddHours(2).AddMinutes(5), hour.AddHours(2), "Sales", 64, 2, 5, "Adhoc", "select 2 from dbo.vShared", viaDimension: false);
+        });
+
+        var start = _today.AddDays(-5);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Contains(DateOnly.FromDateTime(hour), plan.SummedDays);
+        var executions = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, plan);
+        string[] names = ["vAfter", "vBefore", "vHidden", "vShared", "vShown"];
+
+        var rows = NamesOf(await service.GetObjectReferencesAsync(ServerId, "Sales", start, executions, null, null, ObjectUsageDayPlan.None), names);
+        Assert.Equal([("vAfter", 5L), ("vBefore", 30L), ("vHidden", 0L), ("vShared", 35L), ("vShown", 2L)], rows.Select(r => (r.Name, r.Executions)));
+
+        var sums = NamesOf(await service.GetObjectReferencesAsync(ServerId, "Sales", start, executions, null, null, plan), names);
+        Assert.Equal(rows, sums);
     }
 
     [Fact]
@@ -1941,6 +2016,58 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             Assert.Equal((long)DuckDbInitializer.CurrentSchemaVersion, CountOf(connection, "SELECT MAX(version) FROM schema_version"));
             Assert.Equal((long)ObjectUsageDaySums.AllTables.Length, CountOf(connection, ObjectUsageDaySums.TablesPresentSql));
         }
+    }
+
+    /// <summary>#14155: a v98 store holds one row of executions per query id and day. The day an id changed its statement is archived, and the
+    /// day with one text per id keeps its sums.</summary>
+    [Fact]
+    public async Task AV98StoresSums_KeepADayWithOneTextPerId_AndBuildADayWithTwoAgain()
+    {
+        var changed = _today.AddDays(-6).AddHours(8);
+        await OpenAsync(c =>
+        {
+            Snapshot(c, changed.AddMinutes(5), changed, "Sales", 60, 7001, 30, "Adhoc", "select 1 from dbo.vBefore", viaDimension: true);
+            Snapshot(c, changed.AddHours(2).AddMinutes(5), changed.AddHours(2), "Sales", 60, 7002, 5, "Adhoc", "select 1 from dbo.vAfter", viaDimension: false);
+            Snapshot(c, changed.AddDays(1), changed.AddDays(1), "Sales", 60, 7003, 7, "Adhoc", "select 1 from dbo.vAfter", viaDimension: false);
+        });
+        _store!.Dispose();
+        using (var old = new DuckDBConnection($"Data Source={StorePath}"))
+        {
+            old.Open();
+            Run(old, @"CREATE OR REPLACE TABLE object_usage_day_statements AS
+SELECT server_id, day, database_name, query_id, CAST(sum(executions) AS BIGINT) AS executions, max(last_execution_time) AS last_execution_time
+FROM object_usage_day_statements
+GROUP BY server_id, day, database_name, query_id");
+            Run(old, "UPDATE schema_version SET version = 98");
+        }
+
+        _store = new DuckDbInitializer(StorePath);
+        await _store.InitializeAsync();
+        var service = new LocalDataService(_store);
+        var start = _today.AddDays(-9);
+        var upgraded = await AssertSameReplyAsync(service, "Sales", start);
+        Assert.Equal(8, upgraded.SummedDays.Count);
+        Assert.DoesNotContain(DateOnly.FromDateTime(changed), upgraded.SummedDays);
+        await AssertSameReplyAsync(service, "Other", start);
+        Assert.Equal(1L, OwedRewrites());
+
+        long OwedRewrites()
+        {
+            using var readLock = _store.AcquireReadLock();
+            using var connection = _store.CreateConnection();
+            connection.Open();
+            return CountOf(connection, "SELECT count(*) FROM collector_state WHERE state_key = 'rewrite_owed'");
+        }
+
+        Assert.Equal(1, await ObjectUsageDaySums.BuildAsync(
+            _store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken));
+        /* The pass wrote the kept rows again, so the removed day's blocks do not count against the sums' size. */
+        Assert.Equal(0L, OwedRewrites());
+        var built = await AssertSameReplyAsync(service, "Sales", start);
+        Assert.Equal(9, built.SummedDays.Count);
+        var executions = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, built);
+        var read = await service.GetObjectReferencesAsync(ServerId, "Sales", start, executions, null, null, built);
+        Assert.Equal([("vAfter", 12L), ("vBefore", 30L)], NamesOf(read, "vAfter", "vBefore").Select(r => (r.Name, r.Executions)));
     }
 
     /// <summary>A clock that moves a fixed step at every reading, so a pass spends its budget by the days it starts and never by wall time.</summary>

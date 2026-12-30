@@ -131,7 +131,7 @@ public sealed class FinOpsInventorySizeHistoryPlanLiveTests
         var timescale = await TimescaleSupport.TryEnableAsync(connection, null, ct);
         Assert.SkipWhen(!timescale, "The compressed size snapshot test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await ExecAsync(connection, "INSERT INTO servers (server_id, server_name) VALUES (1, 'size-compressed-1')", ct);
         var now = new DateTime(2026, 6, 20, 12, 0, 0, DateTimeKind.Unspecified);

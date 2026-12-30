@@ -211,7 +211,7 @@ INSERT INTO collect.zz_part SELECT date '2026-01-01' + (g % 85), repeat('p', 100
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         if (scratch.TimescaleEnabled)
         {
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         /* Per-day rates need a counters' start the store knows (#8823): a reset of this test database's own statistics gives one. */

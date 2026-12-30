@@ -64,7 +64,7 @@ public sealed class CollectorEverSucceededPlanLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct);
         /* No background policy job reshapes the chunks under the plan assertion. */
-        await ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         /* #11747: whole days from the first to the last, so the newest chunk is full at any hour and every chunk holds the same rows. The other
            collectors write every minute, as the per-minute collectors of a store do, and server_config every hour. A chunk is one day, so the

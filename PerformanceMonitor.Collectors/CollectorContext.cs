@@ -465,6 +465,27 @@ public sealed class CollectorContext
     /// <summary>Wait types excluded from collection (Lite: ignored_wait_types.json — #1240).</summary>
     public IReadOnlySet<string> IgnoredWaitTypes { get; init; } = s_emptySet;
 
+    /// <summary>The agent identities marked for this server (#14039). Only agent_permission_snapshots reads it.</summary>
+    public IReadOnlyList<AgentIdentity> AgentIdentities { get; set; } = System.Array.Empty<AgentIdentity>();
+
+    /// <summary>The marked logins under their names on this server (#14086). Only agent_activity reads it.</summary>
+    public IReadOnlyList<AgentLogin> AgentLogins { get; set; } = System.Array.Empty<AgentLogin>();
+
+    /// <summary>The other registrations of the same start of this instance (#14086). Only agent_activity reads it.</summary>
+    public IReadOnlyList<int> AgentActivitySiblings { get; set; } = System.Array.Empty<int>();
+
+    /// <summary>The login periods that each other registration reading this instance has for it (#14144). Only agent_activity reads it.</summary>
+    public IReadOnlyList<IReadOnlyList<AgentLoginPeriod>> AgentActivityOtherPeriods { get; set; } = [];
+
+    /// <summary>The other registrations that read this start of the instance, which can store what this one leaves (#14164). Only agent_activity reads it.</summary>
+    public IReadOnlyList<int> AgentActivityReaders { get; set; } = [];
+
+    /// <summary>The instance this run reached, null while no login is marked (#14144). Only agent_activity reads it.</summary>
+    public ServerEpoch.Stamp? AgentActivityStamp { get; set; }
+
+    /// <summary>The instances this registration's runs reached, this run's first (#14144). Only agent_activity reads it.</summary>
+    public AgentActivityReplicas AgentActivityReplicas { get; set; } = AgentActivityReplicas.None;
+
     /// <summary>Per-server excluded database names (spliced via <see cref="DatabaseExclusionFilter"/>).</summary>
     public IReadOnlyList<string> ExcludedDatabases { get; init; } = System.Array.Empty<string>();
 
@@ -930,7 +951,7 @@ public sealed class CollectorContext
 
     /// <summary>
     /// #9359: a write the Darling store runs on the batch's own connection and transaction, after the rows and every side write and just before the commit,
-    /// so a slice's state commits with its rows and a fault rolls the rows back. Set by the Query Store backfill, null elsewhere. Typed on the provider-neutral base classes so this project does not reference the store driver.
+    /// so a slice's state commits with its rows and a fault rolls the rows back. Null for a run with nothing to add. Typed on the provider-neutral base classes so this project does not reference the store driver.
     /// </summary>
     public Func<DbConnection, DbTransaction, System.Threading.CancellationToken, System.Threading.Tasks.Task>? StoreTransactionWrite { get; set; }
 

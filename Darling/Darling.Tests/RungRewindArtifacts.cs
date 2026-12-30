@@ -1381,8 +1381,23 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
             "ALTER TABLE IF EXISTS config.config_monitored_servers DROP CONSTRAINT IF EXISTS config_monitored_servers_azure_resource_id_check;"),
         // V417 (#13309): the fixed_drive_stats table, no probe sentinel. The rewind drops it.
         new(417, null, "DROP TABLE IF EXISTS collect.fixed_drive_stats;"),
+        // V419 (#14039): the agent identity tables, no probe sentinel. The rewind drops them.
+        new(419, null, "DROP TABLE IF EXISTS collect.agent_permission_snapshots; DROP TABLE IF EXISTS collect.agent_permission_changes; DROP TABLE IF EXISTS collect.agent_alert_marks; DROP TABLE IF EXISTS config.agent_identities;"),
         // V418 (#13613): the two stored top list tables, no probe sentinel. The rewind drops them.
         new(418, null, "DROP TABLE IF EXISTS collect.query_stats_top_list, collect.query_stats_top_pair;"),
+        // V421 (#14086): what the marked agent logins ran, no probe sentinel. The rewind drops the table.
+        new(421, null, "DROP TABLE IF EXISTS collect.agent_activity;"),
+        // V420 (#14048): the family CHECK that takes security, no probe sentinel. V184's CHECK refuses a security row, so the rewind
+        // first moves those rows to availability, then puts the older CHECK back.
+        new(420, null, @"DO $$
+BEGIN
+    IF to_regclass('config.investigation_requests') IS NOT NULL THEN
+        UPDATE config.investigation_requests SET family = 'availability' WHERE family = 'security';
+        ALTER TABLE config.investigation_requests DROP CONSTRAINT IF EXISTS ck_investigation_requests_family;
+        ALTER TABLE config.investigation_requests ADD CONSTRAINT ck_investigation_requests_family CHECK (family IN
+            ('blocking', 'query_performance', 'resources', 'availability', 'jobs', 'self_monitor', 'other'));
+    END IF;
+END $$;"),
     ];
 
     /// <summary>

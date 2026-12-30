@@ -225,6 +225,27 @@ public static class CollectorWatchReader
         AND   {{CollectorWatchRules.PartReadRunPredicateSql}}
         """;
 
+    /// <summary>The newest run of $1 server_id, $2 collector that left events unread, null when a good run after it, or after the end $4, has
+    /// read them (#14164). It looks back a day before the start $3, as <see cref="PriorRunSql"/> does.</summary>
+    private const string BehindSql = $$"""
+        SELECT MAX(behind.collection_time)
+        FROM collect.collection_log AS behind
+        WHERE behind.server_id = $1
+        AND   behind.collector_name = $2
+        AND   behind.collection_time > $3 - INTERVAL '1 day'
+        AND   {{CollectorWatchRules.BehindRunPredicateSql}}
+        AND   NOT EXISTS (
+            SELECT 1
+            FROM collect.collection_log
+            WHERE server_id = $1
+            AND   collector_name = $2
+            AND   collection_time > $3 - INTERVAL '1 day'
+            AND   collection_time >= LEAST(behind.collection_time, $4)
+            AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+            AND   NOT {{CollectorWatchRules.BehindRunPredicateSql}}
+        )
+        """;
+
     /// <summary>The gaps between good runs that are longer than $5, how far back a run reads, and whose unread part touches the range $3 to $4 (#13524):
     /// $1 server_id, $2 collector. No start means that the log, which is kept from $6 on, has no good run for longer than $5, while an event is stored from before it.</summary>
     private static string LostSql(string eventsTable) => $$"""
@@ -382,16 +403,22 @@ public static class CollectorWatchReader
     private static async Task<DateTime?> PartReadAtAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
-        if (!CloudEventsFirstLook.Serves(collectorName) || CollectorWatchRules.MaxCatchup(collectorName) is not { } reach)
+        var isAgentActivity = string.Equals(collectorName, AgentActivityCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
+        TimeSpan? reach = CloudEventsFirstLook.Serves(collectorName) ? CollectorWatchRules.MaxCatchup(collectorName) : null;
+        if (!isAgentActivity && reach is null)
         {
             return null;
         }
 
-        await using var command = Command(postgres, PartReadSql);
+        await using var command = Command(postgres, isAgentActivity ? BehindSql : PartReadSql);
         AddServerAndCollector(command, serverId, collectorName);
         AddTimestamp(command, startUtc);
         AddTimestamp(command, endUtc);
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = reach });
+        if (reach is { } back)
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = back });
+        }
+
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? Utc(reader, 0) : null;
     }

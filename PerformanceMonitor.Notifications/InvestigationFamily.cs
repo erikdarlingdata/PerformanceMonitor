@@ -39,11 +39,14 @@ public static class InvestigationFamily
     /// <summary>The <see cref="AlertFamily.SelfMonitor"/> family: the monitor's own health.</summary>
     public const string SelfMonitor = "self_monitor";
 
+    /// <summary>What an agent identity may do on a monitored server: its roles, its grants and the identity itself.</summary>
+    public const string Security = "security";
+
     /// <summary>Custom and external alerts, analysis categories the map does not name, and unclassified metrics.</summary>
     public const string Other = "other";
 
     /// <summary>Every family, in the store CHECK's order.</summary>
-    public static readonly IReadOnlyList<string> All = new[] { Blocking, QueryPerformance, Resources, Availability, Jobs, SelfMonitor, Other };
+    public static readonly IReadOnlyList<string> All = new[] { Blocking, QueryPerformance, Resources, Availability, Jobs, SelfMonitor, Security, Other };
 
     /// <summary>
     /// The investigation family of each <see cref="AlertFamily.Performance"/> metric in
@@ -78,6 +81,11 @@ public static class InvestigationFamily
         ["Database File Growth"] = Resources,
         /* #6875: an identity column that runs out of values stops every insert into its table, a resource running out like a full volume. */
         ["Identity Capacity"] = Resources,
+
+        ["Agent Permission Escalation"] = Security,
+        ["Agent Administrative Grant"] = Security,
+        ["Agent Identity Changed"] = Security,
+        ["Agent Activity Capture Stopped"] = Security,
 
         ["Database State"] = Availability,
         /* #8884: an instance that restarted, or wrote a dump, is an availability question first. */

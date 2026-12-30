@@ -34,7 +34,6 @@ public sealed class StoreTableActivityLiveTests
     private const string SkipMessage = "Set DARLING_TEST_PG to a Postgres connection string to run the #9413 live tests.";
 
     private const string SeedSql = @"
-SELECT _timescaledb_functions.stop_background_workers();
 CREATE SCHEMA zz9413;
 CREATE TABLE zz9413.pt (id integer PRIMARY KEY, v text);
 CREATE TABLE zz9413.ht (ts timestamptz NOT NULL, dev integer NOT NULL, v double precision);
@@ -51,6 +50,18 @@ ANALYZE;";
         await using var command = store.CreateCommand(sql + ";SELECT pg_stat_force_next_flush();");
         command.CommandTimeout = 300;
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task StopSchedulerAsync(NpgsqlDataSource store, CancellationToken ct)
+    {
+        await using var connection = await store.OpenConnectionAsync(ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
+    }
+
+    private static async Task SeedAsync(NpgsqlDataSource store, CancellationToken ct)
+    {
+        await StopSchedulerAsync(store, ct);
+        await ExecAsync(store, SeedSql, ct);
     }
 
     private static string AsOf(DateTime utc) => utc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
@@ -101,7 +112,7 @@ ANALYZE;";
         try
         {
             await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
-            await ExecAsync(store, SeedSql, ct);
+            await SeedAsync(store, ct);
             var t0 = new DateTime(2026, 11, 20, 10, 0, 0, DateTimeKind.Utc);
             var t1 = t0.AddHours(1);
             var t2 = t0.AddHours(2);
@@ -182,7 +193,7 @@ ANALYZE;";
         try
         {
             await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
-            await ExecAsync(store, SeedSql, ct);
+            await SeedAsync(store, ct);
             var t0 = HourThreeDaysBack();
             var t1 = t0.AddHours(1);
 
@@ -220,7 +231,7 @@ ANALYZE;";
         try
         {
             await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
-            await ExecAsync(store, SeedSql, ct);
+            await SeedAsync(store, ct);
             var t0 = HourThreeDaysBack();
             var t1 = t0.AddHours(1);
 
@@ -285,7 +296,7 @@ ANALYZE;";
         try
         {
             await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
-            await ExecAsync(store, SeedSql, ct);
+            await SeedAsync(store, ct);
             var t0 = HourThreeDaysBack();
             var t1 = t0.AddHours(1);
 
@@ -323,7 +334,8 @@ ANALYZE;";
         try
         {
             await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
-            await ExecAsync(store, "SELECT _timescaledb_functions.stop_background_workers(); CREATE SCHEMA zz9413; CREATE TABLE zz9413.first_hour (id integer PRIMARY KEY); CREATE TABLE zz9413.second_hour (id integer PRIMARY KEY)", ct);
+            await StopSchedulerAsync(store, ct);
+            await ExecAsync(store, "CREATE SCHEMA zz9413; CREATE TABLE zz9413.first_hour (id integer PRIMARY KEY); CREATE TABLE zz9413.second_hour (id integer PRIMARY KEY)", ct);
             var t0 = HourThreeDaysBack();
             var t1 = t0.AddHours(1);
             var t2 = t0.AddHours(2);
@@ -403,7 +415,7 @@ ANALYZE;";
         try
         {
             await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
-            await ExecAsync(store, SeedSql, ct);
+            await SeedAsync(store, ct);
             var t0 = HourThreeDaysBack();
             var t1 = t0.AddHours(1);
 

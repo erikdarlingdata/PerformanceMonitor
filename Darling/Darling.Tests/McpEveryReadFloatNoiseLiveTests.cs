@@ -29,6 +29,7 @@ namespace Darling.Tests;
 /// <see cref="ScannedShare"/> holds a floor under the share of the listed reads whose figures were scanned.</para>
 /// </summary>
 [Collection("gap-cache-serial")]
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpEveryReadFloatNoiseLiveTests : IClassFixture<McpEveryReadStore>
 {
     /// <summary>The least share of the listed reads that answer data and are scanned.</summary>

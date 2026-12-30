@@ -243,6 +243,27 @@ try {
       await nextLoad("SRV3", "?nextLoad3");
       out.zeroEdition = globalThis.builtWith.slice(zeroMark);
     },
+    /* Two servers with one display name, and a third with its own: a first visit to each, then a second draw of the first from the kept card. */
+    async sharedNames() {
+      state.names = [
+        { server_name: "sql-a.example.com", display_name: "Sales Reporting" },
+        { server_name: "sql-b.example.com", display_name: "Sales Reporting" },
+        { server_name: "sql-c.example.com", display_name: "Billing" },
+      ];
+      const titleOf = (main) => main.every((n) => n.tag === "h2").map((n) => n.textContent)[0];
+      const mod = await load("pages/server.js");
+      out.titles = {};
+      for (const n of state.names) {
+        const main = root();
+        mod.renderServer(main, n.server_name);
+        await settle();
+        out.titles[n.server_name] = titleOf(main);
+      }
+      state.fleetGate = gate().p;
+      const again = root();
+      mod.renderServer(again, "sql-a.example.com");
+      out.fromKeptCard = titleOf(again);
+    },
     /* A roll-up that fails: the early panels stay, and the tab bar is drawn around them with no second read. */
     async fleetFails() {
       state.fleetFail = true;

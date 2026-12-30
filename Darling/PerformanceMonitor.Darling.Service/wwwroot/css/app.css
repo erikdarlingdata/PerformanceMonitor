@@ -148,6 +148,9 @@ a:hover { text-decoration: underline; }
   #sidebar > #view-list { flex: 0 100 auto; min-height: 4.5rem; overflow-y: auto; }
 }
 .server-item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Two servers with one display name: the address is what tells them apart, so it wraps and is never cut. */
+.server-item .server-names { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.server-item .server-address { font-size: 0.72rem; color: var(--muted); overflow-wrap: anywhere; }
 
 /* #5243: the sidebar's search box + group-by-tag toggle, and its collapsible tag-group headers. */
 .server-search { padding: 0.25rem 1.25rem 0.4rem; display: flex; flex-direction: column; gap: 0.35rem; }

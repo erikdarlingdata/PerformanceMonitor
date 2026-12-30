@@ -77,6 +77,9 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
     private const string ResourceGovernorReason =
         "No viewer surface reads the Resource Governor counters, so an Azure SQL Database server has no empty grid or chart to explain.";
 
+    private const string AgentPermissionsReason =
+        "No Viewer tab reads the captures, so there is no empty grid or chart to explain.";
+
     private const string FixedDrivesReason =
         "The drives appear only as extra rows of a volume list, so an Azure SQL Database server has no empty grid or chart to explain.";
 
@@ -107,6 +110,8 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
         ["dag_link_db_states"] = Needs(AvailabilityGroupsReason),
         ["resource_governor_stats"] = Needs(ResourceGovernorReason),
         ["fixed_drive_stats"] = Needs(FixedDrivesReason),
+        ["agent_permission_snapshots"] = Needs(AgentPermissionsReason),
+        ["agent_activity"] = Needs(AgentPermissionsReason),
         ["ssrs_execution_log"] = Needs(ReportServerReason),
     };
 

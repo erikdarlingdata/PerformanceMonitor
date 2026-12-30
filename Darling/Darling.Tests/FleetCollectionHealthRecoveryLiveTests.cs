@@ -127,7 +127,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ServerId, ServerName);
                landing between the seed and the plan compressed a chunk, and a compressed chunk is read through its
                own "compressed_server_id__ts_meta_v2_first_col_idx" instead of idx_collection_log_watermark (dev run
                40987085936, #6944). The plan is not the thing under test there, so no policy job runs here. */
-            await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
         await DeleteRowsAsync(connection, ct);
 

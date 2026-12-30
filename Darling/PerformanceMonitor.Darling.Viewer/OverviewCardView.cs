@@ -29,7 +29,7 @@ public static class OverviewCardView
     {
         ArgumentNullException.ThrowIfNull(card);
 
-        var fields = new List<string?> { card.DisplayName, card.ServerName };
+        var fields = new List<string?> { card.DisplayName, card.ServerName, card.ShownName };
         foreach (var pill in card.TagPills)
         {
             fields.Add(pill.Name);

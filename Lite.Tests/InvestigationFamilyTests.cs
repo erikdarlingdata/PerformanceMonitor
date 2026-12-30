@@ -13,17 +13,17 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// Pins the investigation family map (#5632, ruling Q9): six families plus <c>other</c>, every metric of
+/// Pins the investigation family map (#5632, ruling Q9): seven families plus <c>other</c>, every metric of
 /// <see cref="AlertFamily.MetricFamilies"/> classified, reports and delivered recoveries never investigated, and analysis
 /// findings classified by their category.
 /// </summary>
 public sealed class InvestigationFamilyTests
 {
     [Fact]
-    public void TheFamiliesAreTheSixDraftFamiliesPlusOther()
+    public void TheFamiliesAreTheSevenNamedFamiliesPlusOther()
     {
         Assert.Equal(
-            new[] { "blocking", "query_performance", "resources", "availability", "jobs", "self_monitor", "other" },
+            new[] { "blocking", "query_performance", "resources", "availability", "jobs", "self_monitor", "security", "other" },
             InvestigationFamily.All);
     }
 
@@ -81,6 +81,10 @@ public sealed class InvestigationFamilyTests
     [InlineData("PostgreSQL Wraparound Risk", "availability")]
     [InlineData("Failed Agent Job", "jobs")]
     [InlineData("Collection Stopped", "self_monitor")]
+    [InlineData("Agent Permission Escalation", "security")]
+    [InlineData("Agent Administrative Grant", "security")]
+    [InlineData("Agent Identity Changed", "security")]
+    [InlineData("Agent Activity Capture Stopped", "security")]
     [InlineData("Custom:42", "other")]
     [InlineData("External:pager:disk", "other")]
     [InlineData("Not A Metric Anyone Raises", "other")]

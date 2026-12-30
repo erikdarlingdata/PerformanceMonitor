@@ -16,6 +16,7 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>#8572, Lite's side of the three classes the field re-check still found: float noise, ungrouped counts and tracker numbers in reader text.</summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpReplyTextRestTests
 {
     [Fact]

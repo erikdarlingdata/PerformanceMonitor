@@ -317,10 +317,7 @@ public sealed class DarlingAgStatesReaderLiveEqualityTests
         if (timescale)
         {
             /* No background policy job reshapes the chunks under the plan assertion. */
-            await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-            {
-                await stop.ExecuteNonQueryAsync(ct);
-            }
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
         Assert.SkipUnless(timescale, "TimescaleDB is not available on this store: there are no chunks to exclude.");
 

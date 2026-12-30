@@ -254,7 +254,7 @@ public sealed class RetentionDropChunksGivesWayLiveTests
     private static async Task<(DateTime Anchor, string Older, string Newer)> SeedAsync(NpgsqlConnection connection, Subject subject, CancellationToken ct)
     {
         await PgMigrations.MigrateAsync(connection, ct);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         Assert.Equal(TimescaleSupport.ConvertedTables.Count, await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct));
 
         /* One reading of the clock for the whole fact: the rows are placed from it and their ages are read back against

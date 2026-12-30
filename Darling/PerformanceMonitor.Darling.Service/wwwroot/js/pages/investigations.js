@@ -51,6 +51,7 @@ export const FAMILIES = [
   { value: "availability", label: "Availability" },
   { value: "jobs", label: "Jobs" },
   { value: "self_monitor", label: "Self monitor" },
+  { value: "security", label: "Security" },
   { value: "other", label: "Other" },
 ];
 

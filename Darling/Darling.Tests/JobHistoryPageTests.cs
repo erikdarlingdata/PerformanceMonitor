@@ -427,6 +427,16 @@ public sealed class JobHistoryPageTests
         Assert.Matches("INSTANT_FIELDS = \\[[^\\]]*\"run_time\"", Wwwroot("js", "util.js"));
     }
 
+    /// <summary>#14104: two servers with one display name have different texts in the Server list.</summary>
+    [Fact]
+    public void TwoServersWithOneDisplayName_HaveDifferentTexts()
+    {
+        var texts = Run().GetProperty("sameName").EnumerateArray().Select(t => t.GetString()!).ToArray();
+        Assert.Equal(2, texts.Length);
+        Assert.Contains(texts, t => t.Contains("sql-a", StringComparison.Ordinal));
+        Assert.Contains(texts, t => t.Contains("sql-b", StringComparison.Ordinal));
+    }
+
     /// <summary>#13397: a range that was not watched to its end shows the server's sentence, and an empty answer under a filter is not drawn
     /// as a range with no runs.</summary>
     [Fact]

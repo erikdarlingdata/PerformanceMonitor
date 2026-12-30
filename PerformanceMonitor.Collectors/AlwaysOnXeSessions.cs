@@ -17,13 +17,15 @@ using System.Threading.Tasks;
 
 namespace PerformanceMonitor.Collectors;
 
-/// <summary>The three always-on Extended Events sessions (#4961, #5640). Every decision on a kind is a <c>switch</c> whose last arm throws, so a fourth kind fails loudly.</summary>
+/// <summary>The always-on Extended Events sessions (#4961, #5640, #14086). Every decision on a kind is a <c>switch</c> whose last arm throws, so an unhandled kind fails loudly.</summary>
 public enum AlwaysOnXeSessionKind
 {
     Deadlock,
     BlockedProcess,
     /// <summary>Client-side timeouts and cancels (<c>sqlserver.attention</c>), counted by an event_counter target and sampled by a ring buffer (#5640).</summary>
     Attention,
+    /// <summary>What the marked agent logins ran (#14086). Server scoped, Darling only, and always the install's own session.</summary>
+    AgentActivity,
 }
 
 /// <summary>Which session of a kind an install reads in one Azure SQL Database: the name every install shares, or its own.</summary>
@@ -209,11 +211,12 @@ public static class AlwaysOnXeSessions
     /// <summary>The shared name of the client-timeout capture (#5640), which only older installs read (#9895). Kept to cut the capture's suffix from and for the drop verb.</summary>
     public const string AttentionXeSessionName = AttentionCollector.XeSessionName;
 
-    /// <summary>The capture's own suffix, cut from the shared name: <c>Deadlock</c>, <c>BlockedProcess</c> or <c>Attention</c>.</summary>
-    private static string SuffixFor(AlwaysOnXeSessionKind kind) => SharedNameFor(kind).Substring(Prefix.Length);
+    /// <summary>The capture's own suffix, cut from the shared name. Agent activity (#14086) has no shared name.</summary>
+    private static string SuffixFor(AlwaysOnXeSessionKind kind) =>
+        kind == AlwaysOnXeSessionKind.AgentActivity ? "AgentActivity" : SharedNameFor(kind).Substring(Prefix.Length);
 
     /// <summary>
-    /// This install's own session of the capture: <c>PerformanceMonitor_{product}_{id}_{Deadlock|BlockedProcess|Attention}</c>.
+    /// This install's own session of the capture: <c>PerformanceMonitor_{product}_{id}_{Deadlock|BlockedProcess|Attention|AgentActivity}</c>.
     /// Throws for a product other than <see cref="LongQueryCompletionsCollector.LiteProduct"/> or
     /// <see cref="LongQueryCompletionsCollector.DarlingProduct"/>, and for an id that fails <see cref="InstallId.IsValid"/>.
     /// </summary>

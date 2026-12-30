@@ -126,8 +126,8 @@ public sealed class CollectionSweepCommandTimeoutTests
     /// </summary>
     private static readonly (string File, string Member)[] s_sweepMembers =
     {
-        ("DarlingCollectorRunner.cs", "GetCollectorStateAsync"),
-        ("DarlingCollectorRunner.cs", "SaveCollectorStateRowsAsync"),
+        ("DarlingCollectorRunner.cs", "ReadCollectorStateAsync"),
+        ("DarlingCollectorRunner.cs", "SaveRequiredCollectorStateRowsAsync"),
         ("DarlingCollectorRunner.cs", "PruneOrphanedQueryStoreDatabaseStateAsync"),
         ("DarlingCollectorRunner.cs", "PruneForeignQueryStoreDatabaseStateAsync"),
         ("DarlingCollectorRunner.cs", "HasPriorCollectorSuccessAsync"),
