@@ -44,6 +44,9 @@ public readonly record struct AgAlert(
     /// the server's current <see cref="Generation"/>.</summary>
     public int ServerId { get; init; }
 
+    /// <summary>The name of <see cref="ServerId"/> on a distributed AG alert (#14114). Empty on the others.</summary>
+    public string ServerName { get; init; } = "";
+
     /// <summary>How many times the evaluator had forgotten <see cref="ServerId"/> when it decided this alert (#4795).
     /// The send takes time, and the server can be removed while it runs: an answer that arrives with a generation
     /// the server has since moved past belongs to a server that is gone, and is dropped rather than recorded.</summary>

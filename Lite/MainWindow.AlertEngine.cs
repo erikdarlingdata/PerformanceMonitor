@@ -527,7 +527,8 @@ public partial class MainWindow : Window
                     links,
                     App.AgDisconnectRefireMinutes > 0 ? TimeSpan.FromMinutes(App.AgDisconnectRefireMinutes) : null,
                     TimeSpan.FromMinutes(App.ConnectionRefireMinutes),
-                    linkTimeUtc));
+                    linkTimeUtc,
+                    serverName));
             }
 
             var (dagDatabaseTimeUtc, dagDatabases) = await data.GetLatestDagDatabaseStatesAsync(serverId);
@@ -538,7 +539,8 @@ public partial class MainWindow : Window
                     dagDatabases,
                     App.AgLagAlertSeconds,
                     TimeSpan.FromMinutes(App.ConnectionRefireMinutes),
-                    dagDatabaseTimeUtc));
+                    dagDatabaseTimeUtc,
+                    serverName));
             }
 
             if (suppressed)
@@ -559,7 +561,7 @@ public partial class MainWindow : Window
                 {
                     if (alert.IsResolution)
                     {
-                        await SendAgAlert(serverId, serverName, alert, silenced: true);
+                        await SendAgAlert(alert.ServerId, alert.ServerName, alert, silenced: IsSilenced(alert.ServerId));
                     }
 
                     _dagAlertEvaluator.NoteSuppressed(alert);
@@ -573,7 +575,7 @@ public partial class MainWindow : Window
             {
                 /* #12342: NoteSent opens the re-fire window on delivery, so a link alert the suppressed branch above skipped
                    is decided again once the silence ends. */
-                var delivery = await SendAgAlert(serverId, serverName, alert);
+                var delivery = await SendAgAlert(alert.ServerId, alert.ServerName, alert, silenced: IsSilenced(alert.ServerId));
                 _dagAlertEvaluator.NoteSent(alert, delivery, TimeSpan.FromMinutes(App.AlertCooldownMinutes));
             }
 
@@ -587,6 +589,12 @@ public partial class MainWindow : Window
             }
 
             _agSweepFailures.Succeeded(serverId);
+
+            /* #14114: a recovery can belong to another server than the one swept here, and that server's silence decides. */
+            bool IsSilenced(int alertServerId) => alertServerId == serverId
+                ? suppressed
+                : _alertStateService.IsDeliverySilenced(
+                    _serverManager.GetAllServers().FirstOrDefault(s => RemoteCollectorService.GetServerId(s) == alertServerId));
 
             bool IsFresh(DateTime? snapshotUtc) =>
                 snapshotUtc.HasValue && now - snapshotUtc.Value < DagAlertEvaluator.SnapshotFreshness;
