@@ -1267,12 +1267,12 @@ function backToViews() {
   return el("a", { href: storeHash("#/views"), text: "← Views" });
 }
 
-/* Fleet server options for the scope picker (value = stored server_name, label = display name). */
+/* Fleet server options for the scope picker (value = stored server_name, label = display name, with the address when two share it). */
 function fleetOptions(fleetRes) {
   if (!fleetRes || fleetRes.kind !== "data" || !fleetRes.data) return [];
-  return orderServers(fleetRes.data.cards || [])
+  return distinctLabels(orderServers(fleetRes.data.cards || [])
     .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name }))
-    .filter((o) => o.value);
+    .filter((o) => o.value));
 }
 
 /* The servers the last roll-up listed, kept so a poll over a page that drew its picker without waiting for the roll-up (#9960) keeps the

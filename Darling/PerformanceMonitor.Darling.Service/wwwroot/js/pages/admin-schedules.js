@@ -13,6 +13,7 @@
 
 import { el, mount, showRefusal, apiGet, apiWrite, readTool, errorStrip, noticeStrip, plainEmptyStrip, captionStrip } from "../util.js";
 import { askBeforeLeaving } from "../unsaved-edits.js";
+import { distinctLabels } from "../server-order.js";
 
 const IGNORE = "(ignore)";
 const NOT_SET = "(not set)";
@@ -22,7 +23,11 @@ export const APPLY_ALL_CONFIRM = "Reset EVERY server to the fleet-wide default s
 export const RESET_CONFIRM = "Replace the current values with the built-in default frequencies and retention, and clear every run time?";
 export const RESET_SERVER_CONFIRM = "Remove this server's schedule overrides and run times, so it follows the all-servers schedule?";
 
-/* The chosen server and scope, the filters, and the edits not yet saved. Module scope, so the 60 s redraw keeps them.
+/* The text each server has in the pickers, by server_name. A server that left the list keeps the last one it had. */
+const labels = new Map();
+const labelOf = (server) => labels.get(server) || server;
+
+/* The chosen server (its server_name) and scope, the filters, and the edits not yet saved. Module scope, so the 60 s redraw keeps them.
    A draft belongs to its `server`: `server` changes only when the draft is empty (#13423). */
 const states = { server: "", draft: new Map(), writing: 0, stale: false };
 const schedules = { server: "", find: "", disabledOnly: false, draft: new Map(), writing: 0, stale: false };
@@ -56,14 +61,15 @@ function serverToDraw(state, servers, fallback) {
   return state.server !== "" && stays ? state.server : fallback;
 }
 
-/* The picker's servers, with the one drawn even when the list lacks it. */
-const pickerNames = (servers, server) => (server === "" || servers.names.includes(server) ? servers.names : [server, ...servers.names]);
+/* The picker's servers as [server_name, text], with the one drawn even when the list lacks it. */
+const pickerOptions = (servers, server) =>
+  (server === "" || servers.names.includes(server) ? servers.names : [server, ...servers.names]).map((n) => [n, labelOf(n)]);
 
 /* Says why the server drawn may not be in the list, or null. */
 function serverListStrip(servers, server) {
   if (servers.error) return errorStrip(servers.error);
   if (servers.failed || server === "" || servers.names.includes(server)) return null;
-  return errorStrip(server + " is no longer in the server list. Your unsaved edits are still for " + server + ".");
+  return errorStrip(labelOf(server) + " is no longer in the server list. Your unsaved edits are still for " + labelOf(server) + ".");
 }
 
 /* What a write answered, as { message, isError }. */
@@ -104,7 +110,7 @@ function settle(state, readAfterWrites, dropEqual) {
 function statusNode(out, server) {
   if (!out) return null;
   const own = out.server === server;
-  if (out.isError) return errorStrip(own ? out.message : (out.server || "All servers") + ": " + out.message);
+  if (out.isError) return errorStrip(own ? out.message : (labelOf(out.server) || "All servers") + ": " + out.message);
   return own ? noticeStrip(out.message) : null;
 }
 
@@ -114,13 +120,16 @@ async function redraw(state, repaint) {
   if (state.message && state.message.isError) showRefusal(state.shown);
 }
 
+/* `names` holds each server's server_name, in the order of the texts `labels` has for them. */
 async function serverNames() {
   const res = await readTool("list_servers", {});
   if (res.kind !== "data") {
-    return { error: res.kind === "error" ? res.message : null, expired: res.kind === "auth", failed: res.kind !== "empty", names: [] };
+    return { error: res.kind === "error" ? res.message : null, expired: res.kind === "auth" ? res : null, failed: res.kind !== "empty", names: [] };
   }
   const list = Array.isArray(res.data) ? res.data : res.data.servers || [];
-  return { names: list.map((s) => s.display_name || s.server_name).filter(Boolean).sort((a, b) => a.localeCompare(b)) };
+  const options = distinctLabels(list.map((s) => ({ value: s.server_name || s.display_name, label: s.display_name || s.server_name })).filter((o) => o.value));
+  for (const o of options) labels.set(o.value, o.label);
+  return { names: options.sort((a, b) => a.label.localeCompare(b.label)).map((o) => o.value) };
 }
 
 function select(label, options, value, onChange) {
@@ -154,7 +163,8 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
   const from = states.server;
   const server = serverToDraw(states, servers, servers.names[0] || "");
   if (server === "") {
-    mount(body, [servers.error ? errorStrip(servers.error) : captionStrip("No servers are configured.")]);
+    mount(body, [servers.expired ? plainEmptyStrip(servers.expired)
+      : servers.error ? errorStrip(servers.error) : captionStrip("No servers are configured.")]);
     return;
   }
   const readAfterWrites = states.writing === 0;
@@ -169,7 +179,7 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
     captionStrip("The alert fires when a database leaves its expected state. Set (ignore) to never alert."),
     el("div", { class: "tag-field" }, [
       el("span", { class: "mute-label", text: "Server:" }),
-      select("Server", pickerNames(servers, server).map((n) => [n, n]), server, pickServer(states, server, repaint)),
+      select("Server", pickerOptions(servers, server), server, pickServer(states, server, repaint)),
     ]),
     states.shown,
     serverListStrip(servers, server),
@@ -287,7 +297,7 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
   if (server !== from && schedules.draft.size) return buildCollectorSchedules(body, isCurrent, repaint);
   schedules.server = server;
 
-  const scope = select("Scope", [["", "All servers (default schedule)"], ...pickerNames(servers, server).map((n) => [n, n])], server,
+  const scope = select("Scope", [["", "All servers (default schedule)"], ...pickerOptions(servers, server)], server,
     pickServer(schedules, server, repaint));
   const find = el("input", { type: "text", class: "tag-input", "aria-label": "Find", "data-field": "schedule-find" });
   find.value = schedules.find;

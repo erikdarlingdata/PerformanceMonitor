@@ -74,7 +74,7 @@ public static partial class DarlingWebEndpoints
         return new JsonObject
         {
             ["days"] = AgentIdentityDays,
-            ["servers"] = new JsonArray(servers.Select(static s => (JsonNode)new JsonObject { ["server_id"] = s.ServerId, ["server_name"] = s.ServerName }).ToArray()),
+            ["servers"] = new JsonArray(servers.Select(static s => (JsonNode)new JsonObject { ["server_id"] = s.ServerId, ["server_name"] = s.ServerName, ["address"] = s.Address }).ToArray()),
             ["mark_count"] = read.MarkCount,
             ["captured"] = read.Captured,
             ["identity_count"] = read.IdentityCount,
