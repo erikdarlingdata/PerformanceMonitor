@@ -1917,11 +1917,7 @@ public partial class MainWindow : Window
                    the Overview's total wobble against the stable sidebar count. The two counts differ on purpose: the
                    sidebar's "Servers: N" counts every registered server, disabled ones included, so they can be re-enabled
                    from the list, while this counts the enabled servers the Overview reads, and the roll-up's text says so. */
-                _overviewTotals = totals;
-                _overviewRegisteredCount = list.Count;
-                ApplyFleetRollup(OverviewCardView.BuildRollup(_overviewCards, totals, list.Count, OverviewSearchBox?.Text));
-                /* The first load knows the enabled count only here, and the line needs it to see that a server has no card. */
-                ApplyOverviewAttentionCount(OverviewItemsControl.Items.Count);
+                ShowOverviewTotals(totals, list.Count);
             },
             timer,
             OverviewSlowLoadSink,
@@ -1973,6 +1969,16 @@ public partial class MainWindow : Window
             s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId, OverviewSeverityRank, s => s.HasAdvisoryTile);
         OverviewLoadingText.Visibility = Visibility.Collapsed;
         ApplyOverviewCardFilter();
+    }
+
+    /// <summary>Shows a load's fleet totals (null when their read failed) in the panel, with the cards that load has shown.</summary>
+    internal void ShowOverviewTotals(FleetTotals? totals, int registeredCount)
+    {
+        _overviewTotals = totals;
+        _overviewRegisteredCount = registeredCount;
+        ApplyFleetRollup(OverviewCardView.BuildRollup(_overviewCards, totals, registeredCount, OverviewSearchBox?.Text));
+        /* The first load knows the enabled count only here, and the line needs it to see that a server has no card. */
+        ApplyOverviewAttentionCount(OverviewItemsControl.Items.Count);
     }
 
     /// <summary>#11954: shows the cards the first load has so far. The first set (all placeholders) paints at once; each filled card after that
