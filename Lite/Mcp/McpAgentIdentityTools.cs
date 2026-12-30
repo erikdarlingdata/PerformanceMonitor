@@ -132,7 +132,7 @@ public sealed class McpAgentIdentityTools
         "Write: removes an agent identity mark by its id. Lite stops the snapshots and alerts for it. Captures and changes already stored stay until their retention ends. It changes only the monitoring store. Served only when mcp_allow_writes is true.")]
     public static async Task<string> UnmarkAgentIdentity(
         LocalDataService dataService,
-        [Description("The identity_id that list_agent_identities shows, as text. A number is taken too.")] string identity_id)
+        [Description("The identity_id that list_agent_identities shows, as text. A number above 9007199254740991 is refused.")] string identity_id)
     {
         try
         {
