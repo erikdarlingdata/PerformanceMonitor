@@ -991,7 +991,7 @@ internal static partial class DarlingDataReader
     /// <c>ReadStart</c>, $3 window end, $4 sample size, $5 databases.
     /// </summary>
     internal static readonly string QueryStoreWindowProbeTableRowsSql = $$"""
-        SELECT database_name, query_id
+        SELECT database_name, query_id, query_hash
         FROM query_store_interval_wide
         WHERE server_id = $1
         {{QueryStoreTopTableWindowSql}}
@@ -1004,13 +1004,13 @@ internal static partial class DarlingDataReader
     /// $6 and $7 unused, $8 <c>S</c> and $9 <c>E</c> (dates).
     /// </summary>
     internal static readonly string QueryStoreWindowProbeDailyRowsSql = $$"""
-        SELECT database_name, query_id
+        SELECT database_name, query_id, query_hash
         {{QueryStoreTopDailyLeadingEdgeSql}}
         UNION ALL
-        SELECT database_name, query_id
+        SELECT database_name, query_id, query_hash
         {{QueryStoreTopDailyTrailingEdgeSql}}
         UNION ALL
-        SELECT database_name, query_id
+        SELECT database_name, query_id, query_hash
         {{QueryStoreTopDailyDaysSql}}
         """;
 

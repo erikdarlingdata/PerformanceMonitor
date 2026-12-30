@@ -524,19 +524,19 @@ public sealed partial class ViewerDataService
     /// <summary>The page and its candidate count, from <c>page AS (</c> down, shared by the raw and the interval-table reads.</summary>
     private const string QueryStoreTopTail = $$"""
         /* #10417: the text of every candidate key, resolved once for the whole set, not once for each row the page reaches.
-           txt is the collect.query_store_text row by key, and fb is the newest inline text collected inside the read's own window for the
+           txt is the collect.query_store_text row by key (#14177: TextNotKept when that row is another statement's), and fb is the newest inline text collected inside the read's own window for the
            keys txt has none for (see the #2150 note below for the two sources). Both are MATERIALIZED so each runs once. A key with neither
            stays NULL. Twins the MCP reader's QueryStoreTopTail; keep them matching. */
         txt AS MATERIALIZED (
-            SELECT k.database_name, k.query_id, x.query_sql_text AS t1
-            FROM (SELECT DISTINCT database_name, query_id FROM ranked) AS k
+            SELECT k.database_name, k.query_id, k.query_hash, {{QueryStoreTextStore.TextOfHashBefore}}k.query_hash{{QueryStoreTextStore.TextOfHashAfter}} AS t1
+            FROM (SELECT DISTINCT database_name, query_id, query_hash FROM ranked) AS k
             LEFT JOIN query_store_text AS x
                    ON x.server_id = $1
                   AND x.database_name = k.database_name
                   AND x.query_id = k.query_id
         ),
         fb AS MATERIALIZED (
-            SELECT DISTINCT ON (s.database_name, s.query_id) s.database_name, s.query_id, s.query_text
+            SELECT DISTINCT ON (s.database_name, s.query_id, s.query_hash) s.database_name, s.query_id, s.query_hash, s.query_text
             FROM query_store_stats AS s
             WHERE s.server_id = $1
             /* #5420, #7776: bounded to the read's own window ($2 through $3). Without it a query with no inline text anywhere reads every
@@ -549,7 +549,7 @@ public sealed partial class ViewerDataService
             AND   ($3::timestamp IS NULL OR s.collection_time <= $3 + {{CollectionCeilingSql}})
             AND   s.query_text IS NOT NULL
             AND   (s.database_name, s.query_id) IN (SELECT database_name, query_id FROM txt WHERE t1 IS NULL)
-            ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DESC
+            ORDER BY s.database_name, s.query_id, s.query_hash, s.collection_time DESC, s.collection_id DESC
         ),
         page AS (
         SELECT
@@ -626,13 +626,15 @@ public sealed partial class ViewerDataService
                it would blank the text on all existing history. A key with a NULL database or query id matches nothing in either, so its
                text is NULL. */
             LEFT JOIN (
-                SELECT txt.database_name, txt.query_id, COALESCE(txt.t1, fb.query_text) AS query_text
+                SELECT txt.database_name, txt.query_id, txt.query_hash, COALESCE(txt.t1, fb.query_text) AS query_text
                 FROM txt
                 LEFT JOIN fb
                        ON fb.database_name = txt.database_name
                       AND fb.query_id = txt.query_id
+                      AND fb.query_hash IS NOT DISTINCT FROM txt.query_hash
             ) AS t
                    ON t.database_name = r.database_name
+                  AND t.query_hash IS NOT DISTINCT FROM r.query_hash
                   AND t.query_id = r.query_id
             /* #6665: the monitor's own statement is left out here too, before the LIMIT, by the shared read-side predicate
                (QueryStoreSelfStatement): on Darling its row is stored, because the collector's drop tests an inline text column
@@ -1660,9 +1662,12 @@ public sealed partial class ViewerDataService
                       finer key and MAX still picks one member's text for the group, the same arbitrary-but-deterministic choice
                       MAX(qs.query_text) made before. The join cannot fan out (query_store_text is one row per server/database/query_id,
                       by primary key). The COALESCE keeps pre-cutover rows, whose text is still inline, reading exactly as they used to:
-                      a query_id with a side-table text reads that text on every row, so COALESCE(side text, MAX of its inline texts)
+                      a query_id with a side-table text of its own hash reads that text on every row, so COALESCE(side text, MAX of its inline texts)
                       is the per-row COALESCE's MAX. */
-                   MAX(COALESCE(x.query_sql_text, k.inline_text)) AS query_text
+                   /* #14177: a stored text of another hash is not this statement's. */
+                   COALESCE(
+                       MAX(COALESCE(CASE WHEN (x.query_hash = k.query_hash) IS NOT FALSE THEN x.query_sql_text END, k.inline_text)),
+                       MAX(CASE WHEN x.query_hash <> k.query_hash THEN {{QueryStoreTextStore.TextNotKeptSql}} END)) AS query_text
             FROM current_kept k
             LEFT JOIN query_store_text AS x
               ON  x.server_id = $1
@@ -1688,7 +1693,10 @@ public sealed partial class ViewerDataService
                    /* #2150: same resolution as current_period above. Both arms need it because the final projection takes
                       COALESCE(c.query_text, b.query_text): converting only one arm would leave a GONE row (present in baseline only)
                       with no text to fall back to. */
-                   MAX(COALESCE(x.query_sql_text, k.inline_text)) AS query_text
+                   /* #14177: a stored text of another hash is not this statement's. */
+                   COALESCE(
+                       MAX(COALESCE(CASE WHEN (x.query_hash = k.query_hash) IS NOT FALSE THEN x.query_sql_text END, k.inline_text)),
+                       MAX(CASE WHEN x.query_hash <> k.query_hash THEN {{QueryStoreTextStore.TextNotKeptSql}} END)) AS query_text
             FROM baseline_kept k
             LEFT JOIN query_store_text AS x
               ON  x.server_id = $1
@@ -1698,7 +1706,7 @@ public sealed partial class ViewerDataService
         )
         SELECT COALESCE(c.database_name, b.database_name) AS database_name,
                COALESCE(c.query_hash, b.query_hash) AS query_hash,
-               COALESCE(c.query_text, b.query_text) AS query_text,
+               COALESCE(NULLIF(c.query_text, {{QueryStoreTextStore.TextNotKeptSql}}), b.query_text, c.query_text) AS query_text,
                c.exec_count, c.avg_duration_ms, c.avg_cpu_ms, c.avg_reads,
                b.exec_count AS baseline_exec_count,
                b.avg_duration_ms AS baseline_avg_duration_ms,
