@@ -47,6 +47,12 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
     /// <summary>The state key of the instance the last run left the session on. A listener can take a connection to another one.</summary>
     public const string InstanceStateKey = "session_instance";
 
+    /// <summary>
+    /// The state key of the name and start time of the instance the last run reached (#14115). Not <see cref="ServerEpoch.IdentityStateKey"/>,
+    /// which readers of instance restarts take from every collector.
+    /// </summary>
+    public const string StampStateKey = "instance_stamp";
+
     /// <summary>The count of events the running session has dropped since it started.</summary>
     public const string DroppedEventsMeasurement = "dropped_events_since_session_start";
 
@@ -98,7 +104,7 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
 
     public override string? WatermarkColumn => "event_time";
 
-    public override IReadOnlyList<string> StateKeys { get; } = [BookmarkStateKey, FilterStateKey, FindingStateKey, PeriodsStateKey, InstanceStateKey];
+    public override IReadOnlyList<string> StateKeys { get; } = [BookmarkStateKey, FilterStateKey, FindingStateKey, PeriodsStateKey, InstanceStateKey, StampStateKey];
 
     /// <summary>
     /// Not Azure SQL Database, where a session is database scoped, and not Managed Instance, where an event_file target takes only a

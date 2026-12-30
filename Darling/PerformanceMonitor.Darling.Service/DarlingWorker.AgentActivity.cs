@@ -54,7 +54,7 @@ public sealed partial class DarlingWorker
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(DarlingRemovedServerSessions.Timeout);
         if (!await DarlingRemovedServerSessions.DropAgentActivitySessionAsync(
-            runtime, runner, token => AgentActivityInstanceGuardFor(serverId, _registryState.Read()?.Servers, runner, token), "disabled collector", _logger, budget.Token,
+            runtime, runner, (reached, token) => AgentActivityInstanceGuardFor(serverId, reached, _registryState.Read()?.Servers, runner, token), "disabled collector", _logger, budget.Token,
             logOtherInstance: () =>
             {
                 var isFirst = !server.AgentActivityOtherInstanceLogged;
@@ -85,15 +85,19 @@ public sealed partial class DarlingWorker
         }
     }
 
-    /// <summary>The instance guard of the agent activity session (#14086): a registration keeps it with the collector on and a marked login.</summary>
+    /// <summary>
+    /// The guard of the agent activity session on the instance a drop reached (#14086, #14115): a registration keeps it with the collector on
+    /// and a marked login. A registration is on the instance by the same rule as in a run.
+    /// </summary>
     private async Task<LongQueryTraceInstanceGuard> AgentActivityInstanceGuardFor(
-        int serverId, IReadOnlyList<MonitoredServer>? live, DarlingCollectorRunner runner, CancellationToken cancellationToken)
+        int serverId, string? reached, IReadOnlyList<MonitoredServer>? live, DarlingCollectorRunner runner, CancellationToken cancellationToken)
     {
         var marks = (await AgentIdentityStore.ListAsync(runner.Store, ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken))
             .Where(static m => m.Identity.Kind == AgentIdentity.Login).ToList();
-        return await LongQueryTraceInstanceGuardFor(
-            serverId, live,
-            otherId => marks.Any(m => m.ServerId is null || m.ServerId == otherId) && AgentActivityOn(otherId),
-            (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, cancellationToken));
+        var marked = (live ?? []).Where(o =>
+            o.ServerId != serverId && !o.IsPostgres && AgentActivityOn(o.ServerId) && marks.Any(m => m.ServerId is null || m.ServerId == o.ServerId));
+        var names = await runner.AgentActivityInstanceNamesAsync(marked.Select(static o => o.ServerId).ToList(), reached, cancellationToken);
+        var keepers = names.Select(static n => new LongQueryTraceInstance(Enabled: true, TraceOn: true, n)).ToList();
+        return new LongQueryTraceInstanceGuard(reached, keepers);
     }
 }

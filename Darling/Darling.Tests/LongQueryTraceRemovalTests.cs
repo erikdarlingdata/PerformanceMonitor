@@ -324,23 +324,6 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
             && e.Message.Contains("keeps it on the same instance", StringComparison.Ordinal));
     }
 
-    /// <summary>#14086: registrations of one instance share the agent activity session, so it goes only with the last one that has a mark.</summary>
-    [Theory]
-    [InlineData("SQL01", 0)]
-    [InlineData("SQL02", 1)]
-    public async Task Removal_KeepsTheAgentActivitySession_ForAnotherRegistrationOfTheInstance(string otherInstance, int expectedDrops)
-    {
-        var rig = BuildRig(azureSqlDatabase: false);
-        var connections = new AgentActivityReadLiveTests.DropConnections();
-        rig.Runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
-
-        await DarlingRemovedServerSessions.DropAsync(
-            rig.Removed, rig.Runner, rig.Remaining, _ => false, _ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers), rig.Logger, CancellationToken.None,
-            agentActivityInstanceGuard: _ => Task.FromResult(new LongQueryTraceInstanceGuard("sql01", new[] { Instance(traceOn: true, otherInstance) })));
-
-        Assert.Equal(expectedDrops, connections.Drops.Count);
-    }
-
     /* #9895: nothing records an attention session, so a server-scoped server is captured even with its trace confirmed dropped. */
     [Fact]
     public void Capture_TakesAServerScopedServerWhoseTraceWasConfirmedDropped_ForItsAttentionSession()

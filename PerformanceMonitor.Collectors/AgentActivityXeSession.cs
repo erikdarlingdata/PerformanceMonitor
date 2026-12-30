@@ -122,6 +122,13 @@ OPTION(RECOMPILE);";
     /// <summary>The instance a connection reached. Through a listener, the host does not say which replica that is.</summary>
     public const string InstanceNameSql = "SELECT instance_name = CONVERT(nvarchar(128), SERVERPROPERTY(N'ServerName'));";
 
+    /// <summary>The instance a connection reached, and when that instance started.</summary>
+    public const string InstanceStampSql = @"
+SELECT
+    instance_name = CONVERT(nvarchar(128), SERVERPROPERTY(N'ServerName')),
+    server_start_time = dosi.sqlserver_start_time
+FROM sys.dm_os_sys_info AS dosi;";
+
     /// <summary>The name of the login with a sid. A sid can also belong to a server role, which is no login.</summary>
     public const string LoginNameSql = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;

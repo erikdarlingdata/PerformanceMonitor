@@ -112,7 +112,13 @@ internal static class QueryTextMatchReads
         lock (matches)
         {
             match.Calls--;
-            if (match.Calls > 0 || match.Kept) return;
+            if (match.Calls > 0) return;
+            if (match.Kept)
+            {
+                Trim(matches);
+                return;
+            }
+
             Remove(matches, pattern, match);
         }
 
@@ -183,13 +189,19 @@ internal static class QueryTextMatchReads
         {
             match.EndedUtc = DateTime.UtcNow;
             if (failed) Remove(matches, pattern, match);
-            foreach (var old in matches.Where(m => m.Value is { EndedUtc: not null, Calls: 0 }).OrderByDescending(m => m.Value.EndedUtc).Skip(KeepPatterns).Select(m => m.Key).ToList())
-            {
-                matches.Remove(old);
-            }
+            Trim(matches);
         }
 
         return digests;
+    }
+
+    /// <summary>Drops the oldest matches over <see cref="KeepPatterns"/>. One a call still reads by stays.</summary>
+    private static void Trim(Dictionary<string, Match> matches)
+    {
+        foreach (var old in matches.Where(m => m.Value is { EndedUtc: not null, Calls: 0 }).OrderByDescending(m => m.Value.EndedUtc).Skip(KeepPatterns).Select(m => m.Key).ToList())
+        {
+            matches.Remove(old);
+        }
     }
 
     private static void Remove(Dictionary<string, Match> matches, string pattern, Match match)

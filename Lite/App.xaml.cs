@@ -995,6 +995,51 @@ public partial class App : Application
         shutDown();
     }
 
+    /// <summary>Windows waits about five seconds for the answer to a session end, then may end the process.</summary>
+    private static readonly TimeSpan s_sessionEndLimit = TimeSpan.FromSeconds(4);
+
+    /// <summary>
+    /// Finishes the closing work before it returns, because Windows may end the process as soon as the session end is answered,
+    /// and WPF shuts down right after this method (#14138).
+    /// </summary>
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        AppLogger.Info("App", $"The Windows session is ending ({e.ReasonSessionEnding}), so Lite is closing.");
+        _stopRequested.Cancel();
+
+        if (!FinishClosingWorkForSessionEnd(_mainWindow, s_sessionEndLimit))
+        {
+            AppLogger.Warn("App", "The closing work was not done before the end of the Windows session.");
+        }
+
+        AppLogger.Flush();
+        base.OnSessionEnding(e);
+    }
+
+    /// <summary>
+    /// Runs or joins the closing work and returns true when it ended within <paramref name="limit"/>. The dispatcher keeps running
+    /// meanwhile, because the steps continue on this thread.
+    /// </summary>
+    internal static bool FinishClosingWorkForSessionEnd(MainWindow? window, TimeSpan limit)
+    {
+        if (window is null)
+        {
+            return true;
+        }
+
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(DispatcherPriority.Send) { Interval = limit };
+        timer.Tick += (_, _) => frame.Continue = false;
+        timer.Start();
+
+        window.ShortenShutdownWaits(limit);
+        var work = window.RunShutdownCleanupAsync();
+        _ = work.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+        Dispatcher.PushFrame(frame);
+        timer.Stop();
+        return work.IsCompleted;
+    }
+
     /// <summary>Closes Lite and starts the downloaded update. <paramref name="apply"/> normally ends the process itself (#14088).</summary>
     internal Task RestartIntoUpdateAsync(Action apply) =>
         RestartAfterClosingWorkAsync(

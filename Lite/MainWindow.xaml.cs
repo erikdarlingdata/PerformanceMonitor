@@ -922,6 +922,13 @@ public partial class MainWindow : Window
     private bool ClosingCleanupStarted => _closingCleanup is not null;
     private bool ClosingCleanupDone => _closingCleanup is { Task.IsCompleted: true };
 
+    private static readonly TimeSpan s_shutdownWaitLimit = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan s_sessionEndSaveLimit = TimeSpan.FromSeconds(1);
+
+    /* Linked into every wait of the closing work, because Windows ends the process a few seconds after it announces the session end (#14138). */
+    private readonly CancellationTokenSource _sessionEndWaits = new();
+    private bool _sessionEnding;
+
     private async void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         /* async void Closing handler: at the first await WPF would otherwise proceed to close the
@@ -980,82 +987,166 @@ public partial class MainWindow : Window
     private async Task StopServicesAndCloseStoreAsync()
     {
         /* Not on the tab's Unloaded, which a switch to another main tab also raises. */
-        FinOpsContent.CancelIndexAnalysis();
+        RunClosingStep("index analysis", FinOpsContent.CancelIndexAnalysis);
 
-        // Dispose system tray
-        _resumeGuard?.Dispose();
-        _trayService?.Dispose();
+        RunClosingStep("resume guard", () => _resumeGuard?.Dispose());
+        RunClosingStep("system tray", () => _trayService?.Dispose());
         AppDomain.CurrentDomain.FirstChanceException -= _databaseInitializer.OnFirstChanceException;
 
-        // Stop background collection with timeout
-        _backgroundCts.Cancel();
+        RunClosingStep("background cancellation", _backgroundCts.Cancel);
 
-        await StopMcpServerAsync();
+        await RunClosingStepAsync("MCP server", StopMcpServerAsync);
 
         /* #14064: one limit for the background service and the runs of the server tabs together. They all stop on _backgroundCts. */
-        using (var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        using (var shutdownCts = NewShutdownWaitLimit())
         {
-            if (_backgroundService != null)
+            await RunClosingStepAsync("background service", async () =>
             {
-                try
+                if (_backgroundService != null)
                 {
-                    await _backgroundService.StopAsync(shutdownCts.Token);
+                    try
+                    {
+                        await _backgroundService.StopAsync(shutdownCts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        /* Shutdown timed out, proceeding anyway */
+                    }
                 }
-                catch (OperationCanceledException)
-                {
-                    /* Shutdown timed out, proceeding anyway */
-                }
-            }
+            });
 
-            if (_collectorService != null && !await _collectorService.WaitForTabRunsAsync(shutdownCts.Token))
+            await RunClosingStepAsync("server tab collection", async () =>
             {
-                AppLogger.Warn("MainWindow", "The collection of an open server tab had not ended at the close. What it was storing can be incomplete until its next run.");
-            }
+                if (_collectorService != null && !await _collectorService.WaitForTabRunsAsync(shutdownCts.Token))
+                {
+                    AppLogger.Warn("MainWindow", "The collection of an open server tab had not ended at the close. What it was storing can be incomplete until its next run.");
+                }
+            });
         }
 
         /* #14023: no next pass follows, so state still in memory is written now, unless the store is damaged. The wait has a limit, because a
            long read or export can hold the lock and the window stays open until this returns. */
-        if (_collectorService is { } collectorService
-            && !_databaseInitializer.LocalDatabaseHealth.CollectionStopped
-            && !await Task.Run(() => collectorService.SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, CancellationToken.None)))
+        await RunClosingStepAsync("collector state", async () =>
         {
-            AppLogger.Warn("MainWindow", "The last collector state could not be stored at the close. The next start goes on from the state before it.");
-        }
+            if (_collectorService is { } collectorService
+                && !_databaseInitializer.LocalDatabaseHealth.CollectionStopped
+                && !await SaveCollectorStateAtCloseAsync(collectorService))
+            {
+                AppLogger.Warn("MainWindow", "The last collector state could not be stored at the close. The next start goes on from the state before it.");
+            }
+        });
 
         /* #5820: the sweep loop ends on _backgroundCts, cancelled above; a pass in flight gets the same five seconds. */
-        if (_investigationSweepLoop != null)
+        await RunClosingStepAsync("investigation sweep", async () =>
         {
-            try
+            if (_investigationSweepLoop != null)
             {
-                await _investigationSweepLoop.WaitAsync(TimeSpan.FromSeconds(5));
+                try
+                {
+                    await _investigationSweepLoop.WaitAsync(s_shutdownWaitLimit, _sessionEndWaits.Token);
+                }
+                catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+                {
+                    /* Shutdown timed out, proceeding anyway */
+                }
             }
-            catch (TimeoutException)
-            {
-                /* Shutdown timed out, proceeding anyway */
-            }
-        }
+        });
 
         /* #3916 PR B: drop the analysis hold-back queue unstamped once collection has stopped — a page queued
            at close is not a delivery, so nothing holds its story and the next launch re-attempts it. */
-        _analysisNotificationService?.Dispose();
+        RunClosingStep("analysis notifications", () => _analysisNotificationService?.Dispose());
 
         // Stop all server tab refresh timers
         foreach (var tab in _openServerTabs.Values)
         {
             if (tab.Content is ServerTab serverTab)
             {
-                serverTab.StopRefresh();
+                RunClosingStep("server tab refresh", serverTab.StopRefresh);
             }
         }
 
-        _statusTimer.Stop();
-        CollectionAgeTimer.Stop();
+        RunClosingStep("status timer", _statusTimer.Stop);
+        RunClosingStep("collection age timer", CollectionAgeTimer.Stop);
 
         /* Close the sentinel connection (#4262) now that collection/archival can no longer run against
            it — dispose is a write-lock acquire, and by this point nothing should still be holding a read
            lock behind it. */
-        _databaseInitializer.Dispose();
+        await RunClosingStepAsync("local database", async () =>
+        {
+            if (_sessionEnding)
+            {
+                /* Its lock wait would hold this thread, and the limit of the session end is a timer on this thread. */
+                await Task.Run(_databaseInitializer.Dispose);
+            }
+            else
+            {
+                _databaseInitializer.Dispose();
+            }
+        });
     }
+
+    /// <summary>The Windows session ends: every wait of the closing work ends after half of <paramref name="limit"/>, also in a run that has started.</summary>
+    internal void ShortenShutdownWaits(TimeSpan limit)
+    {
+        _sessionEnding = true;
+        _sessionEndWaits.CancelAfter(limit / 2);
+    }
+
+    private CancellationTokenSource NewShutdownWaitLimit()
+    {
+        var source = CancellationTokenSource.CreateLinkedTokenSource(_sessionEndWaits.Token);
+        source.CancelAfter(s_shutdownWaitLimit);
+        return source;
+    }
+
+    /// <summary>Stores the collector state. At the end of a Windows session the write gets one second, also when it waits already.</summary>
+    private async Task<bool> SaveCollectorStateAtCloseAsync(RemoteCollectorService collectorService)
+    {
+        var lockBudget = _sessionEnding ? s_sessionEndSaveLimit : LocalDataService.WriteLockBudget;
+        var save = Task.Run(() => collectorService.SaveUnsavedCollectorStateAsync(lockBudget, CancellationToken.None));
+        try
+        {
+            return await save.WaitAsync(_sessionEndWaits.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                return await save.WaitAsync(s_sessionEndSaveLimit);
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+        }
+    }
+
+    private static void RunClosingStep(string step, Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            LogFailedClosingStep(step, ex);
+        }
+    }
+
+    private static async Task RunClosingStepAsync(string step, Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            LogFailedClosingStep(step, ex);
+        }
+    }
+
+    private static void LogFailedClosingStep(string step, Exception ex) =>
+        AppLogger.Error("MainWindow", $"A step of the closing work failed ({step}). The steps after it still run.", ex);
 
     private void ServerTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1190,7 +1281,7 @@ public partial class MainWindow : Window
         {
             try
             {
-                using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var shutdownCts = NewShutdownWaitLimit();
                 await _mcpService.StopAsync(shutdownCts.Token);
             }
             catch (OperationCanceledException)
