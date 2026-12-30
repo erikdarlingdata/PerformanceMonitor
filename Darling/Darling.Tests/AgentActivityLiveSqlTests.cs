@@ -73,7 +73,7 @@ public sealed class AgentActivityLiveSqlTests
 
         async Task<AgentActivitySessionStep> EnsureAsync(params AgentLogin[] logins)
         {
-            var ensure = await DarlingAgentActivitySession.EnsureAsync(connectionString!, "test", session, logins, lastFilter: null, isAwsRds: false, logger: null, ct);
+            var ensure = await DarlingAgentActivitySession.EnsureAsync(connectionString!, "test", session, logins, lastFilters: [], isAwsRds: false, logger: null, ct);
             Assert.Equal(ensure.Step == AgentActivitySessionStep.Recreate && ensure.Fault is null, ensure.Note is not null);
             return ensure.Fault is null ? ensure.Step : throw ensure.Fault;
         }

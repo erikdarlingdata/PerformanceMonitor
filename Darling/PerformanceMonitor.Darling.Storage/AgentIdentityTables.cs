@@ -339,38 +339,47 @@ LIMIT 200");
     }
 
     /// <summary>
-    /// The marked logins under the name the newest capture found for each, or the marked name when it found none. A mark for the server
-    /// wins over a fleet mark of the same login. A contained user is not a login and is left out.
+    /// The marked logins under the name the newest capture found for each, or the marked name when no capture tells. A mark by sid is left
+    /// out when that capture did not find the sid, because a login of the marked name is then another one. A mark for the server wins over
+    /// a fleet mark of the same login. A contained user is not a login and is left out.
     /// </summary>
     public static async Task<IReadOnlyList<AgentLogin>> ReadLoginsForServerAsync(NpgsqlDataSource store, int serverId, int timeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
         await using var command = store.CreateCommand(@"
 SELECT ai.identity_id,
-       COALESCE(
-       (
-           SELECT s.object_name
-           FROM collect.agent_permission_snapshots AS s
-           WHERE s.server_id = $1
-           AND   s.identity_id = ai.identity_id
-           AND   s.row_type = $2
-           AND   s.collection_time =
-                 (
-                     SELECT max(n.collection_time)
-                     FROM collect.agent_permission_snapshots AS n
-                     WHERE n.server_id = $1
-                     AND   n.identity_id = ai.identity_id
-                 )
-           LIMIT 1
-       ), ai.principal_name) AS login_name
+       CASE
+           /* The capture is of the sid the mark had before. */
+           WHEN ai.sid IS NOT NULL AND c.sid <> '0x' || upper(encode(ai.sid, 'hex')) THEN ai.principal_name
+           ELSE COALESCE(c.login_name, ai.principal_name)
+       END AS login_name
 FROM config.agent_identities AS ai
+CROSS JOIN LATERAL
+(
+    SELECT max(s.object_name) FILTER (WHERE s.row_type = $2) AS login_name,
+           max(s.object_name) FILTER (WHERE s.row_type = $4) AS sid,
+           COALESCE(bool_or(s.row_type = $5), false) AS is_absent
+    FROM collect.agent_permission_snapshots AS s
+    WHERE s.server_id = $1
+    AND   s.identity_id = ai.identity_id
+    AND   s.collection_time =
+          (
+              SELECT max(n.collection_time)
+              FROM collect.agent_permission_snapshots AS n
+              WHERE n.server_id = $1
+              AND   n.identity_id = ai.identity_id
+          )
+) AS c
 WHERE ai.kind = $3
 AND   (ai.server_id = $1 OR ai.server_id IS NULL)
+AND   NOT (ai.sid IS NOT NULL AND c.is_absent)
 ORDER BY ai.server_id NULLS LAST, ai.identity_id");
         command.CommandTimeout = timeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(AgentGrant.LoginName);
         command.Parameters.AddWithValue(AgentIdentity.Login);
+        command.Parameters.AddWithValue(AgentGrant.Principal);
+        command.Parameters.AddWithValue(AgentGrant.Absent);
         var logins = new List<AgentLogin>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

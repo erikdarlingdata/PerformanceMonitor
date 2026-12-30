@@ -145,14 +145,16 @@ internal static class DarlingRemovedServerSessions
         CancellationToken cancellationToken,
         Func<int, bool>? schemaOn = null,
         Func<CancellationToken, Task<LongQueryTraceInstanceGuard>>? schemaInstanceGuard = null,
-        Func<CancellationToken, Task<LongQueryTraceInstanceGuard>>? attentionInstanceGuard = null)
+        Func<CancellationToken, Task<LongQueryTraceInstanceGuard>>? attentionInstanceGuard = null,
+        Func<CancellationToken, Task<LongQueryTraceInstanceGuard>>? agentActivityInstanceGuard = null)
     {
         var others = (remaining ?? Array.Empty<MonitoredServer>()).Where(other => other.ServerId != removed.Runtime.ServerId).ToList();
         await DropLongQuerySessionAsync(removed, runner, others, traceOn, instanceGuard, logger, cancellationToken);
         await DropOwnFallbacksAsync(removed, runner, others, logger, cancellationToken);
         await DropAttentionSessionAsync(
             removed, runner, attentionInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
-        await DropAgentActivitySessionAsync(removed, runner, logger, cancellationToken);
+        await DropAgentActivitySessionAsync(
+            removed, runner, agentActivityInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
         await DropSchemaSessionAsync(
             removed, runner, others, schemaOn ?? (_ => false), schemaInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
     }
@@ -225,11 +227,15 @@ internal static class DarlingRemovedServerSessions
     }
 
     /// <summary>
-    /// This install's agent activity session (#14086). Another registration of the same instance creates it again at its next run.
-    /// Never throws: a failure is logged.
+    /// This install's agent activity session (#14086). Kept where another registration with a marked login may use it on the same instance
+    /// (<paramref name="instanceGuard"/>). Never throws: a failure is logged.
     /// </summary>
     private static async Task DropAgentActivitySessionAsync(
-        RemovedLongQueryServer removed, DarlingCollectorRunner runner, ILogger logger, CancellationToken cancellationToken)
+        RemovedLongQueryServer removed,
+        DarlingCollectorRunner runner,
+        Func<CancellationToken, Task<LongQueryTraceInstanceGuard>> instanceGuard,
+        ILogger logger,
+        CancellationToken cancellationToken)
     {
         var server = removed.Runtime;
         if (runner.AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.AgentActivity) is not { } sessionName
@@ -240,6 +246,12 @@ internal static class DarlingRemovedServerSessions
 
         try
         {
+            if ((await instanceGuard(cancellationToken)).RemovalSkipReason() is { } skipReason)
+            {
+                logger.LogInformation("[{Server}] The agent activity XE session was left in place on removal: {Reason}.", server.Config.DisplayName, skipReason);
+                return;
+            }
+
             if (runner.AgentActivitySessionDropForTests is { } drop)
             {
                 await drop(server, sessionName, cancellationToken);

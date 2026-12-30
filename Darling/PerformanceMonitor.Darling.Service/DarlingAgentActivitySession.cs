@@ -30,9 +30,10 @@ internal static class DarlingAgentActivitySession
     /// <summary>
     /// Creates, starts or replaces the session. A changed set of logins replaces it, because SQL Server takes no DROP EVENT and ADD EVENT in
     /// one statement or transaction, so an ALTER leaves a gap too. The files stay, and the read goes on from its bookmark.
+    /// <paramref name="lastFilters"/> is the filter this registration's last run left, then those of the instance's other registrations.
     /// </summary>
     internal static async Task<AgentActivityEnsure> EnsureAsync(
-        string connectionString, string displayName, string? sessionName, IReadOnlyList<AgentLogin> logins, string? lastFilter, bool isAwsRds, ILogger? logger,
+        string connectionString, string displayName, string? sessionName, IReadOnlyList<AgentLogin> logins, IReadOnlyList<string?> lastFilters, bool isAwsRds, ILogger? logger,
         CancellationToken cancellationToken)
     {
         var name = sessionName ?? throw new InvalidOperationException(AgentActivityXeSession.NoSessionNameMessage);
@@ -40,9 +41,10 @@ internal static class DarlingAgentActivitySession
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
 
-        var (predicates, isRunning, dropped) = await ProbeAsync(connection, name, cancellationToken);
-        var step = AgentActivityXeSession.StepFor(predicates, isRunning, loginNames);
-        var finding = AgentActivityXeSession.FindingFor(predicates, isRunning, AgentActivityXeSession.LoginNamesIn(lastFilter));
+        var (session, dropped) = await ProbeAsync(connection, name, cancellationToken);
+        var file = AgentActivityXeSession.TargetFile(name, isAwsRds);
+        var step = AgentActivityXeSession.StepFor(session, file, loginNames);
+        var finding = FindingFor(session, file, lastFilters);
         try
         {
             await RunStepAsync(connection, step, name, loginNames, isAwsRds, cancellationToken);
@@ -74,6 +76,29 @@ internal static class DarlingAgentActivitySession
         return new AgentActivityEnsure(step, dropped, finding, note, null);
     }
 
+    /// <summary>What this registration's last run did not leave. A session as another registration left it is no finding.</summary>
+    internal static string? FindingFor(AgentActivitySessionState? session, string targetFile, IReadOnlyList<string?> lastFilters)
+    {
+        string? Against(string? filter) => AgentActivityXeSession.FindingFor(session, targetFile, AgentActivityXeSession.LoginNamesIn(filter));
+        return lastFilters.Skip(1).Any(f => !string.IsNullOrEmpty(f) && Against(f) is null) ? null : Against(lastFilters.FirstOrDefault());
+    }
+
+    /// <summary>The number of the file the running session writes to, or null when it does not run.</summary>
+    internal static async Task<long?> CurrentFileAsync(string connectionString, string sessionName, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = CatalogCommand(connection, AgentActivityXeSession.CurrentFileSql, sessionName);
+        return AgentLoginPeriod.FileNumber(await command.ExecuteScalarAsync(cancellationToken) as string);
+    }
+
+    private static SqlCommand CatalogCommand(SqlConnection connection, string sql, string sessionName)
+    {
+        var command = new SqlCommand(sql, connection) { CommandTimeout = 60 };
+        command.Parameters.Add(new SqlParameter("@session_name", SqlDbType.NVarChar, 128) { Value = sessionName });
+        return command;
+    }
+
     private static async Task RunStepAsync(
         SqlConnection connection, AgentActivitySessionStep step, string name, List<string> loginNames, bool isAwsRds, CancellationToken cancellationToken)
     {
@@ -95,15 +120,14 @@ internal static class DarlingAgentActivitySession
         }
     }
 
-    private static async Task<(Dictionary<string, string?>? Predicates, bool IsRunning, long? DroppedEvents)> ProbeAsync(
+    private static async Task<(AgentActivitySessionState? Session, long? DroppedEvents)> ProbeAsync(
         SqlConnection connection, string name, CancellationToken cancellationToken)
     {
-        await using var command = new SqlCommand(AgentActivityXeSession.ProbeSql, connection) { CommandTimeout = 60 };
-        command.Parameters.Add(new SqlParameter("@session_name", SqlDbType.NVarChar, 128) { Value = name });
         Dictionary<string, string?>? predicates = null;
         var isRunning = false;
         long? dropped = null;
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using (var command = CatalogCommand(connection, AgentActivityXeSession.ProbeSql, name))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         while (await reader.ReadAsync(cancellationToken))
         {
             predicates ??= new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -115,7 +139,20 @@ internal static class DarlingAgentActivitySession
             }
         }
 
-        return (predicates, isRunning, dropped);
+        if (predicates is null)
+        {
+            return (null, dropped);
+        }
+
+        var targets = new List<string?>();
+        await using var targetCommand = CatalogCommand(connection, AgentActivityXeSession.TargetsSql, name);
+        await using var targetReader = await targetCommand.ExecuteReaderAsync(cancellationToken);
+        while (await targetReader.ReadAsync(cancellationToken))
+        {
+            targets.Add(targetReader.IsDBNull(0) ? null : targetReader.GetString(0));
+        }
+
+        return (new AgentActivitySessionState(predicates, targets, isRunning), dropped);
     }
 
     private static async Task ExecuteAsync(SqlConnection connection, string statement, CancellationToken cancellationToken)

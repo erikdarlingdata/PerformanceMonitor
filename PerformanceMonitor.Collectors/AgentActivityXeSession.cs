@@ -13,8 +13,17 @@ using System.Text.RegularExpressions;
 
 namespace PerformanceMonitor.Collectors;
 
-/// <summary>A marked agent login under the name it has on one server (#14086).</summary>
-public sealed record AgentLogin(long IdentityId, string LoginName);
+/// <summary>
+/// A marked agent login under the name it has on one server (#14086). With <paramref name="StoredElsewhere"/> the session captures it, and
+/// another registration of the same instance stores its rows.
+/// </summary>
+public sealed record AgentLogin(long IdentityId, string LoginName, bool StoredElsewhere = false);
+
+/// <summary>
+/// The session as the catalog has it (#14086). <paramref name="Predicates"/> holds each event's predicate. <paramref name="Targets"/> holds
+/// each target's file name, which is null for a target that is not a file.
+/// </summary>
+public sealed record AgentActivitySessionState(IReadOnlyDictionary<string, string?> Predicates, IReadOnlyList<string?> Targets, bool IsRunning);
 
 /// <summary>What an ensure does to the agent activity session (#14086).</summary>
 public enum AgentActivitySessionStep
@@ -75,8 +84,41 @@ LEFT JOIN sys.dm_xe_sessions AS dxs
 WHERE ses.name = @session_name
 OPTION(RECOMPILE);";
 
+    /// <summary>One row per target of the session: the file it writes to, or null when it is not a file.</summary>
+    public const string TargetsSql = @"
+SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+SELECT
+    file_name = CONVERT(nvarchar(4000), sesf.value)
+FROM sys.server_event_sessions AS ses
+JOIN sys.server_event_session_targets AS sest
+  ON sest.event_session_id = ses.event_session_id
+LEFT JOIN sys.server_event_session_fields AS sesf
+  ON  sesf.event_session_id = sest.event_session_id
+  AND sesf.object_id = sest.target_id
+  AND sesf.name = N'filename'
+  AND sest.name = N'event_file'
+WHERE ses.name = @session_name
+OPTION(RECOMPILE);";
+
+    /// <summary>The file the running session writes to now. No row when it does not run.</summary>
+    public const string CurrentFileSql = @"
+SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+SELECT
+    file_name = CONVERT(xml, dxst.target_data).value('(EventFileTarget/File/@name)[1]', 'nvarchar(260)')
+FROM sys.dm_xe_sessions AS dxs
+JOIN sys.dm_xe_session_targets AS dxst
+  ON dxst.event_session_address = dxs.address
+WHERE dxs.name = @session_name
+AND   dxst.target_name = N'event_file'
+OPTION(RECOMPILE);";
+
     /// <summary>The session's file target, without the suffix SQL Server adds. A name with no folder lands in the instance's log folder.</summary>
     public static string FileStem(string sessionName, bool isAwsRds) => (isAwsRds ? RdsFolder : string.Empty) + RequireOwn(sessionName);
+
+    /// <summary>The file name the session's target is created with.</summary>
+    public static string TargetFile(string sessionName, bool isAwsRds) => FileStem(sessionName, isAwsRds) + ".xel";
 
     /// <summary>
     /// The filter on the login that opened the connection, so a batch inside EXECUTE AS still counts. Distinct and ordered.
@@ -142,7 +184,7 @@ ADD EVENT sqlserver.{ErrorEvent}
 )
 ADD TARGET package0.event_file
 (
-    SET filename = N'{FileStem(name, isAwsRds)}.xel',
+    SET filename = N'{TargetFile(name, isAwsRds)}',
         max_file_size = 50,
         max_rollover_files = 4
 )
@@ -175,21 +217,24 @@ END;";
     }
 
     /// <summary>
-    /// Compares the session with the wanted logins. <paramref name="predicates"/> holds each event's predicate as the catalog gives it,
-    /// and is null when there is no session. The names and every other condition must be the ones a create gives.
+    /// Compares the session, null when there is none, with the wanted logins. The names, every other condition and the one target's file
+    /// must be the ones a create gives, because the read looks only at files of the name <paramref name="targetFile"/>.
     /// </summary>
-    public static AgentActivitySessionStep StepFor(IReadOnlyDictionary<string, string?>? predicates, bool isRunning, IEnumerable<string> loginNames)
+    public static AgentActivitySessionStep StepFor(AgentActivitySessionState? session, string targetFile, IEnumerable<string> loginNames)
     {
-        if (predicates is null)
+        if (session is null)
         {
             return AgentActivitySessionStep.Create;
         }
 
         var wanted = Distinct(loginNames);
-        var matches = predicates.Count == Events.Count
+        var predicates = session.Predicates;
+        var matches = session.Targets.Count == 1
+            && string.Equals(session.Targets[0], targetFile, StringComparison.OrdinalIgnoreCase)
+            && predicates.Count == Events.Count
             && Events.All(e => predicates.TryGetValue(e, out var predicate) && HasOwnShape(e, predicate) && LoginNamesIn(predicate).SequenceEqual(wanted, StringComparer.Ordinal));
         return !matches ? AgentActivitySessionStep.Recreate
-            : isRunning ? AgentActivitySessionStep.None
+            : session.IsRunning ? AgentActivitySessionStep.None
             : AgentActivitySessionStep.Start;
     }
 
@@ -197,14 +242,14 @@ END;";
     /// What happened to the session since the last run left it with <paramref name="lastLogins"/>, or null when it is as it was left.
     /// A changed set of marks is not a finding, because the comparison is with the logins of that run.
     /// </summary>
-    public static string? FindingFor(IReadOnlyDictionary<string, string?>? predicates, bool isRunning, IReadOnlyCollection<string> lastLogins)
+    public static string? FindingFor(AgentActivitySessionState? session, string targetFile, IReadOnlyCollection<string> lastLogins)
     {
         ArgumentNullException.ThrowIfNull(lastLogins);
-        return lastLogins.Count == 0 ? null : StepFor(predicates, isRunning, lastLogins) switch
+        return lastLogins.Count == 0 ? null : StepFor(session, targetFile, lastLogins) switch
         {
             AgentActivitySessionStep.Create => "The agent activity session was missing.",
             AgentActivitySessionStep.Start => "The agent activity session was stopped.",
-            AgentActivitySessionStep.Recreate => "The events or the filter of the agent activity session were changed.",
+            AgentActivitySessionStep.Recreate => "The events, the filter or the file of the agent activity session were changed.",
             _ => null,
         };
     }

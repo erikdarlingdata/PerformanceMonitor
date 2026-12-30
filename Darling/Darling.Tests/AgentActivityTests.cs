@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
 using Xunit;
 
 namespace Darling.Tests;
@@ -23,6 +24,8 @@ public sealed class AgentActivityTests
 {
     private static readonly string Session =
         AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.DarlingProduct, "0123abcd", AlwaysOnXeSessionKind.AgentActivity);
+
+    private static readonly string File = AgentActivityXeSession.TargetFile(Session, isAwsRds: false);
 
     private static readonly AgentLogin[] Logins = [new(7, "agent_a"), new(8, "O'Agent")];
 
@@ -43,29 +46,65 @@ public sealed class AgentActivityTests
     {
         static string Catalog(params string[] names) => "(" + string.Join(" OR ", names.Select(n =>
             $"[sqlserver].[session_server_principal_name]=N'{n.Replace("'", "''", StringComparison.Ordinal)}'")) + ")";
-        static Dictionary<string, string?> Both(string? batch, string? rpc, string error = "([severity]>=(14) AND ([sqlserver].[session_server_principal_name]=N'O''Agent' OR [sqlserver].[session_server_principal_name]=N'agent_a'))") =>
-            new() { ["sql_batch_completed"] = batch, ["rpc_completed"] = rpc, ["error_reported"] = error };
+        static AgentActivitySessionState Both(string? batch, string? rpc, string error = "([severity]>=(14) AND ([sqlserver].[session_server_principal_name]=N'O''Agent' OR [sqlserver].[session_server_principal_name]=N'agent_a'))") =>
+            new(new Dictionary<string, string?> { ["sql_batch_completed"] = batch, ["rpc_completed"] = rpc, ["error_reported"] = error }, [File], IsRunning: true);
         string[] wanted = ["agent_a", "O'Agent"];
         var same = Catalog("O'Agent", "agent_a");
 
-        Assert.Equal(AgentActivitySessionStep.Create, AgentActivityXeSession.StepFor(null, false, wanted));
-        Assert.Equal(AgentActivitySessionStep.None, AgentActivityXeSession.StepFor(Both(same, same), true, wanted));
-        Assert.Equal(AgentActivitySessionStep.Start, AgentActivityXeSession.StepFor(Both(same, same), false, wanted));
-        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, Catalog("agent_a")), true, wanted));
-        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, null), true, wanted));
-        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(new Dictionary<string, string?> { ["rpc_completed"] = same }, true, wanted));
+        Assert.Equal(AgentActivitySessionStep.Create, AgentActivityXeSession.StepFor(null, File, wanted));
+        Assert.Equal(AgentActivitySessionStep.None, AgentActivityXeSession.StepFor(Both(same, same), File, wanted));
+        Assert.Equal(AgentActivitySessionStep.Start, AgentActivityXeSession.StepFor(Both(same, same) with { IsRunning = false }, File, wanted));
+        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, Catalog("agent_a")), File, wanted));
+        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, null), File, wanted));
+        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(new(new Dictionary<string, string?> { ["rpc_completed"] = same }, [File], IsRunning: true), File, wanted));
 
         /* The names are all there, and another condition narrows what the session captures. */
-        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, $"({same} AND [duration]>(1000000))"), true, wanted));
-        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, same, same), true, wanted));
-        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, same, $"([severity]>=(20) AND {same})"), true, wanted));
+        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, $"({same} AND [duration]>(1000000))"), File, wanted));
+        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, same, same), File, wanted));
+        Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, same, $"([severity]>=(20) AND {same})"), File, wanted));
+
+        /* The read looks only at the files of the session's own name. */
+        Assert.Equal(AgentActivitySessionStep.None, AgentActivityXeSession.StepFor(Both(same, same) with { Targets = [File.ToUpperInvariant()] }, File, wanted));
+        foreach (var targets in new string?[][] { [], [null], ["elsewhere.xel"], [File, null] })
+        {
+            Assert.Equal(AgentActivitySessionStep.Recreate, AgentActivityXeSession.StepFor(Both(same, same) with { Targets = targets }, File, wanted));
+        }
 
         /* A finding compares with the logins of the last run, so a changed set of marks is none. */
-        Assert.Null(AgentActivityXeSession.FindingFor(Both(same, same), true, wanted));
-        Assert.Null(AgentActivityXeSession.FindingFor(null, false, []));
-        Assert.NotNull(AgentActivityXeSession.FindingFor(null, false, wanted));
-        Assert.NotNull(AgentActivityXeSession.FindingFor(Both(same, same), false, wanted));
-        Assert.NotNull(AgentActivityXeSession.FindingFor(Both(same, Catalog("agent_a")), true, wanted));
+        Assert.Null(AgentActivityXeSession.FindingFor(Both(same, same), File, wanted));
+        Assert.Null(AgentActivityXeSession.FindingFor(null, File, []));
+        Assert.NotNull(AgentActivityXeSession.FindingFor(null, File, wanted));
+        Assert.NotNull(AgentActivityXeSession.FindingFor(Both(same, same) with { IsRunning = false }, File, wanted));
+        Assert.NotNull(AgentActivityXeSession.FindingFor(Both(same, Catalog("agent_a")), File, wanted));
+
+        /* The session is as another registration of the instance left it. */
+        var (mine, theirs) = (AgentActivityXeSession.BuildPredicate(["agent_a"]), AgentActivityXeSession.BuildPredicate(wanted));
+        Assert.NotNull(DarlingAgentActivitySession.FindingFor(Both(same, same), File, [mine]));
+        Assert.Null(DarlingAgentActivitySession.FindingFor(Both(same, same), File, [mine, theirs]));
+        Assert.NotNull(DarlingAgentActivitySession.FindingFor(null, File, [mine, theirs]));
+    }
+
+    [Fact]
+    public async Task AnEvent_IsMappedByTheLoginsOfItsOwnFile()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        AgentLogin[] before = [new(7, "agent_a"), new(8, "gone")];
+        AgentLogin[] after = [new(7, "agent_new"), new(9, "agent_a"), new(10, "theirs", StoredElsewhere: true)];
+        var periods = AgentLoginPeriod.With(AgentLoginPeriod.With([], before, null), after, 200);
+        Assert.False(AgentLoginPeriod.NeedsPeriod(AgentLoginPeriod.Parse(AgentLoginPeriod.Serialize(periods)), after));
+
+        var context = Context(after);
+        context.AgentLoginPeriods = periods;
+        (string, long, string) In(string file, long offset, string login) => (file, offset, Event("sql_batch_completed", login, login));
+        var rows = await ReadAsync(context, ct,
+            In("s_0_100.xel", 1, "agent_a"), In("s_0_100.xel", 2, "gone"),
+            /* Another registration put the new name in the filter before this one recorded it. */
+            In("s_0_150.xel", 1, "agent_new"), In("s_0_150.xel", 1, "theirs"),
+            In("s_0_200.xel", 1, "agent_a"), In("s_0_300.xel", 1, "agent_new"));
+
+        Assert.Equal([7L, 8L, 7L, 9L, 7L], rows.Select(static r => r.IdentityId));
+        var left = Assert.Single(AgentLoginPeriod.Parse(context.StagedItemState[AgentActivityCollector.PeriodsStateKey]));
+        Assert.Equal(200L, left.FromFile);
     }
 
     [Fact]

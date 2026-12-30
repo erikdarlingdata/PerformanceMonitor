@@ -41,6 +41,9 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
     /// <summary>The state key of the newest <see cref="AgentActivityFinding"/>, which the self-alert reads.</summary>
     public const string FindingStateKey = "session_finding";
 
+    /// <summary>The state key of the <see cref="AgentLoginPeriod"/>s the unread files need.</summary>
+    public const string PeriodsStateKey = "login_periods";
+
     /// <summary>The count of events the running session has dropped since it started.</summary>
     public const string DroppedEventsMeasurement = "dropped_events_since_session_start";
 
@@ -91,7 +94,7 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
 
     public override string? WatermarkColumn => "event_time";
 
-    public override IReadOnlyList<string> StateKeys { get; } = [BookmarkStateKey, FilterStateKey, FindingStateKey];
+    public override IReadOnlyList<string> StateKeys { get; } = [BookmarkStateKey, FilterStateKey, FindingStateKey, PeriodsStateKey];
 
     /// <summary>
     /// Not Azure SQL Database, where a session is database scoped, and not Managed Instance, where an event_file target takes only a
@@ -216,6 +219,7 @@ WHERE 1 = 0;";
         Bookmark? current = null;
         var rowsBeforeCurrent = 0;
         var events = 0;
+        IReadOnlyList<AgentLogin> logins = context.AgentLogins;
 
         /* A refused bookmark leaves an empty result set in front of the one that holds the events. */
         do
@@ -226,13 +230,18 @@ WHERE 1 = 0;";
                 var position = new Bookmark(reader.GetString(0), reader.GetInt64(1));
                 if (position != current)
                 {
+                    if (position.File != current?.File)
+                    {
+                        logins = AgentLoginPeriod.LoginsFor(context.AgentLoginPeriods, position.File, context.AgentLogins);
+                    }
+
                     finished = current;
                     current = position;
                     rowsBeforeCurrent = rows.Count;
                 }
 
                 /* A read that did not resume can return events an earlier one stored. */
-                var row = Parse(reader.GetString(2), context.AgentLogins, scrub.Text);
+                var row = Parse(reader.GetString(2), logins, scrub.Text);
                 if (row is not null && (reader.GetBoolean(3) || context.Watermark is not { } stored || row.EventTime > stored))
                 {
                     rows.Add(row);
@@ -251,12 +260,17 @@ WHERE 1 = 0;";
         if (current is { } reached)
         {
             context.StagedItemState[BookmarkStateKey] = reached.ToString();
+            var needed = AgentLoginPeriod.From(context.AgentLoginPeriods, reached.File);
+            if (needed.Count < context.AgentLoginPeriods.Count)
+            {
+                context.StagedItemState[PeriodsStateKey] = AgentLoginPeriod.Serialize(needed);
+            }
         }
 
         return rows;
     }
 
-    /// <summary>One event as a row, or null for a connection pool reset and for a login with no mark.</summary>
+    /// <summary>One event as a row, or null for a connection pool reset, a login with no mark and one that another registration stores.</summary>
     public static Row? Parse(string eventXml, IReadOnlyList<AgentLogin> logins, Func<string, string?> scrub)
     {
         ArgumentNullException.ThrowIfNull(logins);
@@ -276,7 +290,7 @@ WHERE 1 = 0;";
         var loginName = Read("action", "session_server_principal_name");
         var login = logins.FirstOrDefault(l => string.Equals(l.LoginName, loginName, StringComparison.Ordinal))
             ?? logins.FirstOrDefault(l => string.Equals(l.LoginName, loginName, StringComparison.OrdinalIgnoreCase));
-        if (login is null || string.Equals(objectName, PoolReset, StringComparison.OrdinalIgnoreCase))
+        if (login is null or { StoredElsewhere: true } || string.Equals(objectName, PoolReset, StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }

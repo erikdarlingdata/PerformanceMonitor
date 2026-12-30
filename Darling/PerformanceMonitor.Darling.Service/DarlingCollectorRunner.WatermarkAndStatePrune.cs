@@ -114,33 +114,41 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
 
-            /* One statement over three parallel arrays. Npgsql's positional parameters cannot span a multi-statement
-               batch (they bind to the FIRST statement and the rest fail silently), and a set-based insert needs none. */
-            using var command = new NpgsqlCommand(SaveCollectorStateRowsSql, connection);
-            command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = rows.Select(row => row.CollectorName).ToArray() });
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = rows.Select(row => row.Key).ToArray() });
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = rows.Select(row => row.Value).ToArray() });
-            /* Naive UTC, Kind-Unspecified — the product-wide PG timestamp discipline
-               (PgAlertStateStore.NaiveUtcNow, DarlingObservability, the storedCollectionTime below).
-               updated_at is `timestamp` WITHOUT time zone, and binding a Kind=Utc DateTime does not
-               fail: Npgsql infers `timestamptz` from the Kind, PostgreSQL casts it into the column,
-               and the cast renders it in the SERVER's zone — so the row lands silently offset by the
-               server's UTC offset (measured at exactly 4h on an America/New_York store) while every
-               other timestamp in the store is UTC. Nothing throws and nothing logs; the column simply
-               disagrees with the rest of the store. */
-            command.Parameters.Add(new NpgsqlParameter
-            {
-                NpgsqlDbType = NpgsqlDbType.Timestamp,
-                Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified),
-            });
+            await using var command = CollectorStateRowsCommand(connection, null, serverId, rows);
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
         catch (Exception ex)
         {
             _logger?.LogDebug(ex, "Storing collector state for server {ServerId} failed; next cycle uses the older value", serverId);
         }
+    }
+
+    /// <summary>The upsert of <see cref="SaveCollectorStateRowsAsync"/>, for a caller that has its own transaction.</summary>
+    private static NpgsqlCommand CollectorStateRowsCommand(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, IReadOnlyList<(string CollectorName, string Key, string Value)> rows)
+    {
+        /* One statement over three parallel arrays. Npgsql's positional parameters cannot span a multi-statement
+           batch (they bind to the FIRST statement and the rest fail silently), and a set-based insert needs none. */
+        var command = new NpgsqlCommand(SaveCollectorStateRowsSql, connection, transaction);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = rows.Select(row => row.CollectorName).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = rows.Select(row => row.Key).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = rows.Select(row => row.Value).ToArray() });
+        /* Naive UTC, Kind-Unspecified — the product-wide PG timestamp discipline
+           (PgAlertStateStore.NaiveUtcNow, DarlingObservability, the storedCollectionTime below).
+           updated_at is `timestamp` WITHOUT time zone, and binding a Kind=Utc DateTime does not
+           fail: Npgsql infers `timestamptz` from the Kind, PostgreSQL casts it into the column,
+           and the cast renders it in the SERVER's zone — so the row lands silently offset by the
+           server's UTC offset (measured at exactly 4h on an America/New_York store) while every
+           other timestamp in the store is UTC. Nothing throws and nothing logs; the column simply
+           disagrees with the rest of the store. */
+        command.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Timestamp,
+            Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified),
+        });
+        return command;
     }
 
     /// <summary>

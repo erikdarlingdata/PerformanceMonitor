@@ -738,7 +738,6 @@ public sealed partial class DarlingCollectorRunner
         string? agentActivityNote = null;
         if (definition is AgentActivityCollector)
         {
-            context.AgentLogins = await AgentIdentityStore.ReadLoginsForServerAsync(_postgres, server.ServerId, CommandTimeoutSeconds, cancellationToken);
             agentActivityNote = await EnsureAgentActivityAsync(server, context, cancellationToken);
         }
 
