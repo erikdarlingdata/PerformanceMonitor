@@ -491,6 +491,34 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
         });
     }
 
+    /// <summary>#14176: the empty Overview Blocking lane says that events were lost, whichever of its two capture sessions lost them.</summary>
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("deadlocks", true)]
+    [InlineData("blocked_process_report,deadlocks", true)]
+    public async Task TheEmptyBlockingLane_SaysTheLoss_OnlyWhenEventsWereLost(string lossy, bool saysLoss)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(Held, 24, "blocked_process_report", "dmv_blocking_snapshot", "deadlocks");
+        foreach (var collector in lossy.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            await _seed.ExecuteAsync("UPDATE collection_log SET error_message = 'ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000' WHERE collector_name = $1 AND collection_time = $2",
+                collector, Naive(_end.AddHours(-20)));
+        }
+
+        WithTab(async tab =>
+        {
+            var lanes = (CorrelatedTimelineLanesControl)tab.FindName("CorrelatedLanes");
+            var clock = (ServerClock)typeof(ServerTab).GetField("_serverClock", Private)!.GetValue(tab)!;
+            await lanes.RefreshAsync(24, Naive(_end.AddHours(-24)), Naive(_end), clock, null);
+            var chart = (ScottPlot.WPF.WpfPlot)lanes.FindName("BlockingChart");
+            var said = Assert.Single(chart.Plot.GetPlottables<ScottPlot.Plottables.Annotation>()).LabelText.Replace('\n', ' ');
+            Assert.Equal(saysLoss, said.Contains("lost events", StringComparison.Ordinal));
+            Assert.Equal(!saysLoss, said.EndsWith("data in this window", StringComparison.Ordinal));
+            Assert.Equal(saysLoss ? 2 : 1, said.Split("lost events").Length);
+        });
+    }
+
     /// <summary>#13313: the banner of a comparison whose baseline rows are gone names the first stored row, and no time when none is stored.</summary>
     [Fact]
     public async Task AComparisonWhoseBaselineIsGone_NamesTheFirstStoredRow()
