@@ -123,9 +123,10 @@ VALUES ($1, 'lock_timeout', 'ERROR', 1, 'noted', $2)"))
         Assert.Contains(current, p => p.Contains("policy_retention", StringComparison.Ordinal));
 
         await using (var age = new NpgsqlCommand(@"
-SELECT count(alter_job(j.job_id, config => jsonb_set(j.config, ARRAY[k.key], '""77 days""'::jsonb)))
+SELECT count(a.job_id)
 FROM timescaledb_information.jobs AS j
 CROSS JOIN (VALUES ('policy_compression', 'compress_after'), ('policy_retention', 'drop_after')) AS k (proc_name, key)
+CROSS JOIN LATERAL alter_job(j.job_id, config => jsonb_set(j.config, ARRAY[k.key], '""77 days""'::jsonb)) AS a
 WHERE j.proc_name = k.proc_name
 AND   j.hypertable_schema = 'collect'", connection))
         {
