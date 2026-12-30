@@ -595,9 +595,9 @@ WHEN (NEW.state_key = '{AgentActivityCollector.StampStateKey}') EXECUTE FUNCTION
             await live.RunOnAsync(Lower, replica);
         }
 
-        Assert.NotNull((await live.ReplicasAsync(Lower)).Reach("REPLICA_1").Current.NewestEvent);
-        Assert.NotNull((await live.ReplicasAsync(Lower)).Reach("REPLICA_3").Current.NewestEvent);
-        Assert.Null((await live.ReplicasAsync(Lower)).Reach("REPLICA_2").Current.NewestEvent);
+        Assert.NotNull((await live.ReplicasAsync(Lower)).Find("REPLICA_1"));
+        Assert.NotNull((await live.ReplicasAsync(Lower)).Find("REPLICA_3"));
+        Assert.Null((await live.ReplicasAsync(Lower)).Find("REPLICA_2"));
 
         await live.RunOnAsync(Lower, replicas[1]);
         await live.RunOnAsync(Lower, replicas[1]);

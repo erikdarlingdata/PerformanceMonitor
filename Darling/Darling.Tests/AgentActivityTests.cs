@@ -243,7 +243,7 @@ public sealed class AgentActivityTests
     {
         var ct = TestContext.Current.CancellationToken;
         var context = Context(Logins);
-        context.AgentActivityReplicas = On([], newestEvent: new DateTime(2030, 1, 2, 3, 4, 5, 678), bookmark: "2048|f1");
+        context.AgentActivityReplicas = On([], bookmark: "2048|f1");
         using var refused = Table();
         using var all = Table(("f1", 512, Event("sql_batch_completed", "agent_a", "old"), false),
             ("f1", 512, Event("sql_batch_completed", "agent_a", "new", time: "2030-01-02T03:04:06.000Z"), false));
@@ -260,8 +260,8 @@ public sealed class AgentActivityTests
         AgentActivityReplicas = AgentActivityReplicas.Parse(state?.GetValueOrDefault(AgentActivityCollector.ReplicasStateKey)),
     };
 
-    private static AgentActivityReplicas On(IReadOnlyList<AgentLoginPeriod> periods, DateTime? newestEvent = null, string? bookmark = null) =>
-        AgentActivityReplicas.None.Reach("a").WithCurrent(new("a", bookmark, newestEvent, periods));
+    private static AgentActivityReplicas On(IReadOnlyList<AgentLoginPeriod> periods, string? bookmark = null) =>
+        AgentActivityReplicas.None.Reach("a").WithCurrent(new("a", bookmark, periods));
 
     private static AgentActivityReplica Stored(IReadOnlyDictionary<string, string> state) =>
         AgentActivityReplicas.Parse(state[AgentActivityCollector.ReplicasStateKey]).Current;
