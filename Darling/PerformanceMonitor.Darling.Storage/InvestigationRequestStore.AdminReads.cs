@@ -113,8 +113,9 @@ public sealed partial class InvestigationRequestStore
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = Command(connection, null,
             "SELECT n.note_id, n.server_id, s.server_name, n.metric_name, n.note_text, n.author, n.source_request_id, n.state, " +
-            "n.created_at, n.expires_at, n.decided_by, n.family, n.story_path_hash " +
+            "n.created_at, n.expires_at, n.decided_by, r.family, n.story_path_hash " +
             "FROM config.investigation_notes AS n LEFT JOIN servers AS s ON s.server_id = n.server_id " +
+            "LEFT JOIN config.investigation_requests AS r ON r.request_id = n.source_request_id " +
             "ORDER BY (n.state = 'pending') DESC, n.created_at DESC, n.note_id DESC LIMIT $1", P(limit));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
