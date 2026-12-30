@@ -32,6 +32,8 @@ If the viewer will not connect, the failure window shows a **Configuration this 
 
 The window has a **Copy details** button. Read the block before you change anything. It shows whether the viewer read a different file than the one you edited, or read your file and found a wrong value. The block never contains a password. The same lines are in `%APPDATA%\PerformanceMonitorDarling\logs\darling-viewer_yyyyMMdd.log`.
 
+When the viewer cannot reach the store, the window says that the viewer keeps trying. It tries again 5 seconds after each failed attempt and loads as soon as the store answers. It does not try again after a wrong password, a missing database or a store with an older schema.
+
 Two failures have a known cause:
 
 - `The Darling store is at schema v<store version>, but this viewer needs v<viewer version>. Update or restart the Darling service so it migrates the store, then reopen the viewer.` The viewer is newer than the service. Upgrade or restart the service, because it migrates the store on start. The gate is `<`, not `≠`, so a store that is newer than the viewer is not blocked.
