@@ -41,9 +41,10 @@ public partial class MainWindow : Window
     private readonly FailureStreakLog<int> _sweepFailures = new();
     private readonly FailureStreakLog<int> _agSweepFailures = new();
 
-    private Dictionary<int, string> ServerAddresses() => _serverManager.GetAllServers()
+    /// <summary>The registered servers under the name the calling tab's rows carry: a job run's has the "(Read-Only)" ending, an alert's has not.</summary>
+    private Dictionary<int, (string Name, string Address)> RegisteredServers(Func<ServerConnection, string> nameInRows) => _serverManager.GetAllServers()
         .GroupBy(RemoteCollectorService.GetServerId)
-        .ToDictionary(g => g.Key, g => RemoteCollectorService.GetServerNameForStorage(g.First()));
+        .ToDictionary(g => g.Key, g => (nameInRows(g.First()), RemoteCollectorService.GetServerNameForStorage(g.First())));
 
     /// <summary>
     /// Seeds <see cref="_engineEditions"/> with every server's stored edition. MainWindow_Loaded awaits it after the
@@ -56,8 +57,8 @@ public partial class MainWindow : Window
         /* #5703: the Job History tab's Server drop-down offers exactly the servers the job history collector runs on (not a disabled
            server or an Azure SQL Database), with the edition resolved here the way the alert sweep's is. The tab reads it on each
            load, so wiring it before the seed lands is safe: an unseeded server has only its live edition, as everywhere else. */
-        JobHistoryContent.ServerAddresses = ServerAddresses;
-        AlertsHistoryContent.ServerAddresses = ServerAddresses;
+        JobHistoryContent.RegisteredServers = () => RegisteredServers(s => s.DisplayNameWithIntent);
+        AlertsHistoryContent.RegisteredServers = () => RegisteredServers(ServerManager.NameForMessage);
         JobHistoryContent.OfferedServers = () => LocalDataService.BuildJobHistoryChoiceMap(
             _serverManager.GetAllServers(),
             s => _engineEditions.Resolve(KnownEngineEditions.StorageId(s), _serverManager.GetConnectionStatus(s.Id).SqlEngineEdition));

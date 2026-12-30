@@ -22,7 +22,7 @@
                        Foreground="{DynamicResource ForegroundBrush}"/>
             <TextBlock Text="Server:" VerticalAlignment="Center" Margin="12,0,4,0"
                        Foreground="{DynamicResource ForegroundMutedBrush}"/>
-            <ComboBox x:Name="ServerComboBox" Width="200" VerticalAlignment="Center"
+            <ComboBox x:Name="ServerComboBox" Width="200" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center"
                       SelectionChanged="ServerComboBox_SelectionChanged"/>
             <Button Content="Refresh" Click="RefreshButton_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
             <TextBlock x:Name="LastRefreshedIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center"

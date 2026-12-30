@@ -46,10 +46,11 @@
 
         <!-- Scope + use-default -->
         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
-            <TextBlock Text="Scope:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <TextBlock Text="Scope:" VerticalAlignment="Center" Margin="0,0,8,0"
+                       ToolTip="Edit the fleet-wide default schedule or one server's custom override"/>
             <ComboBox x:Name="ScopeCombo" Width="280" VerticalAlignment="Center"
                       SelectionChanged="ScopeCombo_SelectionChanged"
-                      ToolTip="Edit the fleet-wide default schedule or one server's custom override"/>
+                      ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
             <CheckBox x:Name="UseDefaultCheckBox" Content="_Use default schedule" VerticalAlignment="Center" Margin="20,0,0,0"
                       Visibility="Collapsed"
                       Checked="UseDefaultCheckBox_Changed" Unchecked="UseDefaultCheckBox_Changed"
@@ -71,7 +72,7 @@
             <Button x:Name="ResetDefaultsButton" Content="_Reset to Defaults" Margin="16,0,0,0" Click="ResetDefaults_Click"
                     ToolTip="Replace the current values with the built-in default frequencies and retention, and clear every run time"/>
             <TextBlock Text="Copy from:" VerticalAlignment="Center" Margin="20,0,8,0"/>
-            <ComboBox x:Name="CopyFromServerCombo" Width="180" VerticalAlignment="Center"/>
+            <ComboBox x:Name="CopyFromServerCombo" Width="180" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center"/>
             <Button x:Name="CopyFromServerButton" Content="Cop_y" Margin="8,0,0,0" Click="CopyFromServer_Click"
                     ToolTip="Replace these values with a copy of another server's effective schedule"/>
         </StackPanel>

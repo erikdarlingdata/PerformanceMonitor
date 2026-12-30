@@ -40,6 +40,7 @@ public sealed class ManageQueryTagsWindowTests
         var (rules, tag) = await SeedAsync(source, viewer, ct);
         await rules.InsertRuleAsync(QueryTagRuleField.Login, "gone*", 1, true, tag, 99, "test", ct);
         await rules.InsertRuleAsync(QueryTagRuleField.Login, "all*", 2, true, tag, null, "test", ct);
+        await using var holder = await source.OpenConnectionAsync(ct);
 
         RunWindow(() => new ManageQueryTagsWindow(viewer, []), async window =>
         {
@@ -66,9 +67,20 @@ public sealed class ManageQueryTagsWindowTests
                    not lose the focus by itself. */
                 await UntilAsync(() => Cells(window.RuleGrid).Any(), "the rows to show");
                 Assert.True((inList ? Cells(window.RuleGrid).First() : (UIElement)save).Focus());
-                save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                Assert.False(window.WorkArea.IsEnabled);
-                System.Windows.Input.FocusManager.SetFocusedElement(window, null);
+                /* The held table keeps the save open: on a slow machine every answer can be there at once, and the save ends inside the click. */
+                await using (var held = await holder.BeginTransactionAsync(ct))
+                {
+                    await using (var table = new NpgsqlCommand("LOCK TABLE config.query_tag_rules IN ACCESS EXCLUSIVE MODE", holder, held))
+                    {
+                        await table.ExecuteNonQueryAsync(ct);
+                    }
+
+                    Press(save);
+                    Assert.False(window.WorkArea.IsEnabled, "the save did not start: " + window.StatusText.Text);
+                    System.Windows.Input.FocusManager.SetFocusedElement(window, null);
+                    await held.RollbackAsync(ct);
+                }
+
                 await UntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny, "the save to finish");
                 Assert.Same(end, System.Windows.Input.FocusManager.GetFocusedElement(window));
             }

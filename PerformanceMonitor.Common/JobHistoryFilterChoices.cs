@@ -58,10 +58,19 @@ public static class JobHistoryFilterChoices
             .ToList();
     }
 
-    /// <summary>What the drop-down shows for each choice (#14110): its name, with the server's address from <paramref name="addresses"/> when
-    /// two choices share a name.</summary>
-    public static IReadOnlyList<string> ServerLabels(IReadOnlyList<ServerChoice> servers, IReadOnlyDictionary<int, string>? addresses) =>
-        ServerPickerLabels.Of(servers.Select(s => (s.ServerName, addresses?.GetValueOrDefault(s.ServerId) ?? string.Empty)).ToList());
+    /// <summary>What the drop-down shows for each choice (#14110): its name, with the server's address when another choice or another
+    /// server in <paramref name="registered"/> has that name too.</summary>
+    public static IReadOnlyList<string> ServerLabels(
+        IReadOnlyList<ServerChoice> servers, IReadOnlyDictionary<int, (string Name, string Address)>? registered)
+    {
+        ArgumentNullException.ThrowIfNull(servers);
+
+        var offered = servers.Select(s => s.ServerId).ToHashSet();
+        var others = registered?.Where(r => !offered.Contains(r.Key)).Select(r => r.Value) ?? [];
+        return ServerPickerLabels.Of(
+            [.. servers.Select(s => (s.ServerName, registered?.GetValueOrDefault(s.ServerId).Address ?? string.Empty)), .. others])
+            .Take(servers.Count).ToList();
+    }
 
     /// <summary>
     /// The Category choices, ordered and distinct ignoring case (the filter matches exactly, ignoring case, so two spellings are

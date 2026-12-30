@@ -35,7 +35,7 @@ public sealed class FilterPopupHeaderTests
             var tab = new AlertsHistoryTab();
             var window = new Window { Content = tab, Width = 1000, Height = 600, Left = 0, Top = 0 };
             DialogWalkTestHost.Show(window);
-            var button = ClippedTextProbe.Descendants(tab).OfType<Button>().Single(b => b.Tag is string tag && tag == "ServerName");
+            var button = ClippedTextProbe.Descendants(tab).OfType<Button>().Single(b => b.Tag is string tag && tag == "ServerLabel");
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
             var popup = (ColumnFilterPopup)typeof(AlertsHistoryTab).GetField("_filterPopupContent", Instance)!.GetValue(tab)!;

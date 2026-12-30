@@ -1556,7 +1556,7 @@ public partial class MainWindow : Window
                     var summary = await Task.Run(() => _dataService.GetServerSummaryAsync(serverId, server.DisplayNameWithIntent, server.RegisteredAtUtc));
                     if (summary != null)
                     {
-                        summary.ServerName = server.ServerName;
+                        summary.TakeNames(server);
                         summary.Clock = await ReadOverviewClockAsync(serverId, refreshClocks);
                         summary.IsSilenced = _alertStateService.IsServerSilenced(server.Id);
                         summary.IsEnabled = server.IsEnabled;
@@ -1766,7 +1766,7 @@ public partial class MainWindow : Window
     /// Overview and sidebar use.</summary>
     private static string?[] SearchFields(ServerSummaryItem s)
     {
-        var fields = new List<string?> { s.DisplayName, s.ServerName };
+        var fields = new List<string?> { s.DisplayName, s.ServerName, s.ShownName };
         foreach (var pill in s.TagPills)
         {
             fields.Add(pill.Name);

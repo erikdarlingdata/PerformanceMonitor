@@ -702,6 +702,12 @@ public class AlertHistoryRow
     /// <summary>The name shown for the server: its display name, else the name the row was stored with.</summary>
     public string ServerName { get; set; } = "";
 
+    /// <summary>What the Server column shows (#14148): <see cref="ServerName"/>, with the server's address when another server has that
+    /// name too. For reading only: everything that identifies the server takes the name or the id.</summary>
+    public string ServerLabel { get => _serverLabel ?? ServerName; set => _serverLabel = value; }
+
+    private string? _serverLabel;
+
     /// <summary>The server name exactly as stored in the alert log (analysis rows: <c>host:database</c>). Mute rules match on it.</summary>
     public string StoredServerName { get; set; } = "";
     public string MetricName { get; set; } = "";

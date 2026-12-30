@@ -1410,6 +1410,7 @@ AND   c.column_name IS NOT NULL";
             {
                 ServerId = c.ServerId,
                 DisplayName = c.DisplayName,
+                ServerName = c.ServerName,
                 Band = c.Band,
                 Score = ServerHealthClassifier.FleetHealthScore(c.Band, c.ToHealthMetrics()),
                 Reason = BuildReason(c),
@@ -3306,6 +3307,8 @@ public sealed class FleetRankedServer
 {
     [JsonPropertyName("server_id")] public int ServerId { get; init; }
     [JsonPropertyName("display_name")] public string DisplayName { get; init; } = "";
+    /// <summary>#14156: the name that opens this server, also when another server has the same display name.</summary>
+    [JsonPropertyName("server_name")] public string ServerName { get; init; } = "";
     [JsonPropertyName("band")] public FleetHealthBand Band { get; init; }
     [JsonPropertyName("band_label")] public string BandLabel => ServerHealthClassifier.BandLabel(Band);
     [JsonPropertyName("score")] public long Score { get; init; }

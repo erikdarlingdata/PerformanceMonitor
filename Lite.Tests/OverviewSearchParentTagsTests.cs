@@ -88,12 +88,12 @@ public sealed class OverviewSearchParentTagsTests
         var cycle = new List<ServerTag> { Tag(1, "A", 2), Tag(2, "B", 1) };
         var looped = Card("looped", 1, cycle, 1);
         Assert.True(Matches("B", looped));
-        Assert.Equal(new[] { "A", "B" }, SearchFields(looped).Skip(2));
+        Assert.Equal(new[] { "A", "B" }, SearchFields(looped).Skip(3));
 
         var dangling = new List<ServerTag> { Tag(1, "ORPHAN", 99) };
         var orphan = Card("orphaned", 2, dangling, 1);
         Assert.True(Matches("orphan", orphan));
-        Assert.Equal(new[] { "ORPHAN" }, SearchFields(orphan).Skip(2));
+        Assert.Equal(new[] { "ORPHAN" }, SearchFields(orphan).Skip(3));
 
         var chain = Enumerable.Range(1, 200).Select(i => Tag(i, "level-" + i, i == 1 ? null : i - 1)).ToList();
         var deep = Card("deep", 3, chain, 200);
