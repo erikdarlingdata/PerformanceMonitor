@@ -130,7 +130,16 @@ try {
     let answerSecond;
     const grant = { row_type: "database_role", description: "database role db_owner in database app", database_name: "app", administrative: true };
     const seen = { server_name: "SRV1", principal_name: "agent", identity_id: 41 };
+    const activityUrls = [];
+    const ran = (n) => ({ ...seen, activity_id: n, event_time: "2026-03-02T12:00:0" + n + "Z", event_type: "batch", database_name: "app", request_tag: "42", duration_ms: 1.5, row_count: 3, statement_text: "SELECT " + n });
+    const activity = (url) => url.includes("before=") ? { window_end: "W", next_before: null, events: [ran(1)] }
+      : url.includes("identity_id=") ? { status: "empty", message: "No agent activity is stored for identity 41." }
+      : { window_end: "W", next_before: "T/2", events: [ran(3), ran(2)] };
     globalThis.fetch = async (url) => {
+      if (String(url).includes("/api/agent-activity")) {
+        activityUrls.push(String(url).slice(String(url).indexOf("/api/")));
+        return { status: 200, ok: true, text: async () => JSON.stringify(activity(String(url))), headers: { get: () => "application/json" } };
+      }
       urls.push(String(url));
       const answer = {
         days: 30, servers: [{ server_id: 7, server_name: "SRV1" }], mark_count: 1, captured: urls.length === 1, identity_count: 2,
@@ -154,6 +163,15 @@ try {
     out.drawn = JSON.parse(JSON.stringify(globalThis.drawn));
     out.cut = strips().join(" ");
     out.covered = { ...globalThis.emptyTexts };
+    const more = () => body.every((n) => n.tag === "button" && n.textContent === "Load more");
+    await Promise.all(more()[0].listeners.click.map((fn) => fn({})));
+    out.activityPaged = JSON.parse(JSON.stringify(globalThis.drawn.activity));
+    out.moreAfterLastPage = more().length;
+    const who = body.every((n) => n.tag === "select")[1];
+    who.value = "41";
+    await Promise.all(who.listeners.change.map((fn) => fn({})));
+    out.activityEmpty = globalThis.emptyTexts.activity;
+    out.activityUrls = activityUrls.slice();
     const select = body.every((n) => n.tag === "select")[0];
     select.value = "7";
     out.tablesBefore = tables();

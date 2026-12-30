@@ -115,6 +115,7 @@ public sealed class DarlingFirstCallBudgetHarness
         ["wait_for_investigation_requests"] = "it waits for a request an agent or a write tool raises, and the seed makes none",
         ["get_change_windows"] = "a change window is declared by a write tool, and the seed makes none",
         ["get_agent_permissions"] = "an identity is marked by a write tool, and the seed makes none",
+        ["get_agent_activity"] = "an identity is marked by a write tool, and the seed makes none",
         ["get_agent_permission_changes"] = "an identity is marked by a write tool, and the seed makes none",
         ["get_change_watches"] = "a change watch is set by a write tool, and the seed makes none",
         ["get_saved_perfcast_projections"] = "a projection is saved by a write tool, and the seed makes none",

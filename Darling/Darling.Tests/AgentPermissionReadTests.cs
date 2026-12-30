@@ -153,7 +153,7 @@ public sealed class AgentIdentitiesTabTests
         var captured = new AgentIdentityPermissions(
             new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 0, [], []);
         var tab = new AgentIdentitiesTab();
-        var read = new AgentIdentitiesRead([server], new AgentPermissionsRead(identityCount, identityCount, true, [captured]), [], []);
+        var read = new AgentIdentitiesRead([server], new AgentPermissionsRead(identityCount, identityCount, true, [captured]), [], [], [], NoActivity);
         tab.Show(read, server);
 
         var texts = Assert.IsType<Grid>(tab.GrantsGrid.Parent).Children.OfType<TextBlock>().Where(static t => t.Visibility == Visibility.Visible).Select(static t => t.Text);
@@ -172,7 +172,7 @@ public sealed class AgentIdentitiesTabTests
             new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 1, [], [grant]);
         var tab = new AgentIdentitiesTab();
         tab.Initialize(noStore);
-        tab.Show(new AgentIdentitiesRead([first, second], new AgentPermissionsRead(1, 1, true, [held]), [], []), first);
+        tab.Show(new AgentIdentitiesRead([first, second], new AgentPermissionsRead(1, 1, true, [held]), [], [], [Ran], NoActivity), first);
         Assert.Equal(41, Assert.IsType<AgentGrantViewRow>(Assert.Single(tab.GrantsGrid.Items.Cast<object>())).IdentityId);
 
         var context = SynchronizationContext.Current;
@@ -191,5 +191,22 @@ public sealed class AgentIdentitiesTabTests
 
         Assert.Empty(tab.IdentitiesGrid.Items);
         Assert.Empty(tab.GrantsGrid.Items);
+        Assert.Empty(tab.ActivityGrid.Items);
     });
+
+    private static readonly AgentActivityFilter NoActivity = new(1, new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 3, 8, 0, 0, 0, DateTimeKind.Utc));
+
+    private static readonly AgentActivityRow Ran = new(
+        5, new DateTime(2026, 3, 2, 12, 0, 0, DateTimeKind.Utc), 1, "first", 41, "agent", "rpc", "app", "tool", "host", "42", "dbo.p", "SELECT\r\n    1", 3, 1500);
+
+    /// <summary>#14086: a statement of many lines is one line in the grid with the whole text kept, and an empty list says whether anything is marked.</summary>
+    [Fact]
+    public void TheActivityRows_KeepTheWholeText_AndAnEmptyListNamesAMissingMark()
+    {
+        var read = new AgentIdentitiesRead([], new AgentPermissionsRead(1, 0, false, []), [], [], [Ran], NoActivity);
+        var row = Assert.Single(read.ActivityRows);
+        Assert.Equal(("SELECT 1", "SELECT\r\n    1", 1.5, "42"), (row.TextLine, row.Text, row.DurationMs, row.RequestTag));
+        Assert.Equal("No agent activity is stored in the 168 hours ending 2026-03-08T00:00:00.0000000Z.", read.ActivityEmptyText);
+        Assert.StartsWith("No agent identity is marked. ", (read with { Permissions = new AgentPermissionsRead(0, 0, false, []) }).ActivityEmptyText, StringComparison.Ordinal);
+    }
 }

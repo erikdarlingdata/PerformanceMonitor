@@ -279,7 +279,7 @@ public sealed class InvestigationBriefComposerTests
         }
 
         foreach (var tool in DarlingInvestigationBriefTools.SqlServerFamilyCalls.Values.SelectMany(t => t))
-            Assert.Contains(tool, ToolRecommendations.AllToolNames);
+            Assert.Contains(tool, DarlingInvestigationBriefTools.NameableTools);
         foreach (var tool in DarlingInvestigationBriefTools.PostgresFamilyCalls.Values.SelectMany(t => t))
             Assert.Contains(tool, PgTargetToolRecommendations.AllToolNames);
     }
