@@ -148,7 +148,7 @@ WHERE b.cmp_fe_min IS DISTINCT FROM e.fe_min OR b.cmp_fe_max IS DISTINCT FROM e.
             /* An update that moves a row of server 2 out of its built hour (into the current hour, the open interval's refresh): the OLD hour is the stale one. */
             var moveHour = hourNow.AddHours(-15);
             await ComposeStampLiveSupport.ExecAsync(connection, $@"
-UPDATE collect.query_store_interval_wide SET collection_time = TIMESTAMP '{At(hourNow.AddMinutes(5))}'
+UPDATE collect.query_store_interval_wide SET collection_time = TIMESTAMP '{At(ComposeStampLiveSupport.InOpenHour(hourNow))}'
 WHERE ctid = (SELECT ctid FROM collect.query_store_interval_wide WHERE server_id = 2 AND collection_time >= TIMESTAMP '{At(moveHour)}'
                 AND collection_time < TIMESTAMP '{At(moveHour.AddHours(1))}' ORDER BY collection_time, query_id, plan_id LIMIT 1)", ct);
             Assert.Equal(Pair(2, moveHour) + "," + Pair(1, replayHour), await CmpStalePairsAsync(connection, ct));

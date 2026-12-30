@@ -116,7 +116,7 @@ SELECT string_agg(to_char(hour, 'YYYY-MM-DD HH24:MI:SS.US') || ':' || ec_sum || 
             var leftHour = hourNow.AddHours(-15);
             await InsertIntervalRowAsync(connection, lateHour.AddMinutes(41), "dbA", 1, lateHour, 5, 1000, ct);
             await ComposeStampLiveSupport.ExecAsync(connection, $@"
-UPDATE collect.query_store_interval_wide SET collection_time = TIMESTAMP '{At(hourNow.AddMinutes(5))}'
+UPDATE collect.query_store_interval_wide SET collection_time = TIMESTAMP '{At(ComposeStampLiveSupport.InOpenHour(hourNow))}'
 WHERE ctid = (SELECT ctid FROM collect.query_store_interval_wide WHERE server_id = 2 AND collection_time >= TIMESTAMP '{At(leftHour)}'
                 AND collection_time < TIMESTAMP '{At(leftHour.AddHours(1))}' ORDER BY collection_time, query_id, plan_id LIMIT 1)
   AND server_id = 2 AND collection_time >= TIMESTAMP '{At(leftHour)}' AND collection_time < TIMESTAMP '{At(leftHour.AddHours(1))}'", ct);

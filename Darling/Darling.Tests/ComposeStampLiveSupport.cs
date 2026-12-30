@@ -243,6 +243,12 @@ RETURNING date_trunc('hour', collection_time)", connection) { CommandTimeout = 1
     internal static DateTime ClockWithin(DateTime hourNow) => hourNow + ClockOffset;
 
     /// <summary>
+    /// A time in an hour that is still open. The store's late triggers compare with the real clock, which can pass the end of
+    /// <paramref name="hourNow"/> during a test, so the time is in the hour after it.
+    /// </summary>
+    internal static DateTime InOpenHour(DateTime hourNow) => hourNow.AddMinutes(65);
+
+    /// <summary>
     /// Puts the newest two seeded hours back to never built (their rows leave the hours table), the shape every seed had when the lag was three
     /// hours: the lookup then answers <c>hourNow - 2 h</c> and the tail holds the two newest hours. For the tests that read the tail arm.
     /// </summary>
