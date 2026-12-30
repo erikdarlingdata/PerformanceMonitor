@@ -183,7 +183,7 @@ The script refuses to run from the install folder itself. It never kills a proce
 
 The script also refuses a build made with a plain `dotnet publish` over a release install. Such a build carries no .NET runtime, and the old runtime files left in the folder stop the service from starting. The refusal comes before the service stops, so nothing changes. Use the release zip, or publish with `--runtime win-x64 --self-contained`.
 
-If you installed with the MSI, do not use this script. Run the newer MSI instead. It upgrades in place and keeps `darling.json` and the store.
+If you installed with the MSI, do not use this script. Run the newer MSI instead. It upgrades in place and keeps `darling.json` and the store. When the store is large, stop the `PerformanceMonitor Darling` service before you upgrade from 3.16.0 or earlier.
 
 For more, see [Upgrading an existing install](#upgrading-an-existing-install) and [Rolling back to an older build](#rolling-back-to-an-older-build).
 
