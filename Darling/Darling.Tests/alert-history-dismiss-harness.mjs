@@ -369,6 +369,19 @@ try {
       panel.open = true; panel.fire("toggle"); await tick();
       out.requests = panel.all("table")[0].children[1].children.map((tr) => tr.children[1].textContent);
     },
+    /* One server's display name is another server's connection name, in another case, and no display name is shared. The fleet cards land after the table is drawn. */
+    async nameOfAnotherServer() {
+      const named = [[1, "sql-a.example.com", "SQL-B.example.com"], [2, "sql-b.example.com", "Orders"], [3, "sql-c.example.com", "Billing"]];
+      servers = { servers: named.map(([, server_name, display_name]) => ({ server_name, display_name })) };
+      fleetReply = { cards: named.map(([server_id, server_name, display_name]) => ({ server_id, server_name, display_name })) };
+      alertsReply = { alerts: named.map(([server_id, , name], i) => row(i + 1, { server_id, server_name: name, stored_server_name: name })), truncated: false };
+      let release;
+      fleetGate = new Promise((r) => { release = r; });
+      const main = newMain(); await renderAlerts(main);
+      release(); await tick();
+      out.servers = bodyRows(main).map((tr) => tr.children[2].textContent);
+      out.triage = bodyRows(main).map((tr) => new URLSearchParams(tr.all("a")[0].attrs.href.split("?")[1]).get("server"));
+    },
     async counts() {
       alertsReply = { alerts: [row(1), row(2), row(3), row(4)], truncated: false };
       const main = newMain(); await renderAlerts(main);

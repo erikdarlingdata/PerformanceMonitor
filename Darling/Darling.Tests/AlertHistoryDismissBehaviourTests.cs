@@ -254,6 +254,15 @@ public sealed class AlertHistoryDismissBehaviourTests
         Assert.Equal(new[] { false, true }, r.GetProperty("checked").EnumerateArray().Select(e => e.GetBoolean()).ToArray());
     }
 
+    /// <summary>#14190: a server whose display name is another server's connection name is opened by its own connection name.</summary>
+    [Fact]
+    public void TheTriageLink_OpensTheRowsServer_WhenItsNameIsAnotherServersConnectionName()
+    {
+        var r = Run("nameOfAnotherServer");
+        Assert.Equal("sql-a.example.com", r.GetProperty("triage")[0].GetString());
+        Assert.Equal(new[] { "SQL-B.example.com", "Orders", "Billing" }, r.GetProperty("servers").EnumerateArray().Select(e => e.GetString()!).ToArray());
+    }
+
     [Fact]
     public void TheStatusLine_SaysHowManyWereDismissedAndHowManyWereAlreadyGone()
     {
