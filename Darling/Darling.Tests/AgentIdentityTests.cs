@@ -703,8 +703,8 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         var identity = await MarkAsync(store, "agent", AgentIdentity.Login, null, ct);
         await using (var connection = await store.OpenConnectionAsync(ct))
         {
-            await CaptureAsync(connection, identity, Start.AddHours(-1), ct, Login);
-            await CaptureAsync(connection, identity, Start, ct, Login, new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner"));
+            await CaptureAsync(connection, identity, Start.AddHours(-1), ct, Login, Reader);
+            await CaptureAsync(connection, identity, Start, ct, Login, Reader, new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner"));
         }
 
         var harness = new DarlingSelfAlertTests.Harness { Now = Start };
