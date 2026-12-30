@@ -146,17 +146,20 @@ RETURNING identity_id");
 
     /// <summary>
     /// The logins seen since <paramref name="sinceUtc"/> with an agent-like program name (<see cref="AgentProgramPatterns"/>), without
-    /// the marked ones, under the marked name and under the name the newest capture found. With <paramref name="unrecordedOnly"/> a
-    /// login that has an alert mark is left out too. It reads <c>query_snapshots</c>, because <c>session_stats</c> stores no login.
+    /// the marked ones. Once a capture finds a login marked by sid under another name, the marked name counts only for older samples.
+    /// With <paramref name="unrecordedOnly"/> a login that has an alert mark is left out too. It reads <c>query_snapshots</c>, because
+    /// <c>session_stats</c> stores no login.
     /// </summary>
     public static async Task<IReadOnlyList<SuggestedAgentLogin>> SuggestAsync(
         NpgsqlDataSource store, int serverId, DateTime sinceUtc, int timeoutSeconds, CancellationToken cancellationToken, bool unrecordedOnly = false)
     {
         ArgumentNullException.ThrowIfNull(store);
         await using var command = store.CreateCommand(@"
-WITH marked AS MATERIALIZED
+WITH named AS MATERIALIZED
 (
-    SELECT ai.principal_name,
+    SELECT ai.identity_id,
+           ai.principal_name,
+           ai.sid,
            (
                SELECT s.object_name
                FROM collect.agent_permission_snapshots AS s
@@ -175,6 +178,46 @@ WITH marked AS MATERIALIZED
     FROM config.agent_identities AS ai
     WHERE ai.kind = 'login'
     AND   (ai.server_id = $1 OR ai.server_id IS NULL)
+),
+marked AS MATERIALIZED
+(
+    SELECT n.principal_name,
+           n.current_name,
+           /* The first capture of the current name, when the newest capture found the marked sid. A capture can predate a new sid. */
+           (
+               SELECT min(s.collection_time)
+               FROM collect.agent_permission_snapshots AS s
+               WHERE s.server_id = $1
+               AND   s.identity_id = n.identity_id
+               AND   s.row_type = $4
+               AND   s.object_name = n.current_name
+               AND   s.collection_time > COALESCE(
+                     (
+                         SELECT max(o.collection_time)
+                         FROM collect.agent_permission_snapshots AS o
+                         WHERE o.server_id = $1
+                         AND   o.identity_id = n.identity_id
+                         AND   o.row_type = $4
+                         AND   o.object_name <> n.current_name
+                     ), '-infinity')
+               AND   EXISTS
+                     (
+                         SELECT 1
+                         FROM collect.agent_permission_snapshots AS p
+                         WHERE p.server_id = $1
+                         AND   p.identity_id = n.identity_id
+                         AND   p.row_type = $7
+                         AND   p.object_name = '0x' || upper(encode(n.sid, 'hex'))
+                         AND   p.collection_time =
+                               (
+                                   SELECT max(l.collection_time)
+                                   FROM collect.agent_permission_snapshots AS l
+                                   WHERE l.server_id = $1
+                                   AND   l.identity_id = n.identity_id
+                               )
+                     )
+           ) AS named_at
+    FROM named AS n
 )
 SELECT DISTINCT ON (q.login_name) q.login_name, q.program_name, q.collection_time
 FROM collect.query_snapshots AS q
@@ -186,7 +229,8 @@ AND   NOT EXISTS
       (
           SELECT 1
           FROM marked AS m
-          WHERE q.login_name IN (m.principal_name, m.current_name)
+          WHERE q.login_name = m.current_name
+          OR    (q.login_name = m.principal_name AND (m.named_at IS NULL OR q.collection_time <= m.named_at))
       )
 AND   NOT ($5 AND EXISTS
       (
@@ -204,6 +248,7 @@ LIMIT 200");
         command.Parameters.AddWithValue(AgentGrant.LoginName);
         command.Parameters.AddWithValue(unrecordedOnly);
         command.Parameters.AddWithValue(LoginMarkPrefix);
+        command.Parameters.AddWithValue(AgentGrant.Principal);
         var logins = new List<SuggestedAgentLogin>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
