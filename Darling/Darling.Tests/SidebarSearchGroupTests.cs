@@ -274,6 +274,7 @@ public sealed class SidebarSearchGroupTests
 
         var searched = Assert.Single(r.GetProperty("searched").EnumerateArray());
         Assert.Contains("sql-b.example.com", searched.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.Equal("sql-b.example.com", Assert.Single(r.GetProperty("byTitle").EnumerateArray()).GetString());
     }
 
     [Fact]
