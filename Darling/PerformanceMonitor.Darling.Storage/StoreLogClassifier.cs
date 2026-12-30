@@ -356,6 +356,13 @@ public static class StoreLogClassifier
         new("timescale_timestamp_column", ["WARNING"], MatchKind.StartsWith, "column type \"timestamp without time zone\" used for", false,
             "TimescaleDB's note that a hypertable time column is a plain timestamp - the store keeps UTC without a zone on purpose, expected after every upgrade"),
 
+        /* EXCLUDING (#14014) - TimescaleDB's WARNING when an existing policy has other settings than the add call asks for.
+           The service moves the policy to the current settings right after, and logs its own warning when that fails. */
+        new("policy_already_exists", ["WARNING"], MatchKind.StartsWith, "columnstore policy already exists for hypertable", false,
+            "a compression policy from an older version was found with other settings - the service moves it to the current ones, expected after an upgrade"),
+        new("policy_already_exists", ["WARNING"], MatchKind.StartsWith, "retention policy already exists for hypertable", false,
+            "a retention policy from an older version was found with other settings - the service moves it to the current ones, expected after an upgrade"),
+
         /* EXCLUDING - the Windows fork-emulation artifact, ~170-290/day, auto-retried by PostgreSQL itself
            and documented at length behind the 1 GB shared_buffers cap (#1559, pgsql-bugs BUG #14050 /
            #18954). NAMED and counted rather than deleted, so "we are ignoring this" is a number on the

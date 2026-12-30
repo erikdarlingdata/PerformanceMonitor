@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -93,6 +94,93 @@ VALUES ($1, 'lock_timeout', 'ERROR', 1, 'noted', $2)"))
         Assert.True(await reader.ReadAsync(ct));
         Assert.Equal("invalid input syntax for type integer: \"?\"", reader.GetString(0));
         Assert.False(await reader.ReadAsync(ct));
+    }
+
+    /// <summary>
+    /// #14014: with every policy at settings from an older version, the service's own steps make the installed TimescaleDB
+    /// write its real WARNING lines. Each one is classified as <c>policy_already_exists</c>, and every policy ends with the
+    /// settings a new store has, which is what makes the lines harmless.
+    /// </summary>
+    [Fact]
+    public async Task PoliciesWithOldSettings_WriteOnlyTheExpectedWarnings_AndEndCurrent_AgainstScratchPostgres()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(baseConnectionString),
+            "Set DARLING_TEST_PG to a superuser connection string to run the #14014 policy proof in a scratch database.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.True(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "TimescaleDB must be available for this test");
+        Assert.True(await ScratchPostgres.StopSchedulerAsync(connection, ct), "the TimescaleDB scheduler did not stop");
+
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await RunPolicyStepsAsync(connection, ct);
+        var current = await ReadPoliciesAsync(connection, ct);
+        Assert.Contains(current, p => p.Contains("policy_compression", StringComparison.Ordinal));
+        Assert.Contains(current, p => p.Contains("policy_retention", StringComparison.Ordinal));
+
+        await using (var age = new NpgsqlCommand(@"
+SELECT count(alter_job(j.job_id, config => jsonb_set(j.config, ARRAY[k.key], '""77 days""'::jsonb)))
+FROM timescaledb_information.jobs AS j
+CROSS JOIN (VALUES ('policy_compression', 'compress_after'), ('policy_retention', 'drop_after')) AS k (proc_name, key)
+WHERE j.proc_name = k.proc_name
+AND   j.hypertable_schema = 'collect'", connection))
+        {
+            Assert.Equal((long)current.Count, await age.ExecuteScalarAsync(ct));
+        }
+
+        var warnings = new List<string>();
+        connection.Notice += (_, e) =>
+        {
+            if (e.Notice.Severity == "WARNING")
+            {
+                warnings.Add(e.Notice.MessageText);
+            }
+        };
+        await RunPolicyStepsAsync(connection, ct);
+
+        Assert.Contains(warnings, w => w.StartsWith("columnstore policy already exists", StringComparison.Ordinal));
+        Assert.Contains(warnings, w => w.StartsWith("retention policy already exists", StringComparison.Ordinal));
+        Assert.All(warnings, w => Assert.Equal(
+            "policy_already_exists",
+            Assert.Single(StoreLogClassifier.Classify(Prefix + "WARNING:  " + w + "\n").Groups).EventClass));
+        Assert.Equal(current, await ReadPoliciesAsync(connection, ct));
+    }
+
+    /// <summary>The service's convergence steps that add or move a policy, in the order it runs them.</summary>
+    private static async Task RunPolicyStepsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
+        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+        Assert.True(await TimescaleSupport.EnsureObjectUsageHypertablesAsync(connection, null, ct));
+        Assert.True(await TimescaleSupport.EnsureAttentionEventsCompressionAsync(connection, null, ct));
+        await TimescaleSupport.ConvergeCompressionScheduleAsync(connection, null, ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+        await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct);
+        var retention = await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, ct);
+        Assert.Equal(0, retention.Failed);
+    }
+
+    /// <summary>Each compression and retention policy with the age it acts on, as one line.</summary>
+    private static async Task<List<string>> ReadPoliciesAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(@"
+SELECT concat_ws(' ', j.job_id, j.proc_name, j.hypertable_name, (coalesce(j.config->>'compress_after', j.config->>'drop_after'))::interval)
+FROM timescaledb_information.jobs AS j
+WHERE j.proc_name IN ('policy_compression', 'policy_retention')
+AND   j.hypertable_schema = 'collect'
+ORDER BY j.job_id", connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var policies = new List<string>();
+        while (await reader.ReadAsync(ct))
+        {
+            policies.Add(reader.GetString(0));
+        }
+
+        return policies;
     }
 
     /// <summary>One capture as <see cref="StoreLogSweep"/> writes it: the census rows and the denominator row,
