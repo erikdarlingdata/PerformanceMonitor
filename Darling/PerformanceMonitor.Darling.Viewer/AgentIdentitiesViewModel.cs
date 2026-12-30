@@ -24,7 +24,8 @@ public sealed record AgentIdentitiesRead(
         Permissions.MarkCount == 0 ? "No agent identity is marked."
         : !Permissions.Captured ? "No capture is stored yet, so changes are unknown."
         : "No grant change is recorded in the last 30 days."
-            + (Permissions.Identities.Any(static i => i.CaptureTimeUtc is null) ? " An identity with no capture yet is not covered." : "");
+            + (Permissions.IdentityCount > Permissions.Identities.Count ? " An identity with no capture yet is not covered, and only the identities shown were checked for one."
+                : Permissions.Identities.Any(static i => i.CaptureTimeUtc is null) ? " An identity with no capture yet is not covered." : "");
 
     /// <summary>What the lists leave out, or empty when they are whole.</summary>
     public string CutText

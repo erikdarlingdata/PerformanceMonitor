@@ -96,8 +96,9 @@ export function agentIdentityCutText(data) {
 export function agentChangesEmptyText(data) {
   if (!data.mark_count) return "No agent identity is marked.";
   if (!data.captured) return "No capture is stored yet, so changes are unknown.";
-  const uncovered = (data.identities || []).some((i) => !i.capture_time);
-  return "No grant change is recorded in the last " + data.days + " days." + (uncovered ? " An identity with no capture yet is not covered." : "");
+  const none = "No grant change is recorded in the last " + data.days + " days.";
+  if (identitiesCut(data)) return none + " An identity with no capture yet is not covered, and only the identities shown were checked for one.";
+  return none + ((data.identities || []).some((i) => !i.capture_time) ? " An identity with no capture yet is not covered." : "");
 }
 
 let serverId = "";

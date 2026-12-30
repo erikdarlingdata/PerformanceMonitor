@@ -143,8 +143,8 @@ try {
         alerts: [{ server_name: "SRV1", metric_name: "Agent Administrative Grant", sent: true, muted: false }],
       };
       if (urls.length === 2) await new Promise((r) => { answerSecond = r; });
-      /* The third answer is a cut list whose shown identity has no capture. */
-      if (urls.length === 3) Object.assign(answer, { captured: true, identity_count: 101, identities: [answer.identities[1]] });
+      /* The third answer is a cut list whose shown identity has a capture and no grant. */
+      if (urls.length === 3) Object.assign(answer, { captured: true, identity_count: 101, identities: [{ ...answer.identities[1], capture_time: "2026-03-02T12:00:00Z" }] });
       return { status: 200, ok: true, text: async () => JSON.stringify(answer), headers: { get: () => "application/json" } };
     };
     const tables = () => body.every((n) => n.className === "stub-table").length;
@@ -168,6 +168,7 @@ try {
     out.urls = urls.map((u) => u.slice(u.indexOf("/api/")));
     await tab.repaint();
     out.cutGrants = globalThis.emptyTexts.grants;
+    out.cutChanges = globalThis.emptyTexts.changes;
   };
   await scenarios[scenario]();
   console.log(JSON.stringify(out));

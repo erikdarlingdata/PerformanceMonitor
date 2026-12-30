@@ -147,16 +147,18 @@ public sealed class AgentIdentitiesTabTests
     [Theory]
     [InlineData(1, "No grant is stored.")]
     [InlineData(101, "No grant is stored for the identities shown.")]
-    public void AnEmptyGrantList_SpeaksOnlyForTheIdentitiesShown_WhenTheListIsCut(long identityCount, string expected) => StaTestThread.Run(() =>
+    public void AnEmptyList_SpeaksOnlyForTheIdentitiesShown_WhenTheListIsCut(long identityCount, string expected) => StaTestThread.Run(() =>
     {
         var server = new AgentIdentityServer(1, "first");
-        var uncaptured = new AgentIdentityPermissions(
-            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", null, null, false, 0, [], []);
+        var captured = new AgentIdentityPermissions(
+            new AgentIdentity(41, "agent", AgentIdentity.Login, null), false, "test", DateTime.UtcNow, null, 1, "first", DateTime.UtcNow, "h", false, 0, [], []);
         var tab = new AgentIdentitiesTab();
-        tab.Show(new AgentIdentitiesRead([server], new AgentPermissionsRead(identityCount, identityCount, true, [uncaptured]), [], []), server);
+        var read = new AgentIdentitiesRead([server], new AgentPermissionsRead(identityCount, identityCount, true, [captured]), [], []);
+        tab.Show(read, server);
 
         var texts = Assert.IsType<Grid>(tab.GrantsGrid.Parent).Children.OfType<TextBlock>().Where(static t => t.Visibility == Visibility.Visible).Select(static t => t.Text);
         Assert.Contains(expected, texts);
+        Assert.Equal(identityCount > 1, read.ChangesEmptyText.EndsWith("only the identities shown were checked for one.", StringComparison.Ordinal));
     });
 
     [Fact]

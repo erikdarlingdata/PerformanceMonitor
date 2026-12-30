@@ -78,6 +78,7 @@ public sealed class WebServerActionsBehaviourTests
         Assert.Equal("7", Assert.Single(page.GetProperty("pickedWhileWaiting").EnumerateArray()).GetString());
         Assert.Equal("No grant is stored.", page.GetProperty("covered").GetProperty("grants").GetString());
         Assert.Equal("No grant is stored for the identities shown.", page.GetProperty("cutGrants").GetString());
+        Assert.EndsWith("only the identities shown were checked for one.", page.GetProperty("cutChanges").GetString(), StringComparison.Ordinal);
     }
 
     /// <summary>
