@@ -20,12 +20,12 @@ namespace PerformanceMonitorLite.Investigations;
 
 /// <summary>One line of the investigations panel's list (#5904): what <c>list_investigation_requests</c> answers, with the
 /// times as local text. The claim time itself is in the journal, so the list carries the agent and the lease end and the
-/// detail carries the claim time, as the Darling page does.</summary>
-internal sealed record InvestigationPanelRequest(InvestigationRequestRow Row)
+/// detail carries the claim time, as the Darling page does. <see cref="ServerName"/> is the name the request was opened with, with the
+/// server's address when another server has that name (#14157).</summary>
+internal sealed record InvestigationPanelRequest(InvestigationRequestRow Row, string ServerName)
 {
     public Guid RequestId => Row.RequestId;
     public string State => Row.State;
-    public string ServerName => Row.ServerName;
     public string FirstMetric => Row.FirstMetric;
     public string Family => Row.Family;
     public int RouteId => Row.RouteId;
@@ -61,7 +61,11 @@ internal sealed record InvestigationPanelDetail(
     IReadOnlyList<InvestigationPanelReport> Reports,
     IReadOnlyList<InvestigationPanelJournalRow> Journal,
     string? Brief,
-    bool JournalTruncated);
+    bool JournalTruncated)
+{
+    /// <summary>The server's name as the list shows it (<see cref="InvestigationPanelRequest.ServerName"/>).</summary>
+    public string ServerName { get; init; } = Request.ServerName;
+}
 
 /// <summary>
 /// The read side of Lite's investigations panel (#5904), read-only over <see cref="IInvestigationRequestStore"/>: the list in the MCP list order
@@ -76,9 +80,14 @@ internal sealed class InvestigationPanelReader
 
     private readonly IInvestigationRequestStore _store;
     private readonly Func<DateTime> _utcNow;
+    private readonly Func<SharedServerNames> _sharedNames;
 
-    internal InvestigationPanelReader(IInvestigationRequestStore store, Func<DateTime>? utcNow = null)
+    /// <param name="store">The request store.</param>
+    /// <param name="utcNow">The clock. Null is the machine's.</param>
+    /// <param name="sharedNames">The labels of the server list, asked at each read. Null leaves every name as stored.</param>
+    internal InvestigationPanelReader(IInvestigationRequestStore store, Func<DateTime>? utcNow = null, Func<SharedServerNames>? sharedNames = null)
     {
+        _sharedNames = sharedNames ?? (() => SharedServerNames.None);
         _store = store;
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
     }
@@ -92,7 +101,8 @@ internal sealed class InvestigationPanelReader
             string.IsNullOrEmpty(state) ? null : state, null, string.IsNullOrEmpty(family) ? null : family,
             ListLimit + 1, cancellationToken);
         var truncated = rows.Count > ListLimit;
-        return (rows.Take(ListLimit).Select(r => new InvestigationPanelRequest(r)).ToList(), truncated);
+        var names = _sharedNames();
+        return (rows.Take(ListLimit).Select(r => new InvestigationPanelRequest(r, names.LabelOf(r.ServerId, r.ServerName))).ToList(), truncated);
     }
 
     /// <summary>One request's detail, or null when it is gone (purged between the list and the pick).</summary>
@@ -100,7 +110,9 @@ internal sealed class InvestigationPanelReader
     {
         var read = await _store.ReadReportsAsync(
             requestId, null, _utcNow(), 1, InvestigationToolCore.JournalLimit, cancellationToken);
-        return read.Requests.Count == 0 ? null : Detail(read, McpDataDetail.Full);
+        if (read.Requests.Count == 0) return null;
+        var request = read.Requests[0];
+        return Detail(read, McpDataDetail.Full) with { ServerName = _sharedNames().LabelOf(request.ServerId, request.ServerName) };
     }
 
     /// <summary>The detail of the first request of <paramref name="read"/> at <paramref name="mode"/>. The masked text comes

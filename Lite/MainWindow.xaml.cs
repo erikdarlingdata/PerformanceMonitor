@@ -2545,7 +2545,8 @@ public partial class MainWindow : Window
        store at Full, as the operator's own window (mcp.dataDetail masks agents over MCP only, so _mcpDataDetail is not used here). */
     private void InvestigationsButton_Click(object sender, RoutedEventArgs e)
     {
-        var reader = new PerformanceMonitorLite.Investigations.InvestigationPanelReader(InvestigationStore);
+        var reader = new PerformanceMonitorLite.Investigations.InvestigationPanelReader(InvestigationStore,
+            sharedNames: () => ServerConnection.SharedNames(_serverManager.GetAllServers(), s => s.DisplayNameWithIntent));
         var agentIdentities = _dataService is { } dataService
             ? new PerformanceMonitorLite.Windows.AgentIdentitiesViewModel(
                 new Database.AgentIdentityStore(_databaseInitializer),

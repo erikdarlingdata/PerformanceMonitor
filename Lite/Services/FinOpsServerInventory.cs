@@ -58,8 +58,9 @@ internal static class FinOpsServerInventory
     /// Takes the rows of servers that are not in <paramref name="servers"/> out of <paramref name="rows"/>, and gives the others the name and
     /// cost of the list. True when that changed something. It adds no row: a new server's needs a read.
     /// </summary>
-    internal static bool FollowServerList(List<ServerPropertyRow> rows, IEnumerable<ServerConnection> servers)
+    internal static bool FollowServerList(List<ServerPropertyRow> rows, IReadOnlyCollection<ServerConnection> servers)
     {
+        var names = SharedNamesOf(servers);
         var listed = servers.ToLookup(RemoteCollectorService.GetServerId);
         /* A hand-edited servers.json can list one server twice. It has as many rows as entries. */
         var entries = listed.ToDictionary(server => server.Key, server => server.Count());
@@ -68,13 +69,16 @@ internal static class FinOpsServerInventory
         {
             if (listed[row.StorageServerId].ToList() is not [var server]) continue;
             var before = (row.ServerName, row.MonthlyCost);
-            row.ServerName = server.DisplayName;
+            row.ServerName = names.LabelOf(row.StorageServerId, server.DisplayName);
             row.MonthlyCost = server.MonthlyCostUsd;
             changed |= before != (row.ServerName, row.MonthlyCost);
         }
 
         return changed;
     }
+
+    /// <summary>The names the rows show: the display name, with the address when another listed server has that name (#14157).</summary>
+    private static SharedServerNames SharedNamesOf(IEnumerable<ServerConnection> servers) => ServerConnection.SharedNames(servers, s => s.DisplayName);
 
     /// <summary>What <see cref="BuildAsync"/> produced: the rows, and the counts behind the sentence an empty grid shows.</summary>
     /// <param name="Rows">One row per server that answered live or had a collected row, in list order.</param>
@@ -104,13 +108,14 @@ internal static class FinOpsServerInventory
     /// <param name="readStatus">One server's connection status, logged with a server left out for want of a collected row (#9769).
     /// Null logs the live read's failure alone.</param>
     public static async Task<InventoryBuild> BuildAsync(
-        IEnumerable<ServerConnection> servers,
+        IReadOnlyCollection<ServerConnection> servers,
         Func<ServerConnection, Task<ServerPropertyRow>> readLive,
         Func<ServerConnection, Task<ServerPropertiesRow?>> readCollected,
         Func<Task<IReadOnlyDictionary<int, LocalDataService.ServerMetricsRow>>> readCollectedMetrics,
         Func<ServerConnection, Task<ServerClock>>? readClock = null,
         Func<ServerConnection, ServerConnectionStatus?>? readStatus = null)
     {
+        var names = SharedNamesOf(servers);
         var overlayRead = TryReadCollectedMetricsAsync(readCollectedMetrics);
 
         var serverReads = Task.WhenAll(servers.Select(async server =>
@@ -128,9 +133,9 @@ internal static class FinOpsServerInventory
                 item = lastKnown;
             }
 
-            item.ServerName = server.DisplayName;
+            item.StorageServerId = RemoteCollectorService.GetServerId(server);
+            item.ServerName = names.LabelOf(item.StorageServerId, server.DisplayName);
             item.MonthlyCost = server.MonthlyCostUsd;
-            item.StorageServerId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
 
             /* The row's own server's clock, guarded on its own (see StampClockAsync), so a failed read costs the row nothing else. */
             if (readClock != null) await StampClockAsync(item, server, readClock);
