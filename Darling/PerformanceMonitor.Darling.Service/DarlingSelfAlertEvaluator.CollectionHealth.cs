@@ -1325,7 +1325,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                    the server whose counters actually moved, and this edge stays an alert about a role. */
                 if (failover && !failoverHeld)
                 {
-                    var subject = AgAlertContexts.FailoverSubject(replica.AgName, replica.ReplicaServerName);
+                    var subject = AgAlertContexts.FailoverSubject(replica.AgName);
                     var failoverDelivery = await FireAsync(
                         Key(serverId), serverName, AgFailoverMetric, replica.RoleDesc, previousRole!,
                         detail: $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} changed " +

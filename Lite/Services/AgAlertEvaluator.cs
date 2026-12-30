@@ -365,7 +365,7 @@ public sealed class AgAlertEvaluator
                         IsResolution: false,
                         Context: Keyed(
                             new AlertContext(), serverId, AgAlertPolicy.FailoverMetric,
-                            AgAlertContexts.FailoverSubject(replica.AgName, replica.ReplicaServerName)),
+                            AgAlertContexts.FailoverSubject(replica.AgName)),
                         RetryKey: failoverRetryKey));
                 }
             }

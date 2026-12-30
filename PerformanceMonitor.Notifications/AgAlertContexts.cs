@@ -44,8 +44,8 @@ public static class AgAlertContexts
     public static string DatabaseSubject(string agName, string database, string replica) =>
         string.Join(SubjectSeparator, agName, database, replica);
 
-    /// <summary>What an AG failover alert is about (see <see cref="DatabaseSubject"/>).</summary>
-    public static string FailoverSubject(string agName, string replica) => string.Join(SubjectSeparator, agName, replica);
+    /// <summary>What an AG failover alert is about: the group, because one failover changes the role of several replicas.</summary>
+    public static string FailoverSubject(string agName) => agName;
 
     /// <summary>What a distributed AG link alert is about, lag included (see <see cref="DatabaseSubject"/>).</summary>
     public static string LinkSubject(string dagName, string memberAgName) => string.Join(SubjectSeparator, dagName, memberAgName);
