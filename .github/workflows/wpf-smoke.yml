@@ -344,6 +344,7 @@ jobs:
           if (Test-Path "$bin\pg_ctl.exe") { & "$bin\pg_ctl.exe" -D "$env:RUNNER_TEMP\darling-pgdata" -m fast stop }
 
   # People and tools download the walk by the one name ui-walk, and two legs cannot upload to one name.
+  # The parts stay, so a rerun of one failed leg still joins both.
   walk-artifact:
     name: WPF smoke (join the walk)
     needs: [changes, smoke]
@@ -355,7 +356,6 @@ jobs:
         with:
           name: ui-walk
           pattern: ui-walk-part-*
-          delete-merged: true
           retention-days: 7
 
   # The one check to require. Always runs, so a pull request the smoke does not apply to (no smoke paths changed, or a draft)
