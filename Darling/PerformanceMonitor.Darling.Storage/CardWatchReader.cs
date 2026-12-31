@@ -179,6 +179,44 @@ public static class CardWatchReader
     }
 
     /// <summary>
+    /// The UTC days of [<paramref name="fromDate"/>, <paramref name="toDate"/>) that a read of the range can return with their rows still held:
+    /// from the retention horizon's day to the day of <paramref name="referenceUtc"/>. They are known before the range is read (#14294).
+    /// </summary>
+    public static IReadOnlyList<DateTime> DaysToJudge(DateTime fromDate, DateTime toDate, DateTime retentionHorizon, DateTime referenceUtc)
+    {
+        var days = new List<DateTime>();
+        for (var day = fromDate.Date > retentionHorizon.Date ? fromDate.Date : retentionHorizon.Date; day < toDate.Date && day <= referenceUtc.Date; day = day.AddDays(1))
+        {
+            days.Add(day);
+        }
+
+        return days;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="judgeDays"/> beside <paramref name="readRange"/> (#14294). When the range read fails, the other one is cancelled and
+    /// has ended before the range read's exception comes out.
+    /// </summary>
+    public static async Task<(TRange Range, IReadOnlyDictionary<DateTime, DailySummaryWatch> Watches)> JudgeBesideAsync<TRange>(
+        Func<Task<TRange>> readRange, Func<CancellationToken, Task<IReadOnlyDictionary<DateTime, DailySummaryWatch>>> judgeDays,
+        CancellationToken cancellationToken)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var judging = judgeDays(stop.Token);
+        try
+        {
+            var range = await readRange();
+            return (range, await judging);
+        }
+        catch
+        {
+            await stop.CancelAsync();
+            await ((Task)judging).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+            throw;
+        }
+    }
+
+    /// <summary>
     /// What the blocking and deadlock collectors watched of each UTC day, in one read for all days (#13018). The runs alone decide: the
     /// caller asks only for days inside the retention horizon, whose rows are held. A day that starts after now or
     /// <paramref name="referenceUtc"/> is not in the answer, and a failed read gives no day one.
@@ -193,13 +231,20 @@ public static class CardWatchReader
             var now = DateTime.UtcNow;
             var last = WatchedRange.ClipEnd(DateTime.SpecifyKind(referenceUtc, DateTimeKind.Utc), now);
             var asked = days.Select(d => DateTime.SpecifyKind(d.Date, DateTimeKind.Utc)).Distinct().Where(d => d < last).ToList();
-            var ranges = await ReadSpansAsync(
+            if (asked.Count == 0)
+            {
+                return watches;
+            }
+
+            var gatedRead = FleetEngineGatedCollectors.ReadAsync(postgres, commandTimeoutSeconds, cancellationToken);
+            var rangesRead = ReadSpansAsync(
                 postgres,
                 [.. asked.SelectMany(day => s_dayCollectors.Select(c => new Span(serverId, c, day, WatchedRange.ClipEnd(day.AddDays(1), last))))],
                 now, startWhenAdded: false, oneRead: false, commandTimeoutSeconds, cancellationToken);
-            var verdicts = ranges.ToDictionary(
+            await Task.WhenAll(gatedRead, rangesRead);
+            var verdicts = (await rangesRead).ToDictionary(
                 r => (r.Key.StartUtc, r.Key.Collector), r => (r.Value with { HeldFromUtc = r.Value.StartUtc }).Judge(formatTime, overRows: true));
-            var gated = (await FleetEngineGatedCollectors.ReadAsync(postgres, commandTimeoutSeconds, cancellationToken)).GetValueOrDefault(serverId);
+            var gated = (await gatedRead).GetValueOrDefault(serverId);
             WatchVerdict? Verdict(DateTime day, string collector)
             {
                 var verdict = verdicts.GetValueOrDefault((day, collector));
@@ -231,6 +276,64 @@ public static class CardWatchReader
         return watches;
     }
 
+    private static async Task<List<WatchLayer>> ReadSchedulesAsync(
+        NpgsqlDataSource postgres, string[] collectors, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var layers = new List<WatchLayer>();
+        await using var command = postgres.CreateCommand(CardSchedulesSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = collectors });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            layers.Add(new WatchLayer(
+                reader.IsDBNull(0) ? null : reader.GetInt32(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt32(2), null));
+        }
+
+        return layers;
+    }
+
+    private static async Task<List<(int? ServerId, string Collector, int? Minute)>> ReadRunTimesAsync(
+        NpgsqlDataSource postgres, string[] collectors, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var runTimes = new List<(int? ServerId, string Collector, int? Minute)>();
+        try
+        {
+            await using var command = postgres.CreateCommand(RunTimesSql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = collectors });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                runTimes.Add((
+                    reader.IsDBNull(0) ? null : reader.GetInt32(0), reader.GetString(1),
+                    reader.IsDBNull(2) ? null : Convert.ToInt32(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture)));
+            }
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InsufficientPrivilege)
+        {
+            /* A store the service has not migrated yet has no run times. */
+        }
+
+        return runTimes;
+    }
+
+    private static async Task<Dictionary<int, DateTime?>> ReadAddedAsync(
+        NpgsqlDataSource postgres, int[] serverIds, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var addedAt = new Dictionary<int, DateTime?>();
+        await using var command = postgres.CreateCommand(AddedSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            addedAt[reader.GetInt32(0)] = reader.IsDBNull(1) ? null : DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+        }
+
+        return addedAt;
+    }
+
     /// <summary>The facts for every span, in one read for all. A span of a server or collector nobody knows is not in the answer.</summary>
     private static async Task<Dictionary<Span, WatchedRange>> ReadSpansAsync(
         NpgsqlDataSource postgres, IReadOnlyCollection<Span> spans, DateTime now, bool startWhenAdded, bool oneRead, int commandTimeoutSeconds,
@@ -243,59 +346,28 @@ public static class CardWatchReader
         }
 
         var collectors = spans.Select(p => p.Collector).Distinct().ToArray();
-        var layers = new List<WatchLayer>();
-        await using (var command = postgres.CreateCommand(CardSchedulesSql))
-        {
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = collectors });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                layers.Add(new WatchLayer(
-                    reader.IsDBNull(0) ? null : reader.GetInt32(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt32(2), null));
-            }
-        }
+        var schedulesRead = ReadSchedulesAsync(postgres, collectors, commandTimeoutSeconds, cancellationToken);
+        var runTimesRead = ReadRunTimesAsync(postgres, collectors, commandTimeoutSeconds, cancellationToken);
+        var addedRead = ReadAddedAsync(postgres, spans.Select(s => s.ServerId).Distinct().ToArray(), commandTimeoutSeconds, cancellationToken);
+        await Task.WhenAll(schedulesRead, runTimesRead, addedRead);
 
-        try
+        var layers = await schedulesRead;
+        foreach (var (serverId, name, minute) in await runTimesRead)
         {
-            await using var command = postgres.CreateCommand(RunTimesSql);
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = collectors });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            var at = layers.FindIndex(l => l.ServerId == serverId && string.Equals(l.CollectorName, name, StringComparison.OrdinalIgnoreCase));
+            if (at >= 0)
             {
-                int? serverId = reader.IsDBNull(0) ? null : reader.GetInt32(0);
-                var name = reader.GetString(1);
-                int? minute = reader.IsDBNull(2) ? null : Convert.ToInt32(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture);
-                var at = layers.FindIndex(l => l.ServerId == serverId && string.Equals(l.CollectorName, name, StringComparison.OrdinalIgnoreCase));
-                if (at >= 0)
-                {
-                    layers[at] = layers[at] with { RunAtMinute = minute };
-                }
-                else
-                {
-                    layers.Add(new WatchLayer(serverId, name, null, minute));
-                }
+                layers[at] = layers[at] with { RunAtMinute = minute };
             }
-        }
-        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InsufficientPrivilege)
-        {
-            /* A store the service has not migrated yet has no run times. */
+            else
+            {
+                layers.Add(new WatchLayer(serverId, name, null, minute));
+            }
         }
 
         /* A server added inside the card's range is judged from then on (#12948). */
         DateTime StartOf(Span span, DateTime? added) => startWhenAdded && added > span.StartUtc ? added.Value : span.StartUtc;
-        var addedAt = new Dictionary<int, DateTime?>();
-        await using (var command = postgres.CreateCommand(AddedSql))
-        {
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = spans.Select(s => s.ServerId).Distinct().ToArray() });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                addedAt[reader.GetInt32(0)] = reader.IsDBNull(1) ? null : DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
-            }
-        }
+        var addedAt = await addedRead;
 
         var asked = new List<(Span Span, DateTime Start, int Interval)>();
         foreach (var span in spans.Distinct())

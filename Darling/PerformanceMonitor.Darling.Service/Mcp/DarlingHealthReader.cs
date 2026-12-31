@@ -619,12 +619,16 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND collection
         /* #4925: an Azure SQL Database master with separately monitored databases counts only its own blocking and
            deadlocks. A scoping fault (the statement drifted, a graph read timed out) must not take the day away: it
            is logged and the day is read unscoped, exactly as before. A store fault fails the unscoped read too. */
-        List<DailySummaryReadRow> rawResults;
-        if (separatelyMonitored is { Count: > 0 })
+        async Task<List<DailySummaryReadRow>> ReadMonthAsync()
         {
+            if (separatelyMonitored is not { Count: > 0 })
+            {
+                return await ReadRawAsync(routedSql, null);
+            }
+
             try
             {
-                rawResults = await ReadRawAsync(DailySummaryAzureMasterScope.Scope(routedSql), separatelyMonitored);
+                return await ReadRawAsync(DailySummaryAzureMasterScope.Scope(routedSql), separatelyMonitored);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -633,36 +637,35 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND collection
                 logger?.LogWarning(ex,
                     "Daily summary for server {ServerId} could not be scoped to the master's own events; reading it unscoped",
                     serverId);
-                rawResults = await ReadRawAsync(routedSql, null);
+                return await ReadRawAsync(routedSql, null);
             }
         }
-        else
-        {
-            rawResults = await ReadRawAsync(routedSql, null);
-        }
-
-        var results = rawResults.Select(row => row with
-        {
-            RateTiers = rateTiers,
-            BlockingTiers = blockingTiers,
-            ReferenceUtc = referenceUtc ?? DateTime.UtcNow,
-            DataState = DailySummaryRetention.StateFor(row.SummaryDate, row.CollectionRuns, row.SignalSourcesPresent, horizon),
-            RetentionHorizon = horizon,
-        }).ToList();
 
         /* #13018: judged on every read and never cached. The warmer (skipOpenDayTail) drops the rows, so it does not ask. */
-        if (!skipOpenDayTail)
-        {
-            var watches = await CardWatchReader.JudgeDaysAsync(
-                postgres, serverId,
-                results.Where(row => row.DataState is DailySummaryDataState.Collected or DailySummaryDataState.NoRunRecord).Select(row => row.SummaryDate).ToArray(),
-                referenceUtc ?? DateTime.UtcNow, McpCommandDeadlines.ReadSeconds,
+        var reference = referenceUtc ?? DateTime.UtcNow;
+        var daysToJudge = skipOpenDayTail ? [] : CardWatchReader.DaysToJudge(fromDate, toDate, horizon, reference);
+        var (rawResults, watches) = await CardWatchReader.JudgeBesideAsync(
+            ReadMonthAsync,
+            ct => CardWatchReader.JudgeDaysAsync(
+                postgres, serverId, daysToJudge, reference, McpCommandDeadlines.ReadSeconds,
                 onFailure: ex => logger?.LogWarning(ex, "Daily summary for server {ServerId}: which part of each day was watched could not be read", serverId),
-                cancellationToken: cancellationToken);
-            results = results.Select(row => watches.TryGetValue(row.SummaryDate.Date, out var watch)
+                cancellationToken: ct),
+            cancellationToken);
+
+        var results = rawResults.Select(raw =>
+        {
+            var row = raw with
+            {
+                RateTiers = rateTiers,
+                BlockingTiers = blockingTiers,
+                ReferenceUtc = reference,
+                DataState = DailySummaryRetention.StateFor(raw.SummaryDate, raw.CollectionRuns, raw.SignalSourcesPresent, horizon),
+                RetentionHorizon = horizon,
+            };
+            return row.DataState is DailySummaryDataState.Collected or DailySummaryDataState.NoRunRecord && watches.TryGetValue(row.SummaryDate.Date, out var watch)
                 ? row with { Watch = watch.CountedFrom(row.BlockingReportWaits > 0, row.BlockingEvents > row.BlockingReportWaits), DataState = DailySummaryRetention.WithWatch(row.DataState, watch) }
-                : row).ToList();
-        }
+                : row;
+        }).ToList();
 
         return new DailySummaryRangeReadResult(results, horizon, shortestRetentionDays);
     }

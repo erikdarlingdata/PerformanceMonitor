@@ -71,16 +71,14 @@ public partial class ViewerServerTab
         var end = start.AddMonths(1);
 
         /* #8549: the one store read is booked by name, and the calendar's cell build is a client step, so a slow Daily Summary says which it was. */
-        var rows = await Timed(timer, "daily summary read", _dataService.GetDailySummaryRangeAsync(_server.ServerId, start, end));
-
-        /* #12805: a day with no row before this horizon reads as purged in the day detail. */
-        var horizonRead = await Timed(timer, "retention horizon read", _dataService.ReadRetentionHorizonAsync(System.Threading.CancellationToken.None));
+        var (rows, retentionHorizon) = await Timed(timer, "daily summary read", _dataService.ReadDailySummaryRangeAsync(_server.ServerId, start, end));
         if (_loads.Superseded(nameof(LoadCalendarMonthAsync), gen))
         {
             return;
         }
 
-        DailyCalendar.RetentionHorizon = horizonRead;
+        /* #12805: a day with no row before this horizon reads as purged in the day detail. */
+        DailyCalendar.RetentionHorizon = retentionHorizon;
         DailyCalendar.ServerName = _server.DisplayName;
         DailyCalendar.CsvSeparator = ViewerExportSettings.CsvSeparator;
 
