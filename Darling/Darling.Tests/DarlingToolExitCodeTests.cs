@@ -252,7 +252,7 @@ public sealed class DarlingToolExitCodeTests
     /// that one observation killed both hypotheses, and it existed only in their shell.</para>
     ///
     /// <para>The asymmetry it points at: a real <c>initdb</c> run spawns <c>postgres.exe</c> in bootstrap
-    /// mode and propagates its status, so a dependency missing only for <c>postgres.exe</c> produces exactly
+    /// mode, so a dependency missing only for <c>postgres.exe</c> produces exactly
     /// the reported shape. The probe must name that binary, and must contradict the generic diagnosis rather
     /// than quietly sitting next to it.</para>
     /// </summary>

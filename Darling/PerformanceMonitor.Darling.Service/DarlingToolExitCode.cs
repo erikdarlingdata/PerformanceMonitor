@@ -31,6 +31,8 @@ internal static class DarlingToolExitCode
     /// <summary>Another program holds the image, or a DLL it loads, without sharing it (#14080).</summary>
     private const uint FileHeldStatus = 0xC0000043;
 
+    internal const int FileHeldExitCode = unchecked((int)FileHeldStatus);
+
     /// <summary>
     /// The statuses worth naming. Loader statuses (the image or a dependency never loaded) carry <c>Loader = true</c> and
     /// get the full two-causes-two-checks diagnosis. The rest get a shorter paragraph.
@@ -91,15 +93,21 @@ internal static class DarlingToolExitCode
     }
 
     /// <summary>True when the tool never ran because another program held one of its files, which passes by itself (#14080).</summary>
-    internal static bool IsFileHeld(int exitCode) => unchecked((uint)exitCode) == FileHeldStatus;
+    internal static bool IsFileHeld(int exitCode) => exitCode == FileHeldExitCode;
 
     /// <summary>
     /// Names WHICH binary could not load, from a <c>--version</c> probe of each (#2185). <c>initdb</c> spawns <c>postgres.exe</c>
-    /// in bootstrap mode and propagates its status, so a dependency missing only for <c>postgres.exe</c> lets
+    /// in bootstrap mode, so a dependency missing only for <c>postgres.exe</c> lets
     /// <c>initdb --version</c> succeed while the bootstrap dies. That has a different fix from a whole runtime that cannot load.
     /// </summary>
     internal static string DescribeRuntimeProbe(int initDbExitCode, int postgresExitCode)
     {
+        if (IsFileHeld(initDbExitCode) || IsFileHeld(postgresExitCode))
+        {
+            return $"\nRuntime probe: another program holds {(IsFileHeld(postgresExitCode) ? "postgres.exe" : "initdb.exe")}, or a DLL " +
+                   $"it loads, so Windows refused to run it ({Describe(FileHeldExitCode)}).";
+        }
+
         var initDbLoaded = !IsLoaderStatus(initDbExitCode);
         var postgresLoaded = !IsLoaderStatus(postgresExitCode);
 
@@ -107,7 +115,7 @@ internal static class DarlingToolExitCode
         {
             return "\nRuntime probe: initdb.exe loaded and reported its version, but postgres.exe did NOT — " +
                    $"it exited {Describe(postgresExitCode)}. That is the specific cause: a real initdb run spawns " +
-                   "postgres.exe in bootstrap mode to build the template database and passes its status back, so a " +
+                   "postgres.exe in bootstrap mode to build the template database, so a " +
                    "dependency missing only for postgres.exe fails the bootstrap while leaving `initdb --version` " +
                    "working. Compare postgres.exe's imports against the DLLs beside it; the bundle is the suspect, " +
                    "not the install location or the service account.";
