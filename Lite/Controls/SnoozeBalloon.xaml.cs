@@ -23,6 +23,7 @@ public partial class SnoozeBalloon : UserControl
 {
     private readonly MuteRuleService _muteRuleService;
     private readonly string _serverName;
+    private readonly int? _serverId;
     private readonly string _metricName;
     private readonly Action _closePopup;
     private bool _closed;
@@ -34,7 +35,8 @@ public partial class SnoozeBalloon : UserControl
         string serverName,
         string metricName,
         MuteRuleService muteRuleService,
-        Action closePopup)
+        Action closePopup,
+        int? serverId = null)
     {
         InitializeComponent();
         /* #8475: the card sits in a popup with no window above it, so a theme change has to be brought to it. */
@@ -42,6 +44,7 @@ public partial class SnoozeBalloon : UserControl
 
         _muteRuleService = muteRuleService;
         _serverName = serverName;
+        _serverId = serverId;
         _metricName = metricName;
         _closePopup = closePopup;
 
@@ -92,6 +95,7 @@ public partial class SnoozeBalloon : UserControl
         var rule = new MuteRule
         {
             ServerName = _serverName,
+            ServerId = _serverId,
             MetricName = _metricName,
             ExpiresAtUtc = DateTime.UtcNow + duration,
             Reason = $"Snoozed from popup ({FormatDuration(duration)})"

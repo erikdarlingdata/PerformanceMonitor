@@ -49,7 +49,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         int serverId, AlertContext? context, double? numericCurrentValue, double? numericThresholdValue,
         bool muted, string? detailText, AlertNotificationMode deliveryMode, bool trayShown, CancellationToken cancellationToken);
 
-    private readonly Func<string, string, BalloonIcon, string, string, bool> _showToast;
+    private readonly Func<string, string, BalloonIcon, string, string, int, bool> _showToast;
     private readonly SendAlertWithTray _sendAlert;
 
     /* #9142: the tray is one channel among several. A toast that throws must not stop the send that follows it, and a tray
@@ -79,7 +79,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
 
         _trayGate = new TrayChannelGate(message => AppLogger.Warn("Alerts", message));
 
-        _showToast = (title, message, icon, serverName, metricName) =>
+        _showToast = (title, message, icon, serverName, metricName, serverId) =>
         {
             var tray = trayService();
             if (tray == null)
@@ -93,11 +93,11 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                defensively so a pool-thread caller can't crash the balloon. */
             if (dispatcher.CheckAccess())
             {
-                return tray.ShowSnoozableNotification(title, message, icon, serverName, metricName, muteRuleService);
+                return tray.ShowSnoozableNotification(title, message, icon, serverName, metricName, serverId, muteRuleService);
             }
 
             return dispatcher.Invoke(() =>
-                tray.ShowSnoozableNotification(title, message, icon, serverName, metricName, muteRuleService));
+                tray.ShowSnoozableNotification(title, message, icon, serverName, metricName, serverId, muteRuleService));
         };
 
         _sendAlert = (metricName, serverName, currentValue, thresholdValue, serverId, context,
@@ -155,7 +155,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         RecordHeld? recordHeld,
         TrayChannelGate? trayGate)
     {
-        _showToast = showToast;
+        _showToast = (title, message, icon, serverName, metricName, _) => showToast(title, message, icon, serverName, metricName);
         _sendAlert = sendAlert;
         _resolveServerDeliveryOverride = resolveServerDeliveryOverride;
         _recordHeld = recordHeld;
@@ -225,7 +225,8 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                     $"{outcome.ServerName}: {outcome.ShortMessage}",
                     ToastIconFor(outcome.MetricName, outcome.Context),
                     outcome.ServerName,
-                    outcome.MetricName));
+                    outcome.MetricName,
+                    serverId));
             }
 
             /* #1236: a per-server override (Manage Servers -> Edit) wins over the global delivery mode;
