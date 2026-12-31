@@ -59,7 +59,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
     private sealed class Model(TimeSpan cooldown, bool lite)
     {
         private int _failures;
-        private bool _open, _told, _failed;
+        private bool _open, _told;
         private DateTime _next, _lastFailure, _seen, _handled;
 
         /// <summary>What is due for this check. Null is no row, a failed read, no volume figures or a switched off alert: nothing changes.</summary>
@@ -75,7 +75,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
             if (fresh && fit && _open)
             {
                 var told = _told;
-                (_open, _told, _failed, _handled) = (false, false, false, default);
+                (_open, _told, _handled) = (false, false, default);
                 return told ? "clear" : null;
             }
 
@@ -89,8 +89,8 @@ public sealed class TempDbGrowthAlertSequenceModelTests
 
             Sent(w.Now, w.SendResult == "failed");
             _handled = w.SendResult == "failed" ? _handled : collectedAt;
-            _told |= w.SendResult == "told";
-            _failed |= w.SendResult == "failed";
+            /* Lite shows a toast beside a failed send. */
+            _told |= w.SendResult == "told" || (lite && w.SendResult == "failed");
             return w.SendResult;
         }
 
@@ -103,13 +103,8 @@ public sealed class TempDbGrowthAlertSequenceModelTests
             _next = now + (wait < cooldown ? wait : cooldown);
         }
 
-        /* A told or muted collection is not repeated by the restart. An alert that reached nobody has no reason to wait. Lite cannot
-           tell whether the toast of a failed send showed, so there it holds the cooldown, and the collection is still news. */
-        public void Restart(DateTime now)
-        {
-            _told |= lite && _failed;
-            (_failures, _next) = (0, _told ? now + cooldown : default);
-        }
+        /* A told or muted collection is not repeated by the restart. An alert that reached nobody has no reason to wait. */
+        public void Restart(DateTime now) => (_failures, _next) = (0, _told ? now + cooldown : default);
     }
 
     /// <summary>The fake adapter with a TempDB file read that can fail.</summary>
@@ -166,7 +161,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
         h.Settings.TempDbSpaceEnabled = false;
         h.Settings.TempDbLogSpaceEnabled = false;
         h.IsMuted = _ => w.Muted;
-        h.Deliverer.Report = o => w.Failing && !o.Muted && o.Hold is null ? Failed : null;
+        h.Deliverer.Report = o => w.Failing && !o.Muted && o.Hold is null ? Failed with { ReachedSomebody = lite } : null;
         h.LiveAdapter = DispatchProxy.Create<IAlertReadAdapter, FailingTempDbFileRead>();
         var adapter = (FailingTempDbFileRead)(object)h.LiveAdapter;
         adapter.Inner = h.Adapter;
@@ -318,7 +313,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
     }
 
     /// <summary>A Blocking Wait Time alert that reached nobody is sent by the first check after a restart. A told one waits, and so does a
-    /// failed one in Lite, where a toast may have shown.</summary>
+    /// failed one in Lite, where a toast showed.</summary>
     [Theory]
     [InlineData("failed", false, 1)]
     [InlineData("failed", true, 0)]
@@ -332,7 +327,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
         h.Settings.CooldownMinutes = 30;
         h.Settings.BlockingEnabled = true;
         h.Settings.BlockingWaitSecondsThreshold = 60;
-        h.Deliverer.Report = _ => before == "failed" ? Failed : null;
+        h.Deliverer.Report = _ => before == "failed" ? Failed with { ReachedSomebody = lite } : null;
         h.Adapter.BlockingWait = new CurrentBlockingWaitResult(h.Now.AddSeconds(-5), 600_000, 2, true, 1);
         await h.Build().EvaluateServerAsync(Harness.Snapshot(suppressed: before == "silenced"));
         var earlier = h.Deliverer.Outcomes.Count;

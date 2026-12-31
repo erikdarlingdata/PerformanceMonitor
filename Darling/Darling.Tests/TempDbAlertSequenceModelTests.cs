@@ -36,7 +36,7 @@ public sealed class TempDbAlertSequenceModelTests
     private sealed class Model(TimeSpan cooldown, bool lite)
     {
         private int _streak, _failures;
-        private bool _open, _told, _failed;
+        private bool _open, _told;
         private DateTime _next, _lastFailure;
 
         /// <summary>What is due for this check. A null reading is no row, a failed read or an unread log: nothing changes.</summary>
@@ -58,7 +58,7 @@ public sealed class TempDbAlertSequenceModelTests
             if (fresh && !over && _open)
             {
                 var told = _told;
-                (_open, _told, _failed) = (false, false, false);
+                (_open, _told) = (false, false);
                 return told ? "clear" : null;
             }
 
@@ -69,8 +69,8 @@ public sealed class TempDbAlertSequenceModelTests
             }
 
             Sent(w.Now, w.SendResult == "failed");
-            _told |= w.SendResult == "told";
-            _failed |= w.SendResult == "failed";
+            /* Lite shows a toast beside a failed send. */
+            _told |= w.SendResult == "told" || (lite && w.SendResult == "failed");
             return w.SendResult;
         }
 
@@ -83,13 +83,8 @@ public sealed class TempDbAlertSequenceModelTests
             _next = now + (wait < cooldown ? wait : cooldown);
         }
 
-        /* A told alert is not repeated by the restart. One that reached nobody has no reason to wait. Lite cannot tell whether
-           the toast of a failed send showed, so there it counts as told. */
-        public void Restart(DateTime now)
-        {
-            _told |= lite && _failed;
-            (_failures, _next) = (0, _told ? now + cooldown : default);
-        }
+        /* A told alert is not repeated by the restart. One that reached nobody has no reason to wait. */
+        public void Restart(DateTime now) => (_failures, _next) = (0, _told ? now + cooldown : default);
     }
 
     /// <summary>The fake adapter with a TempDB read that can fail.</summary>
@@ -162,7 +157,7 @@ public sealed class TempDbAlertSequenceModelTests
         h.Settings.TempDbSpaceEnabled = !log;
         h.Settings.TempDbLogSpaceEnabled = log;
         h.IsMuted = _ => w.Muted;
-        h.Deliverer.Report = o => w.Failing && !o.Muted && o.Hold is null ? Failed : null;
+        h.Deliverer.Report = o => w.Failing && !o.Muted && o.Hold is null ? Failed with { ReachedSomebody = lite } : null;
         h.LiveAdapter = DispatchProxy.Create<IAlertReadAdapter, FailingTempDbRead>();
         var adapter = (FailingTempDbRead)(object)h.LiveAdapter;
         adapter.Inner = h.Adapter;
