@@ -302,6 +302,11 @@ public sealed class AlertSequenceDeadlocksTests
                     Value: o.NumericCurrentValue ?? 0, ContextJson: AlertContextSerializer.Serialize(o.Context!)));
             }
 
+            if (!w.Suppressed && owed is not null)
+            {
+                model.OwedClearSent();
+            }
+
             var expected = model.Check(w);
             if (w.Suppressed)
             {
@@ -313,7 +318,6 @@ public sealed class AlertSequenceDeadlocksTests
             {
                 expected = expected is null ? ended.What : $"{ended.What}+{expected}";
                 owed = null;
-                model.OwedClearSent();
             }
 
             var actual = got.Count == 0 ? null : string.Join("+", got);
