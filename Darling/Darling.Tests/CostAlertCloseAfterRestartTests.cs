@@ -36,12 +36,12 @@ public sealed class CostAlertCloseAfterRestartTests
         });
 
     /// <summary>A service that starts with the alert of <see cref="Rising"/> open in the history, sent at <see cref="T0"/>.</summary>
-    private static (DarlingSelfAlertTests.Harness Harness, DarlingSelfAlertEvaluator Restarted) Restart(int minutesAfterTheAlert)
+    private static (DarlingSelfAlertTests.Harness Harness, DarlingSelfAlertEvaluator Restarted) Restart(int minutesAfterTheAlert, string? contextJson = null)
     {
         var h = new DarlingSelfAlertTests.Harness { Now = T0.AddMinutes(minutesAfterTheAlert) };
         h.History.OpenKeys.Add(Key);
         h.History.OpenFireFor = (key, metric) =>
-            key == Key && metric == DarlingSelfAlertEvaluator.CostRegressionMetric ? new AlertHistoryFire(T0, 80, null) : null;
+            key == Key && metric == DarlingSelfAlertEvaluator.CostRegressionMetric ? new AlertHistoryFire(T0, 80, contextJson) : null;
         return (h, h.Build());
     }
 
@@ -88,17 +88,25 @@ public sealed class CostAlertCloseAfterRestartTests
         Assert.Empty(h.History.Records);
     }
 
-    /// <summary>At 80 ms per run and twice the baseline at least 40 ms was added, so the 15 s floor needs 375 runs.</summary>
-    [Fact]
-    public async Task TooFewRuns_LeaveTheAlertOpen()
+    /// <summary>80 ms per run over a baseline of 10 is 70 added, so the 15 s floor needs 215 runs. A row without the added cost
+    /// counts half of the 80, which needs 375.</summary>
+    [Theory]
+    [InlineData(true, 215)]
+    [InlineData(false, 375)]
+    public async Task TooFewRuns_LeaveTheAlertOpen(bool rowHoldsTheAddedCost, long runsNeeded)
     {
-        var (h, restarted) = Restart(1);
+        var before = new DarlingSelfAlertTests.Harness { Now = T0 };
+        await before.Build().ApplyCostRegressionsAsync(
+            new[] { new DarlingCollectorCostReader.CostRegression(7, "COST-SRV", "query_store", 23_040, 2_880, T0, 288, 80, 10, 10) }, Ct, Fine(0));
+        var sent = Assert.Single(before.Deliverer.Outcomes).Context!;
+        var (h, restarted) = Restart(1, rowHoldsTheAddedCost ? AlertContextSerializer.Serialize(sent) : null);
 
         await restarted.ApplyCostRegressionsAsync(None, Ct);
-        await restarted.ApplyCostRegressionsAsync(None, Ct, Fine(374));
+        await restarted.ApplyCostRegressionsAsync(None, Ct, Fine(runsNeeded - 1));
         Assert.Empty(h.History.Records);
 
-        await restarted.ApplyCostRegressionsAsync(None, Ct, Fine(375));
+        await restarted.ApplyCostRegressionsAsync(None, Ct, Fine(runsNeeded));
+        await restarted.ApplyCostRegressionsAsync(None, Ct, Fine(runsNeeded));
         Assert.Single(h.History.Records);
     }
 

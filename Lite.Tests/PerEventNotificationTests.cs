@@ -184,14 +184,15 @@ public class PerEventNotificationTests
     /// edge is stateless and never splits; the pin holds the copy honest anyway, for the shape that does.)
     /// </summary>
     [Fact]
-    public void Split_KeepsThePerReplicaIdentity()
+    public void Split_KeepsThePerReplicaIdentityAndTheAddedCost()
     {
-        var ctx = new AlertContext { AgReplicaIdentity = "OrdersAG:REPLICA-A" };
+        var ctx = new AlertContext { AgReplicaIdentity = "OrdersAG:REPLICA-A", CollectorAddedMsPerRun = 70 };
         AlertIncidentRenderer.Apply(ctx, new[] { new AlertIncident("k", new[] { "db.dbo.T" }) });
 
         var msg = Assert.Single(PerEventNotification.Split(ctx, 10));
 
         Assert.Equal("OrdersAG:REPLICA-A", msg.Context.AgReplicaIdentity);
+        Assert.Equal(70, msg.Context.CollectorAddedMsPerRun);
     }
 
     [Fact]
