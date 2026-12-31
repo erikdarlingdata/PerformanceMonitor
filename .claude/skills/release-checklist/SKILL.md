@@ -287,6 +287,10 @@ After the tag and the release, open a PR that merges `release/<version>` into `d
 
 A CHANGELOG conflict is expected, because `dev` kept adding entries under `[Unreleased]` during the cut. Resolve it by keeping `dev`'s new entries under `[Unreleased]`, above the released version's entry. Delete `release/<version>` after the merge-back lands.
 
+After each release, make the two `Fixtures/saved-filter-columns.txt` files again (#14308): on the tag `v<version>`, build both test projects, run `PM_SAVED_FILTER_COLUMNS_ROOT="$(pwd -W)" Darling.Tests.exe -class "*SavedColumnFiltersTests"` and the same with `Lite.Tests.exe -class "*SavedColumnFiltersLiteTests"`, commit the files to `dev` by PR, and empty the `s_removedOnPurpose` lists of both tests.
+
+Make the web page's file the same way, with the harness of `dev` and the pages of the tag (Node, no build). In a new empty folder `<old>`: `git archive v<version> Darling/PerformanceMonitor.Darling.Service/wwwroot/js | tar -x -C <old>`, then `node Darling/Darling.Tests/web-saved-filters-harness.mjs <old>/Darling/PerformanceMonitor.Darling.Service/wwwroot/js collect > Darling/Darling.Tests/Fixtures/saved-web-filters.txt`. Commit it in the same PR and empty `s_removedOnPurpose` in `SavedWebFiltersTests`.
+
 ### 12. Publish the Darling docs to erikdarling.com (after the tag)
 
 The site pages describe the latest release, never dev. Run this once the tag exists and the release build has finished. `tools/docs-site/README.md` has the details.
