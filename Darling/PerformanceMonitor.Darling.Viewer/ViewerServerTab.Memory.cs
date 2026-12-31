@@ -175,7 +175,10 @@ public partial class ViewerServerTab
 
         async Task ShowPressureNotesAsync(List<MemoryPressureEventRow> rows)
         {
-            await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", rows.Count, range: (startUtc, endUtc)));
+            var (gap, gapVisibility) = await Timed(timer, "Memory pressure events engine gap read",
+                reads.PressureGap?.Invoke(startUtc, endUtc) ?? EngineGapStateAsync("memory_pressure_events", rows.Count, (startUtc, endUtc)));
+            EmptyState.SetMessage(MemoryPressureEventsNoDataMessage, gap);
+            MemoryPressureEventsNoDataMessage.Visibility = gapVisibility;
             await ShowMemoryPressureWatchedAsync(rows, startUtc, endUtc, timer);
         }
     }
@@ -201,7 +204,9 @@ public partial class ViewerServerTab
         Func<DateTime, DateTime, Task<List<PlanCacheGroupRow>>> PlanCacheByType,
         Func<DateTime, DateTime, Task<PlanCacheSummary>> PlanCacheSummary,
         Func<DateTime, DateTime, Task<List<MemoryGrantWindowRow>>> SemaphoreWindow,
-        Func<DateTime, DateTime, Task<List<ResourceSemaphoreRow>>> SemaphoreLatest);
+        Func<DateTime, DateTime, Task<List<ResourceSemaphoreRow>>> SemaphoreLatest,
+        Func<DateTime, DateTime, Task<(string Text, Visibility Visibility)>>? PressureGap = null,
+        Func<DateTime, DateTime, Task<string?>>? PressureWatched = null);
 
     /// <summary>A test's stand-in for the Memory tab's reads; null in the product.</summary>
     internal MemoryTabReads? MemoryReadsOverride { get; set; }
@@ -662,7 +667,8 @@ public partial class ViewerServerTab
             return;
         }
 
-        var unwatched = await Timed(timer, "Memory pressure watched range read", UnwatchedSentenceAsync("memory_pressure_events", startUtc, endUtc));
+        var unwatched = await Timed(timer, "Memory pressure watched range read",
+            MemoryReadsOverride?.PressureWatched?.Invoke(startUtc, endUtc) ?? UnwatchedSentenceAsync("memory_pressure_events", startUtc, endUtc));
         /* A newer load words its own chart. */
         if (unwatched is null || !ReferenceEquals(rows, _pressureRowsShown))
         {

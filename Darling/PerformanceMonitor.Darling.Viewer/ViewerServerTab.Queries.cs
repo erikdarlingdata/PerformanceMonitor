@@ -216,6 +216,7 @@ public partial class ViewerServerTab
         public Func<DateTime, DateTime, Task<ViewerQueryStoreRegressionsRead>>? Regressions { get; init; }
         public Func<DateTime, DateTime, Task<DateTime?>>? ClutterDataStart { get; init; }
         public Func<DateTime, DateTime, Task<ViewerDataService.QueryStoreClutterResult>>? Clutter { get; init; }
+        public Func<Task<(string? ReadableSecondary, string? StaleCapture)>>? ClutterEmptyReason { get; init; }
         public Func<DateTime, DateTime, Task<DateTime?>>? PlanCorrectionsDataStart { get; init; }
         public Func<DateTime, DateTime, Task<List<PlanCorrectionRow>>>? PlanCorrections { get; init; }
         public Func<DateTime, DateTime, Task<DateTime?>>? HeatmapDataStart { get; init; }
