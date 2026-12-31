@@ -711,9 +711,10 @@ public sealed partial class AlertEngine
             readClock.Restart();
             /* The first sweep of this process: an open fire row in the history is an alert from before the restart. */
             AlertHistoryFire? standing = null;
+            var historyRead = true;
             if (!_activeLowDiskAlert.TryGetValue(key, out var wasLowDisk) && !EndedBeforeThisSweep(key, VolumeFreeSpaceWatermarkMetric))
             {
-                standing = await ReadStandingFireAsync(key, VolumeFreeSpaceWatermarkMetric, EscalationSeed.VolumeFreeSpaceResolvedTitle, ct);
+                (historyRead, standing) = await ReadStandingFireAsync(key, VolumeFreeSpaceWatermarkMetric, EscalationSeed.VolumeFreeSpaceResolvedTitle, ct);
                 wasLowDisk = standing is not null;
                 readClock.Restart();
             }
@@ -821,7 +822,11 @@ public sealed partial class AlertEngine
             }
             else if (!wasLowDisk)
             {
-                _activeLowDiskAlert[key] = false;
+                /* After a failed history read an alert from before the restart can still be open: the next check reads again. */
+                if (historyRead)
+                {
+                    _activeLowDiskAlert[key] = false;
+                }
             }
             else                                                                    /* :538 */
             {
@@ -872,8 +877,8 @@ public sealed partial class AlertEngine
             ? LowDiskAlertGate.ShouldAlertOnFreeGb(volume.FreeGb, told?.FreeGb)
             : LowDiskAlertGate.ShouldAlert(volume.FreePercent, told?.Percent);
 
-    /// <summary>The levels an open fire row told each volume at: <see cref="ToldLevels"/>, and the free GB for a drive without a
-    /// known size, whose heading is rounded to a tenth of a GB.</summary>
+    /// <summary>The levels an open fire row told each volume at: <see cref="ToldLevels"/>, and the free GB: that percent of
+    /// the total size, or for a drive without a known size the GB in its heading, which is rounded to a tenth.</summary>
     private static Dictionary<string, (double Percent, double FreeGb)> ToldVolumeLevels(
         AlertHistoryFire fire, List<VolumeFreeSpaceInfo> breached, string fingerprintServer)
     {
@@ -885,10 +890,15 @@ public sealed partial class AlertEngine
         {
             if (percents.TryGetValue(volume.MountPoint, out var percent))
             {
-                levels[volume.MountPoint] = (percent,
-                    AlertContextBuilders.TryReadHeadingFreeGb(headings, volume.MountPoint, out var shown) && Math.Abs(shown - volume.FreeGb) > 0.05
-                        ? shown
-                        : volume.FreeGb);
+                var freeGb = volume.SizeUnknown || percent.Equals(volume.FreePercent)
+                    ? volume.FreeGb
+                    : percent / 100 * volume.TotalMb / 1024;
+                if (AlertContextBuilders.TryReadHeadingFreeGb(headings, volume.MountPoint, out var shown) && Math.Abs(shown - volume.FreeGb) > 0.05)
+                {
+                    freeGb = shown;
+                }
+
+                levels[volume.MountPoint] = (percent, freeGb);
             }
         }
 
@@ -1019,7 +1029,7 @@ public sealed partial class AlertEngine
                    the databases an open fire row lists, and the cooldown stamp when none is new to it. */
                 if (!_activePvsAlert.ContainsKey(key))
                 {
-                    var standing = await ReadStandingFireAsync(key, "Version Store (PVS)", EscalationSeed.PvsResolvedTitle, ct);
+                    var (_, standing) = await ReadStandingFireAsync(key, "Version Store (PVS)", EscalationSeed.PvsResolvedTitle, ct);
                     readClock.Restart();
                     if (standing is not null)
                     {
