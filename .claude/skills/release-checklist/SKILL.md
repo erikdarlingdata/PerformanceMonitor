@@ -156,16 +156,19 @@ Quick click-through of any new features or significant changes listed in the cha
 
 Covers the **desktop apps' own** upgrade via Velopack (`*-Setup.exe`) for **Lite** and the **Darling Viewer**.
 
-This step is a gate. Run it after step 10 opens the release PR and before step 11 tags the release. Run it on every release, even when the upgrade code did not change. Publishing notifies everyone who watches the repo, and the apps offer the new version in Help → About. A check after publishing finds a broken upgrade only after users can install it.
+This step is a gate. Run it after the build in step 11 has filled the draft release, and before you publish the draft. Run it on every release, even when the upgrade code did not change. Publishing notifies everyone who watches the repo, and the apps then offer the new version in Help → About. A check after publishing finds a broken upgrade only after users can install it.
 
-Before the cut, build each new Setup.exe from the release PR's head commit as `build.yml` does. Run `dotnet publish` for the self-contained build, then `vpk download` and `vpk pack` with the same arguments, except `-p`. In `build.yml`, `-p` points at the signed payload (`signed/Lite-Velopack`, `signed/DarlingViewer-Velopack`). Point it at the unsigned publish folder instead (`publish/Lite-velopack`, `publish/DarlingViewer-velopack`). These Setup.exe files are unsigned. Run each one on a clean Windows machine over the prior release's signed Setup.exe.
+Test the signed files that users will get. Download both Setup.exe files from the draft with an account that can write to the repo:
+```
+gh release download v{version} --pattern "*-Setup.exe" --dir {folder}
+```
 
-After publishing, repeat item 2 with the signed Setup.exe to confirm that signing changed nothing. That repeat is not the gate.
+Run each one on a clean Windows machine over the prior release's signed Setup.exe. The installed apps do not see a draft, so test the update from Help → About after you publish.
 
 Test the upgrade over a **running** prior version:
 
 1. Install the prior release's Setup.exe, launch the app, and **minimize it to the tray** (leave it running).
-2. Run the new release's Setup.exe (and separately test Help → About → download → restart). Confirm the **new** version actually runs afterward — not the stale in-memory one.
+2. Run the new release's Setup.exe. After publishing, test Help → About → download → restart as well. Confirm the **new** version actually runs afterward — not the stale in-memory one.
 3. **Single-instance upgrade handoff (#1148):** with the old version running in the tray, launch the new build → expect the *"A previous version is still running — close it and continue?"* prompt → old closes → new takes over. A same-version relaunch should just surface the running window (no prompt). An older build launched over a newer one should surface the newer (no eviction).
 4. **Elevated case:** run the old version **as administrator**, launch the new one non-elevated → expect the *"Restart as administrator"* prompt; elevating completes the takeover. A *same-version* elevated instance should just surface (no UAC).
 5. Confirm Lite never closes the Darling Viewer and vice-versa (scoped by exe name).
@@ -261,7 +264,7 @@ The release gets its own branch, `release/<version>` (for example `release/3.16.
 
 ### 11. Tag and Release
 
-Do not tag or publish until step 8 passes on the unsigned Setup.exe files from the release PR's head, which is the head of `release/<version>`. Publishing notifies watchers, so every check that can block the release runs before it.
+The release stays a draft until all its files are there and tested (#14302). Only people who can write to the repo see a draft. Do these steps in this order: tag, draft, build, approvals, tests, publish.
 
 After the release PR is merged to main:
 ```
@@ -270,16 +273,65 @@ git tag v{version}
 git push origin v{version}
 ```
 
-Then create the GitHub Release from the tag — `build.yml` triggers on `release: [published]` only (NOT `created`, and NOT on tag push alone). Publish a real release; do **not** use `--draft` (a draft fires only `created`, so the build/sign workflow won't run):
+Create the release as a draft:
 ```
-gh release create v{version} --title "v{version}" --notes "See CHANGELOG.md for details."
+gh release create v{version} --draft --verify-tag --title "v{version}" --notes "See CHANGELOG.md for details."
 ```
 
-The build workflow will then run, compile all artifacts, sign them (if SignPath is configured), and attach them to the release. It does not re-run the Lite or Darling test suites (#8756): the release PR's CI was that gate, and a test failure that first shows up after publishing is too late to stop anything. It runs no test step: the statement filter gate from step 4 already ran in the release PR's CI before the tag. Monitor at https://github.com/erikdarlingdata/PerformanceMonitor/actions
+Start the build on the tag. A tag push or a new draft does not start it. A run on a branch, or on a tag that has no draft release, fails before anything is signed:
+```
+gh workflow run build.yml --ref v{version}
+```
+
+The run compiles all artifacts, signs them and attaches them to the draft. It also pushes the container image with its version tag, and that image is public before the release is. The last step checks that the draft holds every file, and fails with the names of the missing ones. The run does not repeat the Lite or Darling test suites (#8756), because the release PR's CI was that gate. Monitor at https://github.com/erikdarlingdata/PerformanceMonitor/actions
 
 SignPath blocks on **seven** approval requests, in the order the workflow submits them: **Lite** (zip), **Darling** (service + viewer apphost exes), **Darling Export** (the export tool's win-x64 folder, `DarlingExport` artifact configuration: every exe and dll), **Darling MSI**, **Lite (Velopack)**, **Darling Viewer (Velopack)**, and **the executables Velopack generates** — the Dashboard/Installer signing steps left with their artifacts. The MSI is its own request since the repository variable `DARLING_MSI_SIGNING` was set to 'true' (2026-10-23): the `Sign Darling MSI` step uses the `DarlingMsi` artifact configuration (the MSI file at the root) and is skipped if the variable is unset. The seventh (#3288) comes after `vpk pack` and carries both products in one request: each `Setup.exe`, and the root launcher and `Update.exe` inside each `Portable.zip`. It uses the `SignTemplate` artifact configuration, whose `**/*.exe` and `**/*.dll` includes both need `min-matches="0"` because the batch contains no dll. Two executables per product stay unsigned by design and only inside the `.nupkg` — `lib/app/<App>_ExecutionStub.exe` and `lib/app/Squirrel.exe` — because `releases.<channel>.json` records that package's SHA256 and the delta patches against those bytes; the release guard allowlists exactly those, keyed on the container as well as the path. The `Darling` artifact-configuration slug on signpath.io signs the two apphost exes (`PerformanceMonitor.Darling.Service.exe` at the root and `viewer/PerformanceMonitor.Darling.Viewer.exe`) and leaves the `PerformanceMonitor.*` / third-party dlls and `pg-runtime.zip` alone; if it ever goes missing the single `Sign Darling` step fails the release. The Darling zip (`PerformanceMonitorDarling-{version}.zip` — service at root with `pg-runtime.zip` beside the exe, viewer in `viewer\`) joins the release assets; the pg-runtime build downloads ~340MB on a cold cache (cached across re-releases on the fetch script's content hash). Verify the Darling zip is attached and listed in `SHA256SUMS.txt`, alongside the Lite zip/Setup.exe and the Viewer Setup.exe.
 
 Each request waits 3 hours for its approval. GitHub stops the whole job after 6 hours, so give all seven approvals on the day of the release. If the job fails, use **Re-run failed jobs**. The rerun asks only for the requests that were not signed yet, and always for the last one. SignPath accepts only the first 3 attempts of a run. If a signature check failed the job, fix the cause on signpath.io and delete the matching `signed-*` artifact of the run before the rerun. Without that, the rerun uses the same bad files again.
+
+After 3 attempts, start the build again with the same `gh workflow run` command. The new run asks for all seven approvals again.
+
+#### Test the draft, then publish
+
+Do not publish before the build is green and these tests pass:
+
+1. Run step 8 with the signed Setup.exe files of the draft.
+2. Compare the downloaded files with `SHA256SUMS.txt` and `SHA256SUMS-linux.txt`.
+3. Install Darling on a fresh Linux machine from the tarball of the draft.
+4. Start the Compose files of the draft. They use the image with the version tag.
+
+If a test fails, do not publish. Fix the fault on `release/<version>` as step 10 describes. Then delete the draft and the tag, and start step 11 again:
+```
+gh release delete v{version} --cleanup-tag
+```
+
+Publish the draft with your own account, not from a workflow. An event that a workflow's own token causes starts no other workflow:
+```
+gh release edit v{version} --draft=false
+```
+
+Publishing starts `build.yml` a second time. That run checks the files again and moves the `:latest` image to this version. When it is green, `darling-helm-release.yml` publishes the Helm chart. Check that both runs are green.
+
+#### If SignPath refuses the build
+
+SignPath can refuse a build that was started by hand. Then release through a prerelease. The current `build.yml` does not build when a release is published, so the older file must come back first.
+
+1. Delete the draft and the tag with the `gh release delete` command above.
+2. Put the older workflow and its test back on `release/<version>` by PR. This also removes every later change to the two files, so read the diff before you merge:
+```
+git checkout 9148dee07e -- .github/workflows/build.yml Darling/Darling.Tests/LinuxReleasePublishOrderTests.cs
+```
+3. Merge `release/<version>` to `main` and tag again.
+4. Publish a prerelease. This starts the build and notifies watchers, but the apps and the `releases/latest` page do not offer it:
+```
+gh release create v{version} --prerelease --verify-tag --title "v{version}" --notes "See CHANGELOG.md for details."
+```
+5. Approve the seven requests, wait until `Build` is green, and run the four tests above. On this path the `:latest` image and the Helm chart move before the tests.
+6. Make it the full release. This does not start the build again:
+```
+gh release edit v{version} --prerelease=false --latest
+```
+7. In the merge back to `dev`, keep the two files as they are on `dev`.
 
 #### Merge back to `dev`
 
@@ -287,9 +339,9 @@ After the tag and the release, open a PR that merges `release/<version>` into `d
 
 A CHANGELOG conflict is expected, because `dev` kept adding entries under `[Unreleased]` during the cut. Resolve it by keeping `dev`'s new entries under `[Unreleased]`, above the released version's entry. Delete `release/<version>` after the merge-back lands.
 
-### 12. Publish the Darling docs to erikdarling.com (after the tag)
+### 12. Publish the Darling docs to erikdarling.com (after publishing)
 
-The site pages describe the latest release, never dev. Run this once the tag exists and the release build has finished. `tools/docs-site/README.md` has the details.
+The site pages describe the latest release, never dev. Run this after you publish the release. `tools/docs-site/README.md` has the details.
 
 1. From a checkout that has the tag, run `python tools/docs-site/publish_darling_docs.py --ref v{version} --credentials <the WordPress credentials file named in your local notes> --status publish`. It creates or updates the `darling-docs` page and its children from `docs/darling/` at the tag. Re-running is safe: it finds each page by slug and parent.
 2. Open two of the new pages (the parent `darling-docs` and one child such as `install`). Check that the first line names `v{version}`, that the links go to sibling pages and not to `.md` files, and that a table and a code block look right.

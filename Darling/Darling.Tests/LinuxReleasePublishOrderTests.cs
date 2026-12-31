@@ -6,11 +6,9 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #5804: a release publishes nothing before every blocking check has passed. The Windows build job's release steps
-/// assert that every published executable is signed; before #5804 the darling-linux job uploaded the Linux tarball and
-/// pushed the ghcr <c>:latest</c> image in parallel with them, so a failed guard left a half-published release. These
-/// pins hold the split: darling-linux only packages (read-only, no publish step), and the release-only
-/// darling-linux-publish job needs both jobs and their success before it uploads, pushes, signs or attests.
+/// #5804, #14302: a release publishes nothing before every blocking check has passed. darling-linux only packages.
+/// darling-linux-publish needs both build jobs and their success before it fills the draft. The <c>:latest</c> image
+/// moves only in release-public, which runs once a person has published the release.
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class LinuxReleasePublishOrderTests
@@ -18,7 +16,7 @@ public sealed class LinuxReleasePublishOrderTests
     private static readonly string[] PublishSteps =
     {
         "Upload linux artifact to the release",
-        "Build and push container image (ghcr, versioned + latest)",
+        "Build and push container image (ghcr, versioned)",
         "Install cosign",
         "Sign container image (keyless, Sigstore)",
         "Attest the linux tarball (GitHub provenance)",
@@ -59,7 +57,7 @@ public sealed class LinuxReleasePublishOrderTests
 
         Assert.Contains("\n    needs: [build, darling-linux]\n", job, StringComparison.Ordinal);
         Assert.Contains(
-            "\n    if: ${{ !cancelled() && github.event_name == 'release' && needs.build.result == 'success' "
+            "\n    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.build.result == 'success' "
             + "&& needs.darling-linux.result == 'success' }}\n",
             job,
             StringComparison.Ordinal);
@@ -81,10 +79,28 @@ public sealed class LinuxReleasePublishOrderTests
         var jobs = Regex.Matches(yaml[jobsAt..], "\n  ([a-z][a-z0-9-]*):\n").Select(m => m.Groups[1].Value).ToArray();
         Assert.Contains("darling-linux-publish", jobs);
 
+        foreach (var key in jobs)
+        {
+            Assert.Equal(key == "release-public", JobBlock(yaml, key).Contains(":latest\"", StringComparison.Ordinal));
+        }
+
         foreach (var key in jobs.Where(k => k != "darling-linux-publish"))
         {
             Assert.DoesNotContain("PerformanceMonitorDarling-linux-x64-*.tar.gz releases/SHA256SUMS-linux.txt", JobBlock(yaml, key), StringComparison.Ordinal);
             Assert.DoesNotContain("performancemonitor-darling\"\n", JobBlock(yaml, key), StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>The build jobs run on a dispatch only, so a step that waits for the release event is skipped with no error.</summary>
+    [Theory]
+    [InlineData("build")]
+    [InlineData("darling-linux")]
+    public void ABuildJob_RunsOnADispatch_AndNoStepWaitsForTheReleaseEvent(string key)
+    {
+        var job = JobBlock(Yaml(), key);
+
+        Assert.Contains("\n    if: github.event_name == 'workflow_dispatch'\n", job, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"github\.event_name\s*[!=]=\s*'release'", job);
+        Assert.DoesNotContain("github.event.release", job, StringComparison.Ordinal);
     }
 }

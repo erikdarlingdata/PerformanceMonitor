@@ -1,13 +1,16 @@
 name: Build
 
-# The RELEASE pipeline only (#6656 PR 3b). Pull requests and pushes to dev run pr.yml; the test jobs that
-# used to live here were deleted with the push trigger. What is left is what a published release needs:
-# the Windows build and SignPath signing (`build`), the Linux package (`darling-linux`) and its publish
-# (`darling-linux-publish`). A release run waits on SignPath's manual approval gate and is never cancelled,
-# so there is no concurrency group.
+# The release pipeline (#14302). A person creates a draft release and starts this workflow on its tag. That run signs and
+# fills the draft. A person then publishes the draft, and that event runs only `release-public`.
+# A dispatch run waits on SignPath's approvals, so a newer run never cancels it.
 on:
+  workflow_dispatch:
   release:
     types: [published]
+
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -16,6 +19,7 @@ permissions:
 
 jobs:
   build:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
 
     steps:
@@ -28,9 +32,25 @@ jobs:
 
       - uses: actions/checkout@v7
 
+      # A run on a branch, or on a tag with no draft release, stops here, before anything is signed.
+      - name: Check that the tag has a draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ($env:REF_TYPE -ne 'tag') { throw "This run is on the $env:REF_TYPE '$env:TAG'. Start it on the release tag: gh workflow run build.yml --ref v<version>" }
+          $version = "$(([xml](Get-Content -LiteralPath Directory.Build.props -Raw)).SelectSingleNode('//Version').InnerText)".Trim()
+          if (-not $version) { throw 'Read no version from Directory.Build.props.' }
+          if ($env:TAG -cnotmatch "^v$([regex]::Escape($version))(-rc\.\d+)?$") { throw "The tag '$env:TAG' does not match the version $version in Directory.Build.props." }
+          $draft = gh release view $env:TAG --json isDraft --jq .isDraft
+          if ($LASTEXITCODE -ne 0) { throw "The tag '$env:TAG' has no release. Create the draft first." }
+          if ($draft -ne 'true') { throw "The release '$env:TAG' is public already. This workflow fills only a draft." }
+
       - name: Detect changed paths
         id: filter
-        if: github.event_name != 'release'
+        if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           # On push events, compare against the previous commit on this branch
@@ -278,9 +298,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ "${{ github.event_name }}" = "release" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "engaged=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Full build::Release event - the docs fast path never applies to a release."
+            echo "::notice title=Full build::Release build - the docs fast path never applies to a release."
             exit 0
           fi
 
@@ -359,11 +379,9 @@ jobs:
           dotnet restore Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj --locked-mode
 
       - name: Build Lite.Tests
-        if: steps.filter.outputs.lite == 'true' || steps.filter.outputs.core == 'true' || steps.filter.outputs.root == 'true' || github.event_name == 'release'
         run: dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore
 
       - name: Build Darling
-        if: steps.filter.outputs.darling == 'true' || steps.filter.outputs.core == 'true' || steps.filter.outputs.root == 'true' || github.event_name == 'release'
         run: |
           dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore
           dotnet build Darling/PerformanceMonitor.Darling.Viewer/PerformanceMonitor.Darling.Viewer.csproj -c Release --no-restore
@@ -406,11 +424,9 @@ jobs:
       # Lite/PerformanceMonitorLite.csproj declares RuntimeIdentifiers so the committed lock
       # file covers this RID; see the comment there before removing either half.
       - name: Publish Lite
-        if: steps.filter.outputs.lite == 'true' || steps.filter.outputs.core == 'true' || steps.filter.outputs.root == 'true' || github.event_name == 'release'
         run: dotnet publish Lite/PerformanceMonitorLite.csproj -c Release -r win-x64 --self-contained -o publish/Lite
 
       - name: Publish Lite (self-contained for Velopack)
-        if: github.event_name == 'release'
         run: dotnet publish Lite/PerformanceMonitorLite.csproj -c Release -r win-x64 --self-contained -o publish/Lite-velopack
 
       # #6471: the Windows service and the viewer\ folder inside the Darling zip are self-contained, as Lite and
@@ -419,22 +435,18 @@ jobs:
       # tarball and the Docker image keep their own framework-dependent publishes (the linux job below, and
       # Darling/Dockerfile); neither uses these two steps.
       - name: Publish Darling Service
-        if: steps.filter.outputs.darling == 'true' || steps.filter.outputs.core == 'true' || steps.filter.outputs.root == 'true' || github.event_name == 'release'
         run: dotnet publish Darling/PerformanceMonitor.Darling.Service/PerformanceMonitor.Darling.Service.csproj -c Release -r win-x64 --self-contained -o publish/DarlingService
 
       - name: Publish Darling Viewer
-        if: steps.filter.outputs.darling == 'true' || steps.filter.outputs.core == 'true' || steps.filter.outputs.root == 'true' || github.event_name == 'release'
         run: dotnet publish Darling/PerformanceMonitor.Darling.Viewer/PerformanceMonitor.Darling.Viewer.csproj -c Release -r win-x64 --self-contained -o publish/DarlingViewer
 
       - name: Publish Darling Viewer (self-contained for Velopack)
-        if: github.event_name == 'release'
         run: dotnet publish Darling/PerformanceMonitor.Darling.Viewer/PerformanceMonitor.Darling.Viewer.csproj -c Release -r win-x64 --self-contained -o publish/DarlingViewer-velopack
 
       # The Darling export tool (Exporter/): one self-contained win-x64 folder, zipped as PerformanceMonitorDarlingExport-<version>-win-x64.zip.
       # It is its own artifact and its own SignPath configuration, and it is not part of the Darling zip. The linux-x64 zip is
       # built in the darling-linux job, unsigned, like the other Linux assets.
       - name: Publish Darling Export
-        if: github.event_name == 'release'
         run: dotnet publish Exporter/PerformanceMonitor.Exporter/PerformanceMonitor.Exporter.csproj -c Release -r win-x64 --self-contained -o publish/DarlingExport
 
       # Darling bundles a PostgreSQL 18 + TimescaleDB runtime (pg-runtime.zip) that ships beside
@@ -444,7 +456,6 @@ jobs:
       # unchanged pins restores the assembled zip and skips both the download and the assembly,
       # and any pin/version bump edits the script and invalidates the cache automatically.
       - name: Cache Darling pg-runtime.zip
-        if: github.event_name == 'release'
         id: cache-pg-runtime
         uses: actions/cache@v6
         with:
@@ -452,12 +463,11 @@ jobs:
           key: pg-runtime-${{ runner.os }}-${{ hashFiles('Darling/tools/fetch-pg-runtime.ps1') }}
 
       - name: Build Darling pg-runtime.zip
-        if: github.event_name == 'release' && steps.cache-pg-runtime.outputs.cache-hit != 'true'
+        if: steps.cache-pg-runtime.outputs.cache-hit != 'true'
         shell: pwsh
         run: ./Darling/tools/fetch-pg-runtime.ps1
 
       - name: Package release artifacts
-        if: github.event_name == 'release'
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.VERSION }}"
@@ -473,7 +483,6 @@ jobs:
       # bump surfaces at release time — bump only alongside a validated real signing run.
       # Dependabot is configured to skip this major (see .github/dependabot.yml).
       - name: Upload Lite for signing
-        if: github.event_name == 'release'
         id: upload-lite
         uses: actions/upload-artifact@v6
         with:
@@ -481,7 +490,6 @@ jobs:
           path: publish/Lite/
 
       - name: Stage Darling for signing
-        if: github.event_name == 'release'
         shell: pwsh
         run: |
           $stage = 'publish/Darling-signing'
@@ -491,7 +499,6 @@ jobs:
           Copy-Item 'publish/DarlingViewer/*' "$stage/viewer" -Recurse
 
       - name: Upload Darling for signing
-        if: github.event_name == 'release'
         id: upload-darling
         uses: actions/upload-artifact@v6
         with:
@@ -499,14 +506,12 @@ jobs:
           path: publish/Darling-signing/
 
       - name: Stage Darling Export for signing
-        if: github.event_name == 'release'
         shell: pwsh
         run: |
           # The three documents ride along unsigned: SignPath signs the executables and libraries and leaves other files as they are.
           Copy-Item 'Exporter/README.md', 'Exporter/file-contract.md', 'Exporter/darling-export.sample.json' 'publish/DarlingExport'
 
       - name: Upload Darling Export for signing
-        if: github.event_name == 'release'
         id: upload-darling-export
         uses: actions/upload-artifact@v6
         with:
@@ -516,14 +521,14 @@ jobs:
       # A rerun keeps the run's artifacts, so requests that an earlier attempt got signed are not asked for again.
       # After a failed signature check, delete the matching signed-* artifact first, or the same files come back.
       - name: Download what an earlier attempt signed
-        if: github.event_name == 'release' && github.run_attempt > 1
+        if: github.run_attempt > 1
         uses: actions/download-artifact@v8
         with:
           pattern: signed-*
           path: earlier-signed
 
       - name: Reuse what an earlier attempt signed
-        if: github.event_name == 'release' && github.run_attempt > 1
+        if: github.run_attempt > 1
         id: reuse
         shell: pwsh
         run: |
@@ -557,7 +562,7 @@ jobs:
       # since 2026-09-24. SignPath signs only a run's first 3 attempts: a rerun asks
       # only for what is not signed yet, but after the third attempt only a fresh release run can sign.
       - name: Sign Lite
-        if: github.event_name == 'release' && steps.reuse.outputs.lite != 'true'
+        if: steps.reuse.outputs.lite != 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -571,7 +576,7 @@ jobs:
           output-artifact-directory: 'signed/Lite'
 
       - name: Keep the signed Lite for a rerun
-        if: github.event_name == 'release' && steps.reuse.outputs.lite != 'true'
+        if: steps.reuse.outputs.lite != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: signed-Lite
@@ -580,7 +585,7 @@ jobs:
           retention-days: 3
 
       - name: Sign Darling
-        if: github.event_name == 'release' && steps.reuse.outputs.darling != 'true'
+        if: steps.reuse.outputs.darling != 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -594,7 +599,7 @@ jobs:
           output-artifact-directory: 'signed/Darling'
 
       - name: Keep the signed Darling for a rerun
-        if: github.event_name == 'release' && steps.reuse.outputs.darling != 'true'
+        if: steps.reuse.outputs.darling != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: signed-Darling
@@ -605,7 +610,7 @@ jobs:
       # Needs the SignPath artifact configuration 'DarlingExport' (the same rules as 'Darling': sign every exe and dll).
       # A step that names a slug that does not exist fails the release (the standing #1340 prerequisite).
       - name: Sign Darling Export
-        if: github.event_name == 'release' && steps.reuse.outputs.darling-export != 'true'
+        if: steps.reuse.outputs.darling-export != 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -619,7 +624,7 @@ jobs:
           output-artifact-directory: 'signed/DarlingExport'
 
       - name: Keep the signed DarlingExport for a rerun
-        if: github.event_name == 'release' && steps.reuse.outputs.darling-export != 'true'
+        if: steps.reuse.outputs.darling-export != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: signed-DarlingExport
@@ -628,7 +633,6 @@ jobs:
           retention-days: 3
 
       - name: Replace with signed artifacts
-        if: github.event_name == 'release'
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.VERSION }}"
@@ -637,7 +641,6 @@ jobs:
           Compress-Archive -Path 'signed/Lite/*' -DestinationPath "releases/PerformanceMonitorLite-$version.zip" -Force
 
       - name: Package Darling (signed)
-        if: github.event_name == 'release'
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.VERSION }}"
@@ -653,7 +656,6 @@ jobs:
           Compress-Archive -Path 'signed/Darling/*' -DestinationPath "releases/PerformanceMonitorDarling-$version.zip" -Force
 
       - name: Package Darling Export (signed)
-        if: github.event_name == 'release'
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.VERSION }}"
@@ -672,7 +674,6 @@ jobs:
       # root) and ships it. Unsetting the variable skips the MSI: nothing is submitted and no MSI ships. The signature
       # step below fails the job if an .msi reaches releases/ without a Valid SignPath Foundation signature.
       - name: Build Darling MSI
-        if: github.event_name == 'release'
         shell: pwsh
         run: |
           dotnet build Darling/msi/PerformanceMonitor.Darling.Msi.wixproj -c Release -m:1 -p:UseSharedCompilation=false "-p:PayloadDir=${{ github.workspace }}\signed\Darling"
@@ -682,7 +683,7 @@ jobs:
           Get-ChildItem build/msi -Filter *.msi | ForEach-Object { "{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
 
       - name: Upload Darling MSI for signing
-        if: github.event_name == 'release' && vars.DARLING_MSI_SIGNING == 'true'
+        if: vars.DARLING_MSI_SIGNING == 'true'
         id: upload-darling-msi
         uses: actions/upload-artifact@v6
         with:
@@ -690,7 +691,7 @@ jobs:
           path: build/msi/*.msi
 
       - name: Sign Darling MSI
-        if: github.event_name == 'release' && vars.DARLING_MSI_SIGNING == 'true' && steps.reuse.outputs.darling-msi != 'true'
+        if: vars.DARLING_MSI_SIGNING == 'true' && steps.reuse.outputs.darling-msi != 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -704,7 +705,7 @@ jobs:
           output-artifact-directory: 'signed/DarlingMsi'
 
       - name: Keep the signed DarlingMsi for a rerun
-        if: github.event_name == 'release' && vars.DARLING_MSI_SIGNING == 'true' && steps.reuse.outputs.darling-msi != 'true'
+        if: vars.DARLING_MSI_SIGNING == 'true' && steps.reuse.outputs.darling-msi != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: signed-DarlingMsi
@@ -715,7 +716,7 @@ jobs:
       # The release asset is PerformanceMonitorDarling-<version>.msi, the MSI's own file name. Exactly one signed MSI
       # must come back; anything else fails here rather than shipping the wrong file.
       - name: Add the signed Darling MSI to the release assets
-        if: github.event_name == 'release' && vars.DARLING_MSI_SIGNING == 'true'
+        if: vars.DARLING_MSI_SIGNING == 'true'
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.VERSION }}"
@@ -729,7 +730,6 @@ jobs:
       # signature on lib/app/<App>.exe inside each .nupkg and on current/<App>.exe inside each
       # Portable.zip; `vpk pack` below reads the signed output, not the raw publish directory.
       - name: Upload Lite (Velopack) for signing
-        if: github.event_name == 'release'
         id: upload-lite-velopack
         uses: actions/upload-artifact@v6
         with:
@@ -737,7 +737,6 @@ jobs:
           path: publish/Lite-velopack/
 
       - name: Upload Darling Viewer (Velopack) for signing
-        if: github.event_name == 'release'
         id: upload-darlingviewer-velopack
         uses: actions/upload-artifact@v6
         with:
@@ -745,7 +744,7 @@ jobs:
           path: publish/DarlingViewer-velopack/
 
       - name: Sign Lite (Velopack)
-        if: github.event_name == 'release' && steps.reuse.outputs.lite-velopack != 'true'
+        if: steps.reuse.outputs.lite-velopack != 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -759,7 +758,7 @@ jobs:
           output-artifact-directory: 'signed/Lite-Velopack'
 
       - name: Keep the signed Lite-Velopack for a rerun
-        if: github.event_name == 'release' && steps.reuse.outputs.lite-velopack != 'true'
+        if: steps.reuse.outputs.lite-velopack != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: signed-Lite-Velopack
@@ -773,7 +772,7 @@ jobs:
       # workflow lives outside the repo on signpath.io, and a step naming a slug that does not
       # exist fails the release — the standing #1340 SignPath prerequisite.
       - name: Sign Darling Viewer (Velopack)
-        if: github.event_name == 'release' && steps.reuse.outputs.darlingviewer-velopack != 'true'
+        if: steps.reuse.outputs.darlingviewer-velopack != 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -787,7 +786,7 @@ jobs:
           output-artifact-directory: 'signed/DarlingViewer-Velopack'
 
       - name: Keep the signed DarlingViewer-Velopack for a rerun
-        if: github.event_name == 'release' && steps.reuse.outputs.darlingviewer-velopack != 'true'
+        if: steps.reuse.outputs.darlingviewer-velopack != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: signed-DarlingViewer-Velopack
@@ -796,10 +795,10 @@ jobs:
           retention-days: 3
 
       - name: Create Velopack releases (Lite + Darling Viewer)
-        if: github.event_name == 'release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
           # Pin vpk to the Velopack library version (keep in sync with the Velopack
@@ -833,6 +832,16 @@ jobs:
             $withFeed = (@($json | ConvertFrom-Json | Where-Object { -not $_.prerelease -and -not $_.draft -and ($_.assets.name -contains $feed) } | ForEach-Object { $_.tag_name }) -join ', ')
             if ($withFeed) { throw "vpk download found no previous package for channel '$Channel' after $attempts attempts, but earlier release(s) carry $feed ($withFeed). Failing so the release does not ship without a delta (#6506)." }
             Write-Host "No earlier release carries $feed, so '$Channel' is a first release: continuing with a full package only."
+          }
+
+          # A rerun finds the feeds of its first attempt on this draft. vpk would then take this version for the
+          # previous release, so the feeds go first. The upload steps below put them back.
+          $names = @(gh release view $env:TAG --json assets --jq '.assets[].name')
+          if ($LASTEXITCODE -ne 0) { throw "Reading the files of the draft $env:TAG failed (gh exit $LASTEXITCODE)." }
+          foreach ($feed in 'releases.lite.json', 'releases.darlingviewer.json') {
+            if ($names -notcontains $feed) { continue }
+            gh release delete-asset $env:TAG $feed --yes
+            if ($LASTEXITCODE -ne 0) { throw "Deleting $feed from the draft $env:TAG failed (gh exit $LASTEXITCODE)." }
           }
 
           # Lite: download previous + pack (from the SIGNED velopack output, not the raw publish dir)
@@ -870,13 +879,11 @@ jobs:
       # carries. The staging layout gives each product its own subdirectory because both
       # portable archives contain an Update.exe and a flat batch would collide.
       - name: Collect the executables Velopack generates
-        if: github.event_name == 'release'
         shell: pwsh
         run: |
           python3 .github/scripts/postpack_signing.py collect --stage postpack/unsigned --manifest postpack/manifest.json --product lite=releases/velopack-lite --product darlingviewer=releases/velopack-darlingviewer
 
       - name: Upload the Velopack-generated executables for signing
-        if: github.event_name == 'release'
         id: upload-postpack
         uses: actions/upload-artifact@v6
         with:
@@ -890,7 +897,6 @@ jobs:
       # collect mode asserts a non-empty staging set for exactly that reason.
       # A rerun asks for this request again: `vpk pack` runs again, and Setup.exe holds the new package.
       - name: Sign the executables Velopack generates
-        if: github.event_name == 'release'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -907,7 +913,6 @@ jobs:
       # it does not replace keeps its local header, name, extra field and raw compressed bytes,
       # and the rebuild is verified against a snapshot of the original before it replaces it.
       - name: Write the signed Velopack executables back
-        if: github.event_name == 'release'
         shell: pwsh
         run: |
           python3 .github/scripts/postpack_signing.py apply --signed postpack/signed --manifest postpack/manifest.json
@@ -919,7 +924,6 @@ jobs:
       # here. releases.<channel>.json is the integrity record for the .nupkg files, and nothing
       # publishes a checksum for the two files the step above signs.
       - name: Generate checksums
-        if: github.event_name == 'release'
         shell: pwsh
         run: |
           $checksums = Get-ChildItem releases/* -Include *.zip, *.msi -File | ForEach-Object {
@@ -951,7 +955,6 @@ jobs:
       # Darling zip must be there, and it must hold install-, uninstall- and upgrade-darling.ps1 at its
       # root (status 2 when one is missing, when there is no Darling zip, or when a file cannot be read).
       - name: Assert every published executable is signed
-        if: github.event_name == 'release'
         shell: pwsh
         run: python3 .github/scripts/verify_release_signatures.py --verify-dir releases
 
@@ -961,7 +964,6 @@ jobs:
       # SignPath Foundation certificate the release is signed with. Anything else, or a script that is not there,
       # fails the release. Each script's signer, thumbprint and timestamper are printed for the log.
       - name: Assert the Darling scripts carry a valid Authenticode signature
-        if: github.event_name == 'release'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1014,7 +1016,6 @@ jobs:
       # .github/scripts/assert-msi-signatures.ps1, which darling-msi.yml also runs against an unsigned MSI and
       # expects to fail, so the gate is exercised on a runner before a release depends on it.
       - name: Assert any Darling MSI carries a valid Authenticode signature
-        if: github.event_name == 'release'
         shell: pwsh
         run: |
           ./.github/scripts/assert-msi-signatures.ps1 -ReleasesDir releases
@@ -1024,21 +1025,21 @@ jobs:
           }
 
       - name: Upload release assets
-        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         shell: pwsh
         run: |
           # The MSI is only there when DARLING_MSI_SIGNING is 'true' (#6480), so the list is built, not globbed.
           $assets = @(Get-ChildItem releases/* -Include *.zip, *.msi -File | ForEach-Object { $_.FullName }) + @("$PWD/releases/SHA256SUMS.txt")
-          gh release upload ${{ github.event.release.tag_name }} @assets --clobber
+          gh release upload $env:TAG @assets --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
 
       - name: Upload Lite Velopack artifacts
-        if: github.event_name == 'release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
           # Upload the Velopack channel feed with gh, not `vpk upload github --merge`.
           # vpk's Octokit uploader dies mid-transfer on the large .nupkg (SslStream write,
@@ -1052,39 +1053,30 @@ jobs:
           # assets.lite.json / RELEASES-lite, which the Velopack client never fetches.
           $dir = "releases/velopack-lite"
           $files = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '\.nupkg$' -or $_.Name -like '*-Setup.exe' -or $_.Name -like '*-Portable.zip' -or $_.Name -eq 'releases.lite.json' }).FullName
-          gh release upload "${{ github.event.release.tag_name }}" $files --clobber
+          gh release upload $env:TAG $files --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
 
       - name: Upload Darling Viewer Velopack artifacts
-        if: github.event_name == 'release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
           # See the Lite step above for why this uses gh instead of `vpk upload github --merge`.
           $dir = "releases/velopack-darlingviewer"
           $files = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '\.nupkg$' -or $_.Name -like '*-Setup.exe' -or $_.Name -like '*-Portable.zip' -or $_.Name -eq 'releases.darlingviewer.json' }).FullName
-          gh release upload "${{ github.event.release.tag_name }}" $files --clobber
+          gh release upload $env:TAG $files --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
 
   # ── Linux service build + container image (#1804) ────────────────────────────────────────────────
-  # The Darling service is cross-platform .NET on purpose, but until this job nothing PROVED it on
-  # every PR — the linux-x64 publish and the container image both built for the first time at release
-  # time or never. Same path-filter shape as darling-pg above: only runs the expensive work when
-  # Darling/service code (or this workflow, or the Dockerfile) changed, always reports a result so it
-  # can be a required check. No tests run here — the test projects are net10.0-windows (they reference
-  # the WPF apps); the cross-platform behavior they pin is exercised by the Windows jobs, and the
-  # container smoke lives in the compose quickstart. On PRs/pushes this job answers exactly two
-  # questions: does the service still publish for linux-x64, and does the image still build.
-  #
-  # On the RELEASE event this job PACKAGES the Linux release and the darling-linux-publish job below
-  # PUBLISHES it: before them, a stable release shipped Windows zips and Setup.exes while the linux
-  # tar.gz and the ghcr image existed only at nightly quality (nightly.yml, tag :nightly) — the compose
-  # quickstart pointed released users at a nightly image. This job tars the linux-x64 publish into
+  # This job packages the Linux release and darling-linux-publish uploads it. It tars the linux-x64 publish into
   # PerformanceMonitorDarling-linux-x64-<v>.tar.gz and the Compose files into PerformanceMonitorDarling-compose-<v>.tar.gz (#6123), writes SHA256SUMS-linux.txt over both and hands them to the publish
   # job as this run's darling-linux-release artifact; it publishes nothing itself, so it needs only read
   # access (#5804). Linux binaries are NOT SignPath-signed (SignPath signs Windows PEs); the checksums
   # file is the integrity story, same as the nightly.
   darling-linux:
     name: Darling Linux build
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1095,7 +1087,7 @@ jobs:
 
       - name: Detect changed paths
         id: filter
-        if: github.event_name != 'release'
+        if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           base: ${{ github.event_name == 'push' && github.event.before || '' }}
@@ -1130,8 +1122,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ "${{ github.event_name }}" = "release" ]; then
-            echo "::notice title=Darling Linux packaging::Release event - packaging the versioned linux tar.gz. The Darling Linux publish job uploads it and pushes the ghcr image once the Windows build, signature guards included, has passed."
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "::notice title=Darling Linux packaging::Release build - packaging the versioned linux tar.gz. The Darling Linux publish job uploads it and pushes the ghcr image once the Windows build, signature guards included, has passed."
             exit 0
           fi
 
@@ -1144,20 +1136,17 @@ jobs:
           fi
 
       - name: Setup .NET 10.0
-        if: github.event_name == 'release' || steps.filter.outputs.darling == 'true'
         uses: ./.github/actions/setup-pinned-dotnet
         with:
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
       - name: Publish service (linux-x64)
-        if: github.event_name == 'release' || steps.filter.outputs.darling == 'true'
         run: dotnet publish Darling/PerformanceMonitor.Darling.Service/PerformanceMonitor.Darling.Service.csproj -c Release -r linux-x64 --self-contained false -o publish/DarlingService-linux
 
       # The Darling export tool for Linux: self-contained linux-x64, zipped in the package step below. It is not signed
       # (SignPath signs Windows PE files), so it stays out of the Windows job and its signature guard, like the tarball.
       - name: Publish Darling Export (linux-x64)
-        if: github.event_name == 'release'
         shell: bash
         run: |
           set -euo pipefail
@@ -1167,14 +1156,9 @@ jobs:
           cp Exporter/README.md Exporter/file-contract.md Exporter/darling-export.sample.json publish/DarlingExport-linux/
           chmod 755 publish/DarlingExport-linux/darling-export
 
-      - name: Build container image
-        if: github.event_name != 'release' && steps.filter.outputs.darling == 'true'
-        run: docker build -f Darling/Dockerfile -t performancemonitor-darling:pr .
-
       # ── Release-only publishing (mirrors nightly.yml's linux job, versioned instead of :nightly) ──
 
       - name: Get version
-        if: github.event_name == 'release'
         id: version
         shell: bash
         run: |
@@ -1184,7 +1168,6 @@ jobs:
           echo "VERSION=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Package linux artifact + checksum
-        if: github.event_name == 'release'
         shell: bash
         run: |
           set -euo pipefail
@@ -1223,10 +1206,9 @@ jobs:
       # #5804: the tarball and its checksums leave this job as a same-run artifact rather than as release
       # assets. darling-linux-publish uploads them only after the Windows build job, whose release steps
       # assert every published executable is signed, has succeeded, so a failed guard leaves no Linux
-      # asset or :latest image behind. Seven days of retention: the publish job reads it minutes later,
+      # asset or image behind. Seven days of retention: the publish job reads it minutes later,
       # and a "Re-run failed jobs" of a release up to a week later still finds it.
       - name: Hand the linux artifact to the publish job
-        if: github.event_name == 'release'
         uses: actions/upload-artifact@v6
         with:
           name: darling-linux-release
@@ -1235,19 +1217,12 @@ jobs:
           retention-days: 7
 
   # ── Linux release publish (#5804) ─────────────────────────────────────────────────────────────────
-  # Release only. Before #5804 darling-linux published the Linux release in parallel with the Windows
-  # build job, so a release whose Windows signature guard failed ("Assert every published executable
-  # is signed") still shipped the Linux tarball, its checksums and the ghcr :<version> and :latest
-  # images while the Windows zips never uploaded: a half-published release. This job needs BOTH jobs
-  # and starts only when both succeeded, so every blocking check runs before anything is published.
-  # The cost is wall clock: the Linux publish now starts after the Windows build finishes instead of
-  # alongside it. The steps after the download
-  # are the ones darling-linux ran, unchanged; Get version reads the same Directory.Build.props from
-  # the same commit, so steps.version.outputs.VERSION names the version they always did.
+  # It needs both jobs and their success, so every signature guard runs before a Linux file or an image leaves (#5804).
+  # The image gets only its version tag here. `release-public` moves :latest once the release is public.
   darling-linux-publish:
     name: Darling Linux publish
     needs: [build, darling-linux]
-    if: ${{ !cancelled() && github.event_name == 'release' && needs.build.result == 'success' && needs.darling-linux.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.build.result == 'success' && needs.darling-linux.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1290,13 +1265,14 @@ jobs:
           (cd releases && sha256sum -c SHA256SUMS-linux.txt)
 
       - name: Upload linux artifact to the release
-        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload ${{ github.event.release.tag_name }} releases/PerformanceMonitorDarling-linux-x64-*.tar.gz releases/SHA256SUMS-linux.txt releases/PerformanceMonitorDarling-compose-*.tar.gz releases/PerformanceMonitorDarlingExport-*-linux-x64.zip --clobber
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "${TAG}" releases/PerformanceMonitorDarling-linux-x64-*.tar.gz releases/SHA256SUMS-linux.txt releases/PerformanceMonitorDarling-compose-*.tar.gz releases/PerformanceMonitorDarlingExport-*-linux-x64.zip --clobber
 
-      - name: Build and push container image (ghcr, versioned + latest)
-        if: github.event_name == 'release'
+      # A rehearsal tag (-rc.<n>) pushes no image.
+      - name: Build and push container image (ghcr, versioned)
+        if: ${{ !contains(github.ref_name, '-rc.') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -1307,9 +1283,8 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           # #9591: the checkout's own commit, since the image build's context has no .git.
           commit="$(git rev-parse HEAD)"
-          docker build -f Darling/Dockerfile --build-arg SOURCE_COMMIT="${commit}" -t "${image}:${version}" -t "${image}:latest" .
+          docker build -f Darling/Dockerfile --build-arg SOURCE_COMMIT="${commit}" -t "${image}:${version}" .
           docker push "${image}:${version}"
-          docker push "${image}:latest"
 
       # Keyless Sigstore signature on the released image — the same steps the nightly runs (verified
       # end-to-end from a client 2026-08-06: cosign validated the claims, the Rekor log entry, and the
@@ -1323,11 +1298,11 @@ jobs:
       # The v4 action installs cosign v3, which stores the signature as a Sigstore bundle referrer (#7037).
       # Checked: cosign 2.6.5 and 3.0.6 both read that bundle, and cosign 3.1.3 verifies the released image with the command above.
       - name: Install cosign
-        if: github.event_name == 'release'
+        if: ${{ !contains(github.ref_name, '-rc.') }}
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign container image (keyless, Sigstore)
-        if: github.event_name == 'release'
+        if: ${{ !contains(github.ref_name, '-rc.') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1338,10 +1313,62 @@ jobs:
 
       # GitHub-native SLSA provenance for the released tarball: gh attestation verify <file> -R <repo>.
       - name: Attest the linux tarball (GitHub provenance)
-        if: github.event_name == 'release'
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             releases/PerformanceMonitorDarling-linux-x64-*.tar.gz
             releases/PerformanceMonitorDarling-compose-*.tar.gz
 
+      - name: Check that the draft holds every release file
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ./.github/scripts/release-assets-complete.ps1 -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $next = if ($env:TAG -like '*-rc.*') { 'This is a rehearsal. Do not publish it. Delete the draft and the tag.' }
+                  else { "Test the files of the draft, then publish it: ``gh release edit $env:TAG --draft=false``" }
+          "The draft $env:TAG holds every release file.`n`n$next" >> $env:GITHUB_STEP_SUMMARY
+
+  # Publishing the draft starts this job alone. darling-helm-release.yml waits for this run to end green.
+  release-public:
+    name: Release is public
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the release holds every file
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ./.github/scripts/release-assets-complete.ps1 -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      # --prefer-index=false keeps the digest. Without it a new index wraps the image, and the signature names the old digest.
+      - name: Point the latest image at this version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/performancemonitor-darling
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${ACTOR}" --password-stdin
+          docker buildx imagetools create --prefer-index=false --tag "${IMAGE}:latest" "${IMAGE}:${version}"
+          want="$(docker buildx imagetools inspect "${IMAGE}:${version}" --format '{{.Manifest.Digest}}')"
+          got="$(docker buildx imagetools inspect "${IMAGE}:latest" --format '{{.Manifest.Digest}}')"
+          if [ -z "${want}" ] || [ "${want}" != "${got}" ]; then
+            echo "::error::${IMAGE}:latest is '${got}', but ${version} is '${want}'."
+            exit 1
+          fi
