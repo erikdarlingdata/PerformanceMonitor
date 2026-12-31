@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using Xunit;
 using Harness = Darling.Tests.AlertEngineTests.Harness;
@@ -53,7 +54,7 @@ public sealed class AlertSequenceVolumeSpaceTests
     /// One alert a server. A volume that is new, a point worse, or newly Critical since it was last told sends a message, after
     /// the cooldown. The first Critical of an open alert does not wait. The alert ends when no volume that was read is low.
     /// </summary>
-    private sealed class Model(TimeSpan cooldown)
+    private sealed class Model(TimeSpan cooldown, AlertNotificationMode mode)
     {
         private Dictionary<int, Level> _told = [];
         private bool _open, _reached, _restarted;
@@ -63,7 +64,9 @@ public sealed class AlertSequenceVolumeSpaceTests
         /// <summary>An alert ended since the start, so the history is not asked any more whether an alert reached anyone.</summary>
         public bool Cleared { get; set; }
 
-        private (DateTime At, int Tier, Dictionary<int, Level> Volumes)? _row;    /* the newest alert row of the open alert */
+        private (DateTime At, int Tier, Dictionary<int, Level> Volumes, List<int> All)? _row;    /* the newest alert row of the open alert */
+
+        private static readonly Level s_unknown = new(double.NaN, double.NaN);
 
         private static int Grade(World w, Level v) =>
             (w.Limits.CriticalPercent > 0 && v.Percent <= w.Limits.CriticalPercent) || (w.Limits.CriticalGb > 0 && v.Gb <= w.Limits.CriticalGb) ? 2 : 1;
@@ -84,7 +87,7 @@ public sealed class AlertSequenceVolumeSpaceTests
             }
             else if (_restarted)
             {
-                Resume(low);
+                Resume(low, rows);
             }
 
             if (low.Count == 0)
@@ -94,14 +97,16 @@ public sealed class AlertSequenceVolumeSpaceTests
                 Cleared |= _open;
                 /* The docs do not name a volume that is not read any more: it does not keep the alert open. */
                 var clears = _open && _reached;
+                var unread = _told.Keys.Any(v => !rows.ContainsKey(v));
                 /* Not documented: an alert that was only muted and ended in a silence leaves its row open. */
                 _row = _open && (_reached || !w.Suppressed) ? null : _row;
                 (_open, _reached, _tier, _told) = (false, false, 0, []);
-                return clears ? "clear" : null;
+                return !clears ? null : unread ? "clear, not read" : "clear";
             }
 
             _open = true;
-            _told = _told.Where(t => low.ContainsKey(t.Key) || !rows.ContainsKey(t.Key)).ToDictionary();
+            _told = _told.Where(t => low.ContainsKey(t.Key) || !rows.ContainsKey(t.Key))
+                .ToDictionary(t => t.Key, t => t.Value == s_unknown && low.TryGetValue(t.Key, out var read) ? read : t.Value);
             var tier = low.Values.Max(v => Grade(w, v));
             var rise = _tier > 0 && tier > _tier;
             /* A told level is graded with the limits of today, so a limit change alone is no news for a second volume. */
@@ -126,15 +131,16 @@ public sealed class AlertSequenceVolumeSpaceTests
             _reached |= w.SendResult == "told";
             _tier = Math.Max(_tier, tier);
             _told = low.Concat(_told.Where(t => !low.ContainsKey(t.Key))).ToDictionary();
-            _row = (w.Now, tier, low);
+            _row = (w.Now, tier, mode == AlertNotificationMode.PerEvent ? [] : low, _told.Keys.ToList());
             return $"{w.SendResult} {tier}";
         }
 
         public void Restart() => (_restarted, _failures, _nextUtc, Cleared) = (true, 0, default, false);
 
-        /* Not documented: after a restart the newest alert row is all that is known. It holds whole percents, tenths of a
-           GB and only the volumes that were low then, and the cooldown goes on when it names every low volume. */
-        private void Resume(Dictionary<int, Level> low)
+        /* Not documented: after a restart the newest alert row is all that is known. It names every volume of the alert, with
+           whole percents and tenths of a GB for those that its card lists. The others (all of them in Per-event mode) count as
+           told at the first level that is read. The cooldown goes on when it names every low volume. */
+        private void Resume(Dictionary<int, Level> low, Dictionary<int, Level> rows)
         {
             (_restarted, _open, _tier, _told) = (false, _row is not null, 0, []);
             if (_row is not { } row)
@@ -142,17 +148,18 @@ public sealed class AlertSequenceVolumeSpaceTests
                 return;
             }
 
-            foreach (var (volume, now) in low.Where(v => row.Volumes.ContainsKey(v.Key)))
+            _told = row.All.ToDictionary(v => v, _ => s_unknown);
+            foreach (var (volume, level) in row.Volumes)
             {
-                var percent = Math.Round(row.Volumes[volume].Percent);
-                var gb = Math.Round(row.Volumes[volume].Gb, 1, MidpointRounding.AwayFromZero);
-                _told[volume] = new Level(
-                    Math.Abs(percent - now.Percent) > 0.5 ? percent : now.Percent,
-                    Math.Abs(gb - now.Gb) > 0.05 ? gb : now.Gb);
+                var percent = Math.Round(level.Percent);
+                var gb = Math.Round(level.Gb, 1, MidpointRounding.AwayFromZero);
+                _told[volume] = low.TryGetValue(volume, out var now)
+                    ? new Level(Math.Abs(percent - now.Percent) > 0.5 ? percent : now.Percent, Math.Abs(gb - now.Gb) > 0.05 ? gb : now.Gb)
+                    : new Level(percent, gb);
             }
 
-            _tier = _told.Count > 0 ? row.Tier : 0;
-            _nextUtc = _told.Count > 0 && _told.Count == low.Count ? row.At + cooldown : default;
+            _tier = _told.Keys.Any(v => low.ContainsKey(v) || !rows.ContainsKey(v)) ? row.Tier : 0;
+            _nextUtc = low.Count > 0 && low.Keys.All(row.All.Contains) ? row.At + cooldown : default;
         }
     }
 
@@ -188,7 +195,7 @@ public sealed class AlertSequenceVolumeSpaceTests
     }
 
     /// <summary>Runs both and returns the first difference, or null.</summary>
-    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes)
+    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes, AlertNotificationMode mode)
     {
         var h = new Harness();
         var w = new World { Now = h.Now };
@@ -198,11 +205,11 @@ public sealed class AlertSequenceVolumeSpaceTests
         h.Deliverer.Report = o => w.Failing && !o.Muted && o.Hold is null ? Failed : null;
 
         /* The rows of the alert history: a muted alert has one, an alert that reached nobody has none here. */
-        var fires = new List<(DateTime At, bool Muted, AlertOutcome Outcome)>();
+        var fires = new List<(DateTime At, bool Muted, AlertOutcome Outcome, AlertContext Context)>();
         var clears = new List<DateTime>();
         h.OpenFireReader = (q, _) => w.HistoryFails ? throw new InvalidOperationException("history is down") : Task.FromResult(new AlertHistoryStanding(
             fires.Where(f => f.At < q.UntilUtc && (!f.Muted || (q.CountMuted && !q.OnlyReached))).Reverse()
-                .Select(f => new AlertHistoryFire(f.At, f.Outcome.NumericCurrentValue ?? 0, AlertContextSerializer.Serialize(f.Outcome.Context!))).ToList(),
+                .Select(f => new AlertHistoryFire(f.At, f.Outcome.NumericCurrentValue ?? 0, AlertContextSerializer.Serialize(f.Context))).ToList(),
             clears.Where(c => c < q.UntilUtc).Reverse().Select(c => new AlertHistoryClear(c, null, null)).ToList()));
         h.EscalationSeedReader = (q, _) =>
         {
@@ -212,9 +219,9 @@ public sealed class AlertSequenceVolumeSpaceTests
                 : (AlertSeverityLevel?)(last.Outcome.Severity ?? AlertSeverityLevel.Warning));
         };
 
-        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes));
+        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes), mode);
         var engine = h.Build();
-        DateTime? owed = null;
+        (string Clear, DateTime Ended)? owed = null;
         for (var i = 0; i < steps.Count; i++)
         {
             var (what, arg) = steps[i];
@@ -270,7 +277,7 @@ public sealed class AlertSequenceVolumeSpaceTests
                 clears.Add(w.Now);
                 if (!clear.ReachedNobody)
                 {
-                    got.Add("clear");
+                    got.Add(clear.NotRechecked ? "clear, not read" : "clear");
                 }
             }
 
@@ -280,8 +287,11 @@ public sealed class AlertSequenceVolumeSpaceTests
                 got.Add($"{result} {(o.Severity == AlertSeverityLevel.Critical ? 2 : 1)}");
                 if (result != "failed")
                 {
-                    /* A row after the clear of the same pass, as in the stores. */
-                    fires.Add((w.Now.AddMilliseconds(1), o.Muted, o));
+                    /* A row after the clear of the same pass, as in the stores. Per-event mode writes one a message. */
+                    var contexts = PerEventNotification.Splits(mode, o.Context)
+                        ? PerEventNotification.Split(o.Context, AlertDefaults.PerEventMax).ConvertAll(m => m.Context)
+                        : [o.Context!];
+                    fires.AddRange(contexts.Select(c => (w.Now.AddMilliseconds(1), o.Muted, o, c)));
                 }
             }
 
@@ -291,14 +301,14 @@ public sealed class AlertSequenceVolumeSpaceTests
             if (w.Suppressed)
             {
                 /* The clear waits for the end of the silence. */
-                owed = expected == "clear" ? owed ?? w.Now : owed;
+                owed = expected?.StartsWith("clear", StringComparison.Ordinal) == true ? owed ?? (expected, w.Now) : owed;
                 expected = null;
             }
-            else if (owed is { } ended)
+            else if (owed is { } held)
             {
-                expected = expected is null ? "clear" : $"clear+{expected}";
+                expected = expected is null ? held.Clear : $"{held.Clear}+{expected}";
                 owed = null;
-                var endedAt = $"ended at {ended:yyyy-MM-dd HH:mm} UTC";
+                var endedAt = $"ended at {held.Ended:yyyy-MM-dd HH:mm} UTC";
                 if (!h.Resolutions.Skip(resolutions).Any(r => r.Message.Contains(endedAt, StringComparison.Ordinal)))
                 {
                     return $"step {i} ({steps[i]}): no clear says {endedAt}";
@@ -321,7 +331,10 @@ public sealed class AlertSequenceVolumeSpaceTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
-    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown)
+    private static async Task<string?> RunInBothModesAsync(string steps) =>
+        await RunAsync(Parse(steps), 5, AlertNotificationMode.Summary) ?? await RunAsync(Parse(steps), 5, AlertNotificationMode.PerEvent);
+
+    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown, AlertNotificationMode mode)
     {
         for (var size = steps.Count / 2; size > 0;)
         {
@@ -329,7 +342,7 @@ public sealed class AlertSequenceVolumeSpaceTests
             for (var at = 0; at + size <= steps.Count; at++)
             {
                 var shorter = steps.Take(at).Concat(steps.Skip(at + size)).ToList();
-                if (await RunAsync(shorter, cooldown) is not null)
+                if (await RunAsync(shorter, cooldown, mode) is not null)
                 {
                     (steps, cut) = (shorter, true);
                     at--;
@@ -339,20 +352,22 @@ public sealed class AlertSequenceVolumeSpaceTests
             size = cut ? Math.Min(size, steps.Count) : size / 2;
         }
 
-        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldown)}";
+        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldown, mode)}";
     }
 
-    [Fact]
-    public async Task TheEngineAgreesWithTheRules_OverLongSequences()
+    [Theory]
+    [InlineData(AlertNotificationMode.Summary)]
+    [InlineData(AlertNotificationMode.PerEvent)]
+    public async Task TheEngineAgreesWithTheRules_OverLongSequences(AlertNotificationMode mode)
     {
         var differences = new List<string>();
         for (var seed = FirstSeed; seed < FirstSeed + Sequences && differences.Count < 12; seed++)
         {
             var steps = Generate(seed);
             var cooldown = seed % 2 == 0 ? 5 : 30;
-            if (await RunAsync(steps, cooldown) is not null)
+            if (await RunAsync(steps, cooldown, mode) is not null)
             {
-                differences.Add($"seed {seed}, {await ShrinkAsync(steps, cooldown)}");
+                differences.Add($"seed {seed}, {await ShrinkAsync(steps, cooldown, mode)}");
             }
         }
 
@@ -366,18 +381,19 @@ public sealed class AlertSequenceVolumeSpaceTests
     [InlineData("volume:1 restart:1 healthy")]
     [InlineData("volume:1 suppress restart:1 healthy suppress pass:1 pass:1")]
     [InlineData("volume:1 restart:1 norows pass:1")]
-    public async Task AnAlertThatEndsOverARestart_ClearsOnce(string steps) => Assert.Null(await RunAsync(Parse(steps), 5));
+    [InlineData("volume:1 pass:6 volume:11 volume:9 restart:0 volume:10 pass:1")]
+    public async Task AnAlertThatEndsOverARestart_ClearsOnce(string steps) => Assert.Null(await RunInBothModesAsync(steps));
 
     [Theory]
     [InlineData("volume:1 suppress healthy restart:1 volume:1 suppress pass:6")]
     [InlineData("volume:1 suppress healthy suppress restart:1 volume:1 pass:6")]
     public async Task AnAlertThatEndedWhileTheServerWasSilenced_DoesNotSwallowTheNextOneAfterARestart(string steps) =>
-        Assert.Null(await RunAsync(Parse(steps), 5));
+        Assert.Null(await RunInBothModesAsync(steps));
 
     /* E: is told at 5% of 45 GB, which is 2.25 GB, and is at 1.89 GB at the first check after the restart. */
     [Fact]
     public async Task AVolumeThatTurnsCriticalByGbOverARestart_IsTold() =>
-        Assert.Null(await RunAsync(Parse("volume:23 pass:6 volume:12 pass:6 restart:1 volume:13 pass:6"), 5));
+        Assert.Null(await RunAsync(Parse("volume:23 pass:6 volume:12 pass:6 restart:1 volume:13 pass:6"), 5, AlertNotificationMode.Summary));
 
     /* 4.6% of 42 GB is 1.93 GB, which is Critical. The heading's 5% would be 2.10 GB, which is not. */
     [Fact]
@@ -428,12 +444,12 @@ public sealed class AlertSequenceVolumeSpaceTests
 
     [Fact]
     public async Task AnAlertThatEndsOverARestart_ClearsAfterAFailedHistoryRead() =>
-        Assert.Null(await RunAsync(Parse("volume:1 restart:1 historyfails healthy pass:1 pass:1"), 5));
+        Assert.Null(await RunInBothModesAsync("volume:1 restart:1 historyfails healthy pass:1 pass:1"));
 
     /* E: at 4.2% is under 2 GB while D: at 2% or F: at 3.4% has the lowest percent. */
     [Theory]
     [InlineData("volume:22 volume:13")]
     [InlineData("volume:3 pass:6 volume:22 pass:6 volume:23 pass:6")]
     public async Task AVolumeThatTurnsCritical_IsTold_WhateverTheOtherVolumesAre(string steps) =>
-        Assert.Null(await RunAsync(Parse(steps), 5));
+        Assert.Null(await RunInBothModesAsync(steps));
 }

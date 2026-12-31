@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using Xunit;
 using Harness = Darling.Tests.AlertEngineTests.Harness;
@@ -76,7 +77,7 @@ public sealed class AlertSequenceVersionStoreTests
     /// One alert a server. A database that is new, or 5 points worse than it was last told, sends a message after the cooldown. The
     /// alert ends when each of its databases was read below the limit, or after the wait for those that no run reads.
     /// </summary>
-    private sealed class Model(TimeSpan cooldown, TimeSpan wait)
+    private sealed class Model(TimeSpan cooldown, TimeSpan wait, AlertNotificationMode mode)
     {
         private Dictionary<int, double> _told = [];
         /* The databases of the open alert. One from before a restart has no size to judge by a new limit. */
@@ -127,6 +128,11 @@ public sealed class AlertSequenceVersionStoreTests
             }
 
             _open = true;
+            foreach (var (database, level) in low.Where(l => _told.TryGetValue(l.Key, out var told) && double.IsNaN(told)))
+            {
+                _told[database] = level.Percent;
+            }
+
             if (w.Suppressed || w.Now < _nextUtc
                 || !low.Any(d => !_told.TryGetValue(d.Key, out var told) || d.Value.Percent >= told + 5))
             {
@@ -150,14 +156,15 @@ public sealed class AlertSequenceVersionStoreTests
                 _told[database] = level.Percent;
             }
 
-            _row = (w.Now, low, _databases.Keys.ToList());
+            _row = (w.Now, mode == AlertNotificationMode.PerEvent ? [] : low, _databases.Keys.ToList());
             return w.SendResult;
         }
 
         public void Restart() => (_restarted, _failures, _nextUtc) = (true, 0, default);
 
         /* Not documented: after a restart the newest alert row is all that is known. It names every
-           database of the alert, with whole percents for those that were over then, and the cooldown goes on when it names every database that is over now. */
+           database of the alert, with whole percents for those that its card lists. The others (all of them in Per-event mode)
+           count as told at the first level that is read. The cooldown goes on when it names every database that is over now. */
         private void Resume(Dictionary<int, Level> low)
         {
             (_restarted, _open, _told, _databases) = (false, _row is not null, [], []);
@@ -167,13 +174,14 @@ public sealed class AlertSequenceVersionStoreTests
             }
 
             _databases = row.All.ToDictionary(d => d, _ => (row.At, (DateTime?)null, (Level?)null));
+            _told = row.All.ToDictionary(d => d, _ => double.NaN);
             foreach (var (database, level) in row.Databases)
             {
                 var shown = Math.Round(level.Percent);
                 _told[database] = low.TryGetValue(database, out var now) && Math.Abs(shown - now.Percent) <= 0.5 ? now.Percent : shown;
             }
 
-            _nextUtc = low.Count > 0 && low.Keys.All(row.Databases.ContainsKey) ? row.At + cooldown : default;
+            _nextUtc = low.Count > 0 && low.Keys.All(row.All.Contains) ? row.At + cooldown : default;
         }
     }
 
@@ -209,7 +217,7 @@ public sealed class AlertSequenceVersionStoreTests
 
     /// <summary>Runs both and returns the first difference, or null. A restart comes with no run yet (0), with a run (1), with a
     /// failed read (2) or with a failed read of the alert history (3).</summary>
-    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes)
+    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes, AlertNotificationMode mode)
     {
         var h = new Harness();
         var w = new World { Now = h.Now };
@@ -222,17 +230,17 @@ public sealed class AlertSequenceVersionStoreTests
             w.NewestRun is null ? null : Enumerable.Range(0, s_databases.Length).ToDictionary(d => s_databases[d].Name, d => w.ReadAt[d]));
 
         /* The rows of the alert history: a muted alert has one, an alert that reached nobody has none here. */
-        var fires = new List<(DateTime At, bool Muted, AlertOutcome Outcome)>();
+        var fires = new List<(DateTime At, bool Muted, AlertOutcome Outcome, AlertContext Context)>();
         var clears = new List<DateTime>();
         var historyFails = false;
         h.OpenFireReader = (q, _) => historyFails
             ? Task.FromException<AlertHistoryStanding>(new TimeoutException("the history read timed out"))
             : Task.FromResult(new AlertHistoryStanding(
                 fires.Where(f => f.At < q.UntilUtc && (!f.Muted || (q.CountMuted && !q.OnlyReached))).Reverse()
-                    .Select(f => new AlertHistoryFire(f.At, f.Outcome.NumericCurrentValue ?? 0, AlertContextSerializer.Serialize(f.Outcome.Context!))).ToList(),
+                    .Select(f => new AlertHistoryFire(f.At, f.Outcome.NumericCurrentValue ?? 0, AlertContextSerializer.Serialize(f.Context))).ToList(),
                 clears.Where(c => c < q.UntilUtc).Reverse().Select(c => new AlertHistoryClear(c, null, null)).ToList()));
 
-        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes), TimeSpan.FromMinutes(Math.Max(30, 2 * intervalMinutes)));
+        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes), TimeSpan.FromMinutes(Math.Max(30, 2 * intervalMinutes)), mode);
         var engine = h.Build();
         w.Collect(empty: false);
         (string Clear, DateTime Ended)? owed = null;
@@ -303,8 +311,11 @@ public sealed class AlertSequenceVersionStoreTests
                 got.Add(result);
                 if (result != "failed")
                 {
-                    /* A row after the clear of the same pass, as in the stores. */
-                    fires.Add((w.Now.AddMilliseconds(1), o.Muted, o));
+                    /* A row after the clear of the same pass, as in the stores. Per-event mode writes one a message. */
+                    var contexts = PerEventNotification.Splits(mode, o.Context)
+                        ? PerEventNotification.Split(o.Context, AlertDefaults.PerEventMax).ConvertAll(m => m.Context)
+                        : [o.Context!];
+                    fires.AddRange(contexts.Select(c => (w.Now.AddMilliseconds(1), o.Muted, o, c)));
                 }
             }
 
@@ -342,7 +353,10 @@ public sealed class AlertSequenceVersionStoreTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
-    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown)
+    private static async Task<string?> RunInBothModesAsync(string steps) =>
+        await RunAsync(Parse(steps), 5, AlertNotificationMode.Summary) ?? await RunAsync(Parse(steps), 5, AlertNotificationMode.PerEvent);
+
+    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown, AlertNotificationMode mode)
     {
         for (var size = steps.Count / 2; size > 0;)
         {
@@ -350,7 +364,7 @@ public sealed class AlertSequenceVersionStoreTests
             for (var at = 0; at + size <= steps.Count; at++)
             {
                 var shorter = steps.Take(at).Concat(steps.Skip(at + size)).ToList();
-                if (await RunAsync(shorter, cooldown) is not null)
+                if (await RunAsync(shorter, cooldown, mode) is not null)
                 {
                     (steps, cut) = (shorter, true);
                     at--;
@@ -360,20 +374,22 @@ public sealed class AlertSequenceVersionStoreTests
             size = cut ? Math.Min(size, steps.Count) : size / 2;
         }
 
-        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldown)}";
+        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldown, mode)}";
     }
 
-    [Fact]
-    public async Task TheEngineAgreesWithTheRules_OverLongSequences()
+    [Theory]
+    [InlineData(AlertNotificationMode.Summary)]
+    [InlineData(AlertNotificationMode.PerEvent)]
+    public async Task TheEngineAgreesWithTheRules_OverLongSequences(AlertNotificationMode mode)
     {
         var differences = new List<string>();
         for (var seed = FirstSeed; seed < FirstSeed + Sequences && differences.Count < 12; seed++)
         {
             var steps = Generate(seed);
             var cooldown = seed % 2 == 0 ? 5 : 30;
-            if (await RunAsync(steps, cooldown) is not null)
+            if (await RunAsync(steps, cooldown, mode) is not null)
             {
-                differences.Add($"seed {seed}, {await ShrinkAsync(steps, cooldown)}");
+                differences.Add($"seed {seed}, {await ShrinkAsync(steps, cooldown, mode)}");
             }
         }
 
@@ -393,12 +409,13 @@ public sealed class AlertSequenceVersionStoreTests
     [InlineData("database:3 database:8 restart:0 pass:1 pass:120 pass:120")]
     [InlineData("others:5 database:1 others:0 database:8 restart:1 pass:1 pass:31")]
     [InlineData("others:5 database:1 others:0 database:8 restart:1 database:1 pass:6 healthy")]
-    public async Task AnAlertThatEndsOverARestart_ClearsOnce(string steps) => Assert.Null(await RunAsync(Parse(steps), 5));
+    [InlineData("database:3 database:8 pass:6 database:13 restart:1 database:18 database:3 pass:6")]
+    public async Task AnAlertThatEndsOverARestart_ClearsOnce(string steps) => Assert.Null(await RunInBothModesAsync(steps));
 
     [Theory]
     [InlineData("database:3 database:13 database:18 database:0 pass:6 database:3")]
     [InlineData("database:3 suppress healthy restart:2 database:3 suppress pass:6")]
     [InlineData("database:3 suppress healthy suppress restart:2 database:3 pass:6")]
     [InlineData("others:1 pass:1 restart:2 database:1 pass:6")]
-    public async Task ADatabaseThatIsNotInTheAlert_IsTold(string steps) => Assert.Null(await RunAsync(Parse(steps), 5));
+    public async Task ADatabaseThatIsNotInTheAlert_IsTold(string steps) => Assert.Null(await RunInBothModesAsync(steps));
 }
