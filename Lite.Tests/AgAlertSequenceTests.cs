@@ -78,7 +78,7 @@ public sealed class AgAlertSequenceTests
         AgAlertSequenceModel.AssertAgreesAsync(replicas, w => new App(w));
 
     [Theory]
-    [InlineData(false, "NODE2:Lln NODE2:Lls restart NODE2:Lln")]
+    [InlineData(false, "NODE2:Lln NODE2:Lls NODE2:gone restart NODE2:Lln")]
     [InlineData(true, "NODE2:SC NODE2:SD refire:30 silence restart silence NODE2:SC")]
     [InlineData(false, "NODE2:Hln refire:30 silence pass:30 refire:0 silence pass:1")]
     public async Task AnAlertEndsOnce_AndIsNotRepeated_OverARestartOrASilence(bool replicas, string steps) =>
