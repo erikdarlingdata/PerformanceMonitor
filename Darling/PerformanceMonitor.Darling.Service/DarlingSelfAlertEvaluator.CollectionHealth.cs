@@ -333,12 +333,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
 
             var standing = CaptureDownAfterLook(before, missing, ensure);
-            _standingCaptureDown[key] = standing;
-            if (before?.Names is { } alerted && standing.Names is { } current && !alerted.Intersect(current).Any())
+            /* Until a send names the captures, those tracked before this look stand in for the announced ones. */
+            var stillAnnounced = standing.Names is { } current ? (before?.Announced ?? before?.Names)?.Intersect(current).ToArray() : null;
+            if (stillAnnounced is { Length: 0 })
             {
                 /* #14374: every capture the alert named is settled, so the captures down now are a new outage with its own alert. */
                 EndStateAlert(_lastCaptureDownAlert, key, CaptureDownMetric, key);
+                standing = CaptureDownAfterLook(null, missing, ensure);
             }
+
+            _standingCaptureDown[key] = standing;
 
             /* #5493: a state alert, the same policy as "Collection Stopped" (#5489): one alert on entry, a repeat
                only per connection_refire_minutes, a send again only for an alert no channel took (#4795). */
@@ -346,6 +350,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
             {
                 _lastCaptureDownAlert[key] = now;
+                var announced = standing.Names is null ? null : missing.Union(stillAnnounced ?? Array.Empty<string>()).ToList();
                 var delivery = await FireAsync(
                     key, serverName, CaptureDownMetric, list, "session running",
                     detail: StateRepeatNote(decision, refire) + $"The {list} Extended Events {(missing.Count == 1 ? "session is" : "sessions are")} missing. " +
@@ -355,14 +360,17 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     /* Which capture is missing ("Blocking and Deadlock") against "session running". */
                     numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                     cancellationToken,
-                    context: standing.Names is null ? null : new AlertContext { StandingFor = standing.Names.ToList() });
+                    context: announced is null ? null : new AlertContext { StandingFor = announced });
                 /* #4795: the server was forgotten while this was sending; Forget cleared the stamp and the retry. */
                 if (IsStaleSweep(serverId, sweepGeneration))
                 {
                     return;
                 }
 
-                NoteStateSend(CaptureDownMetric, key, delivery);
+                if (!NoteStateSend(CaptureDownMetric, key, delivery))
+                {
+                    _standingCaptureDown[key] = standing with { Announced = announced };
+                }
             }
         }
         else if (awaitingRead.Count > 0)
@@ -466,14 +474,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// The captures a standing Capture Down is about. <paramref name="Names"/> is null when its history row stores none.
     /// <paramref name="Unproven"/> holds those known only from that row, which this process has not found down itself.
+    /// <paramref name="Announced"/> holds those a sent alert named. It is null until one did.
     /// </summary>
-    private sealed record StandingCaptureDown(IReadOnlyList<string>? Names, IReadOnlyList<string> Unproven);
+    private sealed record StandingCaptureDown(
+        IReadOnlyList<string>? Names, IReadOnlyList<string> Unproven, IReadOnlyList<string>? Announced);
 
     /// <summary>#14374: the standing alert that the open history row <paramref name="fire"/> describes.</summary>
     private static StandingCaptureDown CaptureDownFromBeforeRestart(AlertHistoryFire fire)
     {
         var names = AlertContextSerializer.TryReadStandingFor(fire.ContextJson) is { Count: > 0 } stored ? stored : null;
-        return new StandingCaptureDown(names, names ?? AllCaptures);
+        return new StandingCaptureDown(names, names ?? AllCaptures, names);
     }
 
     /// <summary>
@@ -485,13 +495,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
     {
         if (before is null)
         {
-            return new StandingCaptureDown(missing, Array.Empty<string>());
+            return new StandingCaptureDown(missing, Array.Empty<string>(), null);
         }
 
         var waiting = (before.Names ?? AllCaptures).Except(missing).Where(capture => !IsCaptureProven(capture, ensure)).ToArray();
         return new StandingCaptureDown(
             before.Names is null && waiting.Length > 0 ? null : missing.Concat(waiting).ToArray(),
-            before.Unproven.Intersect(waiting).ToArray());
+            before.Unproven.Intersect(waiting).ToArray(),
+            before.Announced);
     }
 
     /// <summary>
