@@ -379,6 +379,23 @@ public static partial class CustomViewValidation
         public static DefinitionValidation Fail(string error) => new(false, error);
     }
 
+    /// <summary>Parses JSON and refuses an object that has the same key twice, at any depth: <paramref name="repeatedKey"/> is then true and
+    /// the node null. Text that is not JSON throws <see cref="JsonException"/>. A plain parse accepts the repeat and throws only when the object is read.</summary>
+    public static JsonNode? ParseUniqueKeys(string json, out bool repeatedKey)
+    {
+        repeatedKey = false;
+        try
+        {
+            return JsonNode.Parse(json, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false });
+        }
+        catch (JsonException)
+        {
+            _ = JsonNode.Parse(json);
+            repeatedKey = true;
+            return null;
+        }
+    }
+
     /// <summary>
     /// Structural validation of a stored view definition, run by the POST/PUT routes before any write (400 on failure). After the
     /// size, JSON and object checks, <c>"kind":"notebook"</c> goes to <see cref="ValidateNotebookDefinition"/>, else it is a
@@ -405,13 +422,19 @@ public static partial class CustomViewValidation
         }
 
         JsonNode? root;
+        bool repeatedKey;
         try
         {
-            root = JsonNode.Parse(definitionJson);
+            root = ParseUniqueKeys(definitionJson, out repeatedKey);
         }
         catch (JsonException)
         {
             return DefinitionValidation.Fail("definition is not valid JSON.");
+        }
+
+        if (repeatedKey)
+        {
+            return DefinitionValidation.Fail("definition has the same key twice in one object. Keep one of them.");
         }
 
         if (root is not JsonObject rootObject)
