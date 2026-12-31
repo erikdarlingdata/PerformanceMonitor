@@ -35,12 +35,13 @@ LIMIT 1";
     /// statement of a reused id are left out (#14224), and rows with a plan sort first because most rows hold none (#1556).
     /// </summary>
     /* The filter tests the resolved text: a row holds no text of its own when query_store_text has it (#2150). The inline plan
-       answers only for a plan_id that the map does not have (#5257). */
+       answers only for a plan_id that the map does not have (#5257). OFFSET 0 keeps the plan lookup per row: PostgreSQL expects far
+       more rows of one id than there are, and a plain join then hashes every plan of the database. */
     public static readonly string QueryStoreResolveSql = $@"
 SELECT r.query_text,
-       CASE WHEN m.plan_id IS NULL THEN r.query_plan_text ELSE d.query_plan_xml END AS query_plan_text,
+       CASE WHEN m.plan_id IS NULL THEN r.query_plan_text ELSE m.query_plan_xml END AS query_plan_text,
        NULL::text AS transaction_isolation_level,
-       d.query_plan_gz
+       m.query_plan_gz
 FROM
 (
     SELECT
@@ -58,12 +59,17 @@ FROM
     AND   s.query_id = $3
     AND   {QueryStoreTextStore.OfThisStatement("x", "s.last_execution_time", "s.query_hash")}
 ) AS r
-LEFT JOIN collect.query_store_plan_map AS m
-  ON  m.server_id = $1
-  AND m.database_name = $2
-  AND m.plan_id = r.plan_id
-{PayloadDimensions.RoutedPlanContentLateral("ds", "m.digest", "d")}
+LEFT JOIN LATERAL
+(
+    SELECT pm.plan_id, c.query_plan_xml, c.query_plan_gz
+    FROM collect.query_store_plan_map AS pm{PayloadDimensions.RoutedPlanContentLateral("ds", "pm.digest", "c")}
+    WHERE pm.server_id = $1
+    AND   pm.database_name = $2
+    AND   pm.plan_id = r.plan_id
+    LIMIT 1
+    OFFSET 0
+) AS m ON true
 WHERE r.query_text IS NOT NULL
-ORDER BY ((m.plan_id IS NULL AND r.query_plan_text IS NOT NULL) OR d.query_plan_xml IS NOT NULL OR d.query_plan_gz IS NOT NULL) DESC, r.collection_time DESC
+ORDER BY ((m.plan_id IS NULL AND r.query_plan_text IS NOT NULL) OR m.query_plan_xml IS NOT NULL OR m.query_plan_gz IS NOT NULL) DESC, r.collection_time DESC
 LIMIT 1";
 }
