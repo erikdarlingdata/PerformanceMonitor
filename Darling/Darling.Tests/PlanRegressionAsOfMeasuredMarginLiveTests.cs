@@ -203,7 +203,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
             DateTime.SpecifyKind(rig.Day.AddHours(22).AddMinutes(5), DateTimeKind.Unspecified), context, ct);
 
         /* The costly plan: the interval from 11:00 to 12:00 on the end's day. Its first snapshot is collected at 11:30, before the end, and its
-           second at 12:10, after it. Its first execution (11:05) is inside the four hours ten minutes before the end, so the late set holds it. */
+           second at 12:10, after it. Its first execution (11:05) is inside the four hours fifteen minutes before the end, so the late set holds it. */
         var costlyFirst = end.Date.AddHours(11).AddMinutes(5);
         var costlyInterval = ++intervalId;
         await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance,

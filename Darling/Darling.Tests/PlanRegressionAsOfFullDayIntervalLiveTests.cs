@@ -151,7 +151,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
            collected at midnight after the day, 24 hours 30 minutes before the end, which is inside the late set's probe (a day and an hour
            before the end). Snapshot 2 is collected at 01:00 two days after the day, after the end (a collector catching up), so the
            interval table keeps snapshot 2 and only raw holds the value the end asks for. Its first execution (22:00) is after
-           collection_time - PurgeEdgeMargin of snapshot 2 (21:50), as every stored row's is, and inside the margin before the end (21:20). */
+           collection_time - PurgeEdgeMargin of snapshot 2 (21:45), as every stored row's is, and inside the margin before the end (21:15). */
         var first = rig.Day.AddHours(22);
         var fullDay = ++intervalId;
         await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance,

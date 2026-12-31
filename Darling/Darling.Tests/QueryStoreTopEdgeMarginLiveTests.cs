@@ -114,7 +114,7 @@ public sealed class QueryStoreTopEdgeMarginLiveTests
         Assert.Equal(await RunAsync(connection, wide, UnreportedDatabase, ct), guardedRows);
 
         /* A non-positive length counts only for a database that has wide rows. Server 7: hourly database "a" with a 60-minute
-           health row, plus a tempdb-style health row of length 0 with no wide rows: the 4-hour-10-minute margin, not the full one. Server 8:
+           health row, plus a tempdb-style health row of length 0 with no wide rows: the 4-hour-15-minute margin, not the full one. Server 8:
            the same, but the zero-length database "b" owns wide rows, so its length is unknown and the read keeps the full margin. */
         Assert.Equal(TimeSpan.FromMinutes(255),
             await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, ZeroLengthWithoutWideRows, WindowStart, WindowEnd, 60, ct));

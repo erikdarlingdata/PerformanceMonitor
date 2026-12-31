@@ -91,7 +91,7 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
     /// <param name="fullDayInterval">#11358: puts the end at 00:30 of a day two days back (from the one clock read), where a day that closes 24 hours
     /// before it is still inside <see cref="PlanRegressionDaily.AsOfWholeMargin"/>, and seeds a full-day interval collected twice around it.</param>
     /// <param name="asOfTimeOfDay">#11358: puts the end at this time of day, two days back, so the day before it closes that long before the end.</param>
-    /// <param name="measuredInterval">#11358: stores the server's own interval length (60 minutes), so the read measures an edge margin of four hours ten minutes
+    /// <param name="measuredInterval">#11358: stores the server's own interval length (60 minutes), so the read measures an edge margin of four hours fifteen minutes
     /// and not the full 27 hours 15 minutes.</param>
     /// <param name="blockAligned">#11220: starts the window at the block start (<see cref="PlanRegressionBlock.BlockStart"/>) of the day seven days back, so
     /// that day lies seven to ten days back, inside the builder's 14 days, and ends the read six days and four hours later. The baseline arm then holds the whole block that
@@ -171,8 +171,8 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var rows = new List<QueryStoreCollector.Row>();
         /* #11620: the first row starts 20 days back. A block-aligned rig's baseline starts as far back as 17 days (its window start is up to ten days
            back, its baseline seven more), and the read takes the baseline's built days only when the earliest first execution in the table lies
-           QueryStoreIntervalWide.PurgeEdgeMargin (27 hours 15 minutes) before that start, at 20:50 on the day 19 days back. A first row at 19 days plus
-           the clock's time of day has its first execution 2 hours 10 minutes after that time of day, so from 18:41 UTC on a day whose window start is ten
+           QueryStoreIntervalWide.PurgeEdgeMargin (27 hours 15 minutes) before that start, at 20:45 on the day 19 days back. A first row at 19 days plus
+           the clock's time of day has its first execution 2 hours 10 minutes after that time of day, so from 18:36 UTC on a day whose window start is ten
            days back it fell inside the margin: the read took no baseline block and the tests found none. The grid is the same six hour grid as before. */
         for (var t = rig.Now.AddDays(-20).AddHours(3); t < rig.Now.AddHours(-1); t = t.AddHours(6))
         {
@@ -230,7 +230,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
             /* #11358: one full-day interval (it starts at the day's midnight) whose executions end on rig.FullDay at 23:50. Its snapshot 1 is
                collected at 23:00, before the end. Its snapshot 2 is collected at 01:00 two days later, after the end (a collector catching up),
                so the table keeps snapshot 2 and only raw holds the value the end asks for. Its first execution (22:00) is after
-               collection_time - PurgeEdgeMargin of snapshot 2 (21:50), as every stored row's is, and inside the margin before the end (21:20). */
+               collection_time - PurgeEdgeMargin of snapshot 2 (21:45), as every stored row's is, and inside the margin before the end (21:15). */
             var fullDayFirst = rig.FullDay.AddHours(22);
             var fullDayIntervalId = ++intervalId;
             await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance,
@@ -438,7 +438,7 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
 
     /// <summary>
     /// #11358: a day that closed less than the measured margin before the end is still read live. The end is at 03:00, so the day before it closed
-    /// three hours earlier, inside four hours ten minutes: its totals (changed here) must not reach the answer, which stays equal to raw at the end.
+    /// three hours earlier, inside four hours fifteen minutes: its totals (changed here) must not reach the answer, which stays equal to raw at the end.
     /// </summary>
     [Fact]
     public async Task AnAnchoredRead_LeavesYesterdayLive_WhileItIsInsideTheMeasuredMargin()

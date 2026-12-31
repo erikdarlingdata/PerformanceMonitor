@@ -1267,8 +1267,8 @@ FROM (
         TablePurgeEdge,
         /// <summary>No exact span below raw's chunk floor: the read is clamped at the floor, as before #4689.</summary>
         RawFloor,
-        /// <summary>The server's Query Store collection cadence, or a gap in its collection log near the purge edge, is
-        /// over <see cref="MaxBelowFloorCadence"/>: the read is clamped at raw's floor.</summary>
+        /// <summary>The server's Query Store collection cadence is over <see cref="MaxBelowFloorCadence"/>, or a gap in its collection
+        /// log near the purge edge is over <see cref="MaxBelowFloorGap"/>: the read is clamped at raw's floor.</summary>
         RawFloorSlowCadence,
         /// <summary>The table is younger than the gap check's window: the collection log does not yet cover the
         /// interval table's purge edge, so the read is clamped at raw's floor.</summary>
@@ -1573,7 +1573,7 @@ FROM (
         internal Dictionary<int, DateTime?>? TableFloors;
 
         /// <summary>#7746: the table's floor over every server (<see cref="PlainTableFloorAllServersSql"/>), tried at most once per check and
-        /// only when a young server's own floor (<see cref="IsYoungFloor"/>) refused clause 3. <see cref="TableFloorAllServersRead"/> says the
+        /// only when a young server's own floor (<see cref="IsYoungFloor"/>) refused clause 3 or would raise the read's start. <see cref="TableFloorAllServersRead"/> says the
         /// statement was tried; a NULL answer is an empty table, or a statement that faulted.</summary>
         internal DateTime? TableFloorAllServers;
 
@@ -1669,7 +1669,7 @@ FROM (
         }
 
         /// <summary>#7746: runs <see cref="PlainTableFloorAllServersSql"/> once per check, at the first young server
-        /// (<see cref="IsYoungFloor"/>) whose own floor refused clause 3, and answers later ones from <see cref="TableFloorAllServers"/>.
+        /// (<see cref="IsYoungFloor"/>) whose own floor refused clause 3 or would raise the read's start, and answers later ones from <see cref="TableFloorAllServers"/>.
         /// It is marked tried first, so a fault leaves a NULL answer for later servers instead of each paying the deadline again. In a
         /// transaction it runs under the prefetch's savepoint. The fault propagates as this server's decision, which reads raw.</summary>
         internal async Task<DateTime?> ReadTableFloorAllServersAsync(NpgsqlConnection connection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken)
@@ -1942,7 +1942,7 @@ FROM (
 
     /// <summary>#7746: <see cref="PlainTableFloorAllServersSql"/>, through <paramref name="storeWide"/> when the caller passed one
     /// (<see cref="StoreWideInputsCache.ReadTableFloorAllServersAsync"/>), so a fleet check tries it once for every young server
-    /// (<see cref="IsYoungFloor"/>) whose own floor refused clause 3. A caller without a cache runs the statement as it runs the server's
+    /// (<see cref="IsYoungFloor"/>) whose own floor refused clause 3 or would raise the read's start. A caller without a cache runs the statement as it runs the server's
     /// own floor read.</summary>
     private static async Task<DateTime?> ReadTableFloorAllServersAsync(
         NpgsqlConnection connection, StoreWideInputsCache? storeWide, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken)
