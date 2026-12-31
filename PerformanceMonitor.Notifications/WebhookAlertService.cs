@@ -252,7 +252,7 @@ public partial class WebhookAlertService
                 _logger.LogDebug(
                     "Webhook post for {Metric} on {Server} folded into the metric's roster ({Entries} entr(ies) pending)",
                     metricName, serverName, budget.RosterEntryCount);
-                return WebhookFanoutResult.Folded;
+                return WebhookFanoutResult.Folded with { FoldedTickets = budget.FoldedTickets };
             }
 
             bool sent = false;
@@ -479,12 +479,19 @@ public partial class WebhookAlertService
             {
                 _cooldown.Stamp(decision);
 
-                /* #3430: clear only the roster entries this card named, so anything folded while the four
-                   posts were in flight is named by the next carrier instead of being committed away by this
-                   one. Logged at Information because it is the once-per-window aggregate — it states how
-                   many servers this single post stood in for. */
-                _repeatBudget.Commit(budget);
-                if (budget.RosterEntryCount > 0)
+                /* #3430: settles only what this card's roster held, so a pair that folded while the posts were in flight is named by
+                   the next carrier. #14179: a generic body template may leave the roster out, and Slack cuts a long list, so an entry
+                   that no delivered message showed is not named.
+                   Logged at Information because it is the once-per-window aggregate. */
+                var list = budget.RosterList;
+                var listShown = channelOutcomes.Where(static o => o.Value == AlertChannelOutcome.Delivered).Select(o => o.Key switch
+                {
+                    NotificationRouter.SlackChannel => SlackFieldValueShown(RepeatDeliveryBudget.RosterListFactName, list),
+                    NotificationRouter.GenericChannel when !TemplateShowsDetails(delivery.GenericWebhookBodyTemplate) => 0,
+                    _ => list.Length
+                }).DefaultIfEmpty(0).Max();
+                _repeatBudget.Commit(budget, listShown);
+                if (listShown > 0)
                 {
                     _logger.LogInformation(
                         "Webhook post for {Metric} on {Server} carried {Entries} already-reported incident(s) from other servers",
@@ -732,6 +739,9 @@ public readonly record struct WebhookFanoutResult(
     string? GenericDedupKey = null,
     string? PagerDutyDedupKey = null)
 {
+    /// <summary>On <see cref="AlertChannelOutcome.Folded"/>, the roster tickets of the pairs it folded, else null.</summary>
+    public IReadOnlyList<RosterTicket>? FoldedTickets { get; init; }
+
     /// <summary>Whether a channel delivered. At least one did; the rest may have failed, and each of those
     /// is on its own health counter.</summary>
     public bool Sent => Outcome == AlertChannelOutcome.Delivered;

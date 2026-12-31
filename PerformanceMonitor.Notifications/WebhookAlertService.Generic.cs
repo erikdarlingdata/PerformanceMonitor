@@ -295,6 +295,14 @@ public partial class WebhookAlertService
                 : values[m.Groups[1].Value]);
     }
 
+    /// <summary>
+    /// Whether a post with this body template shows the context's detail items, the repeat roster among them. Only <c>{{context}}</c> and
+    /// <c>{{context_json}}</c> place them. A blank template is the default.
+    /// </summary>
+    internal static bool TemplateShowsDetails(string? bodyTemplate) =>
+        s_genericPlaceholders.Matches(string.IsNullOrWhiteSpace(bodyTemplate) ? DefaultGenericBodyTemplate : bodyTemplate)
+            .Any(static m => m.Groups[1].Value is "context" or "context_json");
+
     private const string InvestigationToken = "investigation_json";
 
     /// <summary>#6718: the <c>{{status}}</c> value on a fire (and on the settings window's test send).</summary>
