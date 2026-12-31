@@ -54,8 +54,16 @@ internal static class ObjectUsageDaySums
     /// row. Raw days beside each other are one range (#12496), so their number does not count (#12913).</summary>
     internal const int MaxRawRanges = 14;
 
-    /// <summary>The newest whole days before today of an asked server that may take the last of the build target (#12496).</summary>
+    /// <summary>The newest whole days before today of an asked server that may take the last of the build target (#12496), as far as
+    /// <see cref="NeededWindow"/> has room for them (#14204).</summary>
     internal const int NeededDays = 17;
+
+    /// <summary>The largest share of the build target at which a server's newest day goes before the other servers' older days (#14204).</summary>
+    internal const double NewestDayShare = 0.25;
+
+    /// <summary>How far the bytes per row fall before <see cref="NeededWindow"/> follows them. It follows a rise at once, so its days always fit,
+    /// and a small move up and down does not remove a day and build it again (#14204).</summary>
+    internal const double WindowPerRowSlack = 0.1;
 
     /// <summary>Days back from today the builder re-fingerprints every pass. Older days are re-fingerprinted only when their row count or newest
     /// collection id moved since the last pass, so an idle store is not rescanned.</summary>
@@ -440,8 +448,8 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// <summary>The share of the build target that servers nobody asked about may fill, so a server asked about later has room (#12771).</summary>
     internal const double UnaskedShare = 0.5;
 
-    /// <summary>The share of the build target an asked server's days may fill when no read needs them. Only a needed day (one of its newest
-    /// <see cref="NeededDays"/>) fills the rest. Making room comes down to this share, so removals stay rare (#12496, #12815).</summary>
+    /// <summary>The share of the build target an asked server's days may fill when no read needs them. Only a needed day (one of
+    /// <see cref="NeededWindow"/>) fills the rest. Making room comes down to this share, so removals stay rare (#12496, #12815).</summary>
     internal const double SpareShare = 0.85;
 
     /* The rows of collector_state that keep the asked servers over a restart (#12815). */
@@ -576,6 +584,9 @@ AND   c.day < CAST($3 AS DATE)";
         internal long LastRows;
         internal int LastDays;
 
+        /// <summary>The bytes per row the needed window is sized with (<see cref="WindowPerRowSlack"/>). Null until a measure without removed rows (#14204).</summary>
+        internal double? WindowPerRow;
+
         /// <summary>The new days tried by the passes that ran back to back up to the last one, so the day cap holds across them (#12565).</summary>
         internal int ChainNewTried;
 
@@ -683,6 +694,39 @@ AND   c.day < CAST($3 AS DATE)";
         return days;
     }
 
+    /// <summary>The days of the asked servers that fit <paramref name="roomRows"/> source rows together: every server's newest day first, then the next day
+    /// of the server whose days would hold the fewest rows, so a large server does not crowd out a small one (#14204). It ends at the first day
+    /// that does not fit: a smaller room then gives a part of the same days, never others.</summary>
+    private static HashSet<(int ServerId, DateTime Day)> NeededWindow(Dictionary<(int ServerId, DateTime Day), long> neededDays, double roomRows)
+    {
+        var ranked = new List<((int ServerId, DateTime Day) Key, long Rows, long ServerRows, bool Newest)>();
+        foreach (var server in neededDays.GroupBy(d => d.Key.ServerId))
+        {
+            var serverRows = 0L;
+            foreach (var (key, rows) in server.OrderByDescending(d => d.Key.Day))
+            {
+                var newest = serverRows == 0 && rows <= roomRows * NewestDayShare;
+                serverRows += rows;
+                ranked.Add((key, rows, serverRows, newest));
+            }
+        }
+
+        var window = new HashSet<(int ServerId, DateTime Day)>();
+        var taken = 0L;
+        foreach (var day in ranked.OrderByDescending(d => d.Newest).ThenBy(d => d.ServerRows).ThenBy(d => d.Key.ServerId))
+        {
+            taken += day.Rows;
+            if (taken > roomRows)
+            {
+                break;
+            }
+
+            window.Add(day.Key);
+        }
+
+        return window;
+    }
+
     private static int Build(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, Action<string>? afterStep, TimeSpan? budget, TimeProvider time,
         HotStoreResetLimit? resetPoint, Action? moreDueNow, Action? moreDueAfterMeasure, CancellationToken cancellationToken)
@@ -752,12 +796,14 @@ AND   c.day < CAST($3 AS DATE)";
         var newCap = int.MaxValue;
         Exception? measureFailure = null;
         var sized = true;
+        var sumsInFile = false;
         if (bounded)
         {
             try
             {
                 cataloged = holds.Run("catalog", ReadCatalogedDays);
                 var (measure, allInFile) = holds.Run("bound", Measure);
+                sumsInFile = allInFile;
                 boundState.RewritePending &= !allInFile;
                 var rows = cataloged.Values.Sum();
                 usedAtStart = measure;
@@ -788,6 +834,13 @@ AND   c.day < CAST($3 AS DATE)";
                     perRow = rows > 0 && measure > 0 ? (double)measure / rows : null;
                 }
 
+                /* The measure holds removed rows' blocks until a rewrite is in the file, so the window keeps its size until then (#14204). */
+                if (perRow is { } current && !boundState.RewritePending && !boundState.RewriteOwed && !rewriteRetried
+                    && !(boundState.WindowPerRow is { } known && current <= known && current >= known * (1 - WindowPerRowSlack)))
+                {
+                    boundState.WindowPerRow = current;
+                }
+
                 sized = perRow is not null;
                 bound = new GrowthBound(target, usedAtStart, perRow, closed: false);
                 newCap = Math.Max(1, boundState.Measured ? boundState.LastDays : cataloged.Count);
@@ -805,9 +858,19 @@ AND   c.day < CAST($3 AS DATE)";
         var recentDaysFrom = DateTime.SpecifyKind(today.AddDays(-AskedDays), DateTimeKind.Unspecified);
         var neededFrom = today.AddDays(-NeededDays);
         var asked = AskedServers(duckDb, nowUtc);
+        var neededDays = cataloged.Where(c => asked.ContainsKey(c.Key.ServerId) && c.Key.Day >= neededFrom).ToDictionary(c => c.Key, c => c.Value);
+        foreach (var (serverId, day, rows) in due.Where(d => asked.ContainsKey(d.ServerId) && d.Day >= neededFrom))
+        {
+            neededDays[(serverId, day)] = rows;
+        }
+
+        /* Without a size or the stored asked servers there is nothing to share the target by, so every needed day counts (#14204). */
+        var window = bound.PerRow is not null && boundState.Stored is not null && boundState.WindowPerRow is { } windowPerRow
+            ? NeededWindow(neededDays, target / windowPerRow)
+            : [.. neededDays.Keys];
         var ordered = due.OrderByDescending(d => d.Day >= recentDaysFrom)
             .ThenByDescending(d => asked.ContainsKey(d.ServerId))
-            .ThenByDescending(d => d.Day >= neededFrom && asked.ContainsKey(d.ServerId))
+            .ThenByDescending(d => window.Contains((d.ServerId, d.Day)))
             .ThenByDescending(d => d.Day >= recentDaysFrom ? asked.GetValueOrDefault(d.ServerId) : default)
             .ThenByDescending(d => d.Day)
             .ThenBy(d => d.ServerId);
@@ -823,7 +886,7 @@ AND   c.day < CAST($3 AS DATE)";
         var makeRoom = false;
         var heldNeededRows = new List<long>();
         /* A needed day can fit when the sums hold it once every spare day is gone (#12496). */
-        var spareRows = cataloged.Where(c => !(asked.ContainsKey(c.Key.ServerId) && c.Key.Day >= neededFrom)).Sum(c => c.Value);
+        var spareRows = cataloged.Where(c => !window.Contains(c.Key)).Sum(c => c.Value);
         bool Fits(long rows) => bound.PerRow is { } bytes && bound.Bytes + (rows - spareRows) * bytes <= target;
         var budgetSpent = false;
         var settled = new HashSet<(int ServerId, DateTime Day)>();
@@ -854,7 +917,7 @@ AND   c.day < CAST($3 AS DATE)";
                A day a cap alone leaves is due at the next pass and is no stop. */
             var capped = false;
             var isAsked = asked.ContainsKey(serverId);
-            var needed = isAsked && day >= neededFrom;
+            var needed = window.Contains((serverId, day));
 
             /* Needed days come first, so no spare day is built in a pass that makes room for one (#12496). */
             if (makeRoom && !needed)
@@ -963,14 +1026,17 @@ AND   c.day < CAST($3 AS DATE)";
 
         /* Spare days go, least useful first, and the kept rows are written again so the next CHECKPOINT frees the blocks. The next pass,
            after its interval, finds the room. A removed day is due again, so the server's resume point goes (#12496). */
-        if (makeRoom && bound.PerRow is { } rowBytes)
+        /* Rows no CHECKPOINT has written share a row group with their rewritten copy, so their blocks stay taken. A pass that built a day
+           leaves the removal to a later one (#14204). */
+        if (makeRoom && attempted == 0 && sumsInFile && bound.PerRow is { } rowBytes)
         {
             /* Read again, so a server first read while the pass built keeps its days. */
             var askedNow = AskedServers(duckDb, nowUtc);
             var projected = bound.Bytes + heldNeededRows.Where(Fits).Sum() * rowBytes;
             var removing = new List<(int ServerId, DateTime Day)>();
             foreach (var (key, rows) in cataloged
-                .Where(c => !(askedNow.ContainsKey(c.Key.ServerId) && c.Key.Day >= neededFrom))
+                .Where(c => !window.Contains(c.Key)
+                    && !(c.Key.Day >= neededFrom && askedNow.ContainsKey(c.Key.ServerId) && !asked.ContainsKey(c.Key.ServerId)))
                 .OrderBy(c => !askedNow.ContainsKey(c.Key.ServerId) ? 0 : c.Key.Day < recentDaysFrom ? 1 : 2)
                 .ThenBy(c => c.Key.Day)
                 .ThenBy(c => c.Key.ServerId))
@@ -1025,7 +1091,7 @@ AND   c.day < CAST($3 AS DATE)";
 
             if (removed > 0)
             {
-                logger?.LogInformation("Object usage day sums: removed the sums of {Days} days, because a server that was read needs the room for its last {Window} days", removed, NeededDays);
+                logger?.LogInformation("Object usage day sums: removed the sums of {Days} days, because a server that was read needs the room for its newest days", removed);
             }
         }
 

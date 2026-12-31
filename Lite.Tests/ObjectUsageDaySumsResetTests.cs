@@ -1667,4 +1667,115 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.Contains((ServerId, 1), CatalogDays());
         Assert.Empty(removed.Intersect(CatalogDays()));
     }
+
+    private const int ThirdServerId = ServerId + 2;
+
+    private int[] DaysOf(int serverId) => [.. CatalogDays().Where(d => d.Server == serverId).Select(d => d.DaysAgo)];
+
+    /// <summary>The bytes the sums of these servers' last 17 days take, built and in the file.</summary>
+    private async Task<long> BuildNeededDaysAsync(params (int Server, int Rows)[] servers)
+    {
+        foreach (var (server, rows) in servers)
+        {
+            AddFullDays(server, rows, Enumerable.Range(1, ObjectUsageDaySums.NeededDays).ToArray());
+        }
+
+        Assert.Equal(servers.Length * ObjectUsageDaySums.NeededDays, await UnboundedPassAsync());
+        return CheckpointedSumsBytes();
+    }
+
+    private async Task PassesAsync(HotStoreResetLimit limit, int passes)
+    {
+        for (var pass = 0; pass < passes; pass++)
+        {
+            _ = await PassAtAsync(_today.AddHours(12), limit);
+            _ = CheckpointedSumsBytes();
+        }
+    }
+
+    /// <summary>Passes over an unchanged store build nothing and remove nothing.</summary>
+    private async Task AssertSettledAsync(HotStoreResetLimit limit)
+    {
+        var days = CatalogDays();
+        for (var pass = 0; pass < 3; pass++)
+        {
+            Assert.Equal(0, await PassAtAsync(_today.AddHours(12), limit));
+            _ = CheckpointedSumsBytes();
+            Assert.Equal(days, CatalogDays());
+        }
+    }
+
+    [Fact]
+    public async Task WhenTheReadServersDaysDoNotFitTogether_EachGetsItsNewestDays_AndLaterPassesChangeNothing()
+    {
+        await OpenStoreAsync();
+        var full = await BuildNeededDaysAsync((ServerId, 2000), (OtherServerId, 2000));
+        var target = full * 1.05;
+        var limit = LimitWithTarget(target);
+        AddFullDays(ThirdServerId, 2000, Enumerable.Range(1, ObjectUsageDaySums.NeededDays).ToArray());
+        ObjectUsageDaySums.NoteAsked(_store!, ThirdServerId, _today.AddHours(9));
+        ObjectUsageDaySums.NoteAsked(_store!, OtherServerId, _today.AddHours(10));
+        ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(11));
+
+        await PassesAsync(limit, 8);
+
+        /* 34 equal days and a little room for 51: about 11 for each server. */
+        foreach (var server in new[] { ServerId, OtherServerId, ThirdServerId })
+        {
+            var days = DaysOf(server);
+            Assert.InRange(days.Length, 8, 14);
+            Assert.Equal(Enumerable.Range(1, days.Length), days);
+        }
+
+        var kept = CheckpointedSumsBytes();
+        Assert.True(kept <= target, $"the sums take {kept} bytes of a target of {target}");
+        Assert.Equal(0L, RemovedRowsStillInTheSums());
+        await AssertSettledAsync(limit);
+    }
+
+    [Fact]
+    public async Task WhenOneReadServerIsLargerThanTheTarget_TheSmallOnesStillGetAllTheirDays_AndItGetsTheRest()
+    {
+        await OpenStoreAsync();
+        var full = await BuildNeededDaysAsync((ServerId, 6000));
+        var limit = LimitWithTarget(full * 0.9);
+        foreach (var server in new[] { OtherServerId, ThirdServerId })
+        {
+            AddFullDays(server, 600, Enumerable.Range(1, ObjectUsageDaySums.NeededDays).ToArray());
+            ObjectUsageDaySums.NoteAsked(_store!, server, _today.AddHours(9));
+        }
+
+        ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(11));
+
+        await PassesAsync(limit, 8);
+
+        Assert.Equal(Enumerable.Range(1, ObjectUsageDaySums.NeededDays), DaysOf(OtherServerId));
+        Assert.Equal(Enumerable.Range(1, ObjectUsageDaySums.NeededDays), DaysOf(ThirdServerId));
+        var large = DaysOf(ServerId);
+        Assert.InRange(large.Length, 7, 14);
+        Assert.Equal(Enumerable.Range(1, large.Length), large);
+        await AssertSettledAsync(limit);
+    }
+
+    [Fact]
+    public async Task WhenTheReadServersDaysAllFit_EachKeepsAllOfThem_AndOnlyOlderDaysGo()
+    {
+        await OpenStoreAsync();
+        AddFullDays(ServerId, 2000, Enumerable.Range(18, 13).ToArray());
+        Assert.Equal(13, await UnboundedPassAsync());
+        var full = await BuildNeededDaysAsync((ServerId, 2000), (OtherServerId, 2000));
+        /* 47 days fill the target, and the third server's 6 days need the place of older ones. */
+        var limit = LimitWithTarget(full);
+        AddFullDays(ThirdServerId, 2000, Enumerable.Range(1, 6).ToArray());
+        ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(9));
+        ObjectUsageDaySums.NoteAsked(_store!, OtherServerId, _today.AddHours(10));
+        ObjectUsageDaySums.NoteAsked(_store!, ThirdServerId, _today.AddHours(11));
+
+        await PassesAsync(limit, 8);
+
+        Assert.Equal(Enumerable.Range(1, ObjectUsageDaySums.NeededDays), DaysOf(ServerId).Where(d => d <= ObjectUsageDaySums.NeededDays));
+        Assert.Equal(Enumerable.Range(1, ObjectUsageDaySums.NeededDays), DaysOf(OtherServerId));
+        Assert.Equal(Enumerable.Range(1, 6), DaysOf(ThirdServerId));
+        await AssertSettledAsync(limit);
+    }
 }
