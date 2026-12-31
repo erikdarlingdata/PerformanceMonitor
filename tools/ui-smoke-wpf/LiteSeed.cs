@@ -128,6 +128,7 @@ FROM {table} WHERE server_id = {ServerId} HAVING COUNT(*) > 0";
                 if (n == 0) throw new InvalidOperationException($"the seed produced no {table} rows for the app's server_id {ServerId}");
                 Console.WriteLine($"seeded {table}: {n} rows for server_id {ServerId}");
             }
+            await LookSeed.AddAsync(conn);
         }
         finally
         {
@@ -156,14 +157,20 @@ FROM {table} WHERE server_id = {ServerId} HAVING COUNT(*) > 0";
             ["TrustServerCertificate"] = true,
             ["IsEnabled"] = false,
         };
-        File.WriteAllText(Path.Combine(config, "servers.json"), JsonSerializer.Serialize(new Dictionary<string, object?> { ["Servers"] = new[] { server, disabled } }));
+        var events = LookSeed.Servers.Select(name => new Dictionary<string, object?>(server)
+        {
+            ["Id"] = Guid.NewGuid().ToString(),
+            ["ServerName"] = name,
+            ["DisplayName"] = name,
+        }).ToArray();
+        File.WriteAllText(Path.Combine(config, "servers.json"), JsonSerializer.Serialize(new Dictionary<string, object?> { ["Servers"] = new[] { server, disabled }.Concat(events).ToArray() }));
 
         /* #10500: Lite opens the Edit Server dialog instead of connecting when a server's host has no confirmed binding. The first
            run of Lite binds only servers that have rows in the store, and binds nothing at all once a record exists. The disabled
            server has no rows on purpose (#9085), so without a record it is never bound and double-clicking it opens the dialog,
            not its tab. Confirming both servers here through Lite's own type keeps the file format Lite's. */
         var hosts = new ServerHostBindings(Path.Combine(config, ServerHostBindings.FileName));
-        foreach (var seeded in new[] { server, disabled })
+        foreach (var seeded in new[] { server, disabled }.Concat(events).ToArray())
         {
             hosts.Confirm(new ServerConnection
             {

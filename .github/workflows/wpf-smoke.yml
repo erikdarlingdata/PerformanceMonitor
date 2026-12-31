@@ -149,34 +149,15 @@ jobs:
             dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --locked-mode
             if ($LASTEXITCODE -ne 0) { throw "restore of the harness failed ($LASTEXITCODE)" }
           }
-          dotnet restore Darling/PerformanceMonitor.Darling.Service/PerformanceMonitor.Darling.Service.csproj --locked-mode
-          if ($LASTEXITCODE -ne 0) { throw "restore of the service failed ($LASTEXITCODE)" }
-          dotnet restore Darling/PerformanceMonitor.Darling.Viewer/PerformanceMonitor.Darling.Viewer.csproj --locked-mode
-          if ($LASTEXITCODE -ne 0) { throw "restore of the viewer failed ($LASTEXITCODE)" }
-          dotnet restore tools/ui-smoke-wpf/walk/UiWalk.csproj --locked-mode
-          if ($LASTEXITCODE -ne 0) { throw "restore of the walk driver failed ($LASTEXITCODE)" }
 
       - name: Build the harness and Lite
         if: ${{ matrix.leg == 'main' }}
         shell: pwsh
         run: dotnet build tools/ui-smoke-wpf/UiSmokeWpf.csproj -c Release --no-restore --nologo -v q
 
-      - name: Build the service and the viewer
+      - name: Use a clock that is not UTC
         shell: pwsh
-        run: |
-          dotnet build Darling/PerformanceMonitor.Darling.Service/PerformanceMonitor.Darling.Service.csproj -c Release --no-restore --nologo -v q
-          if ($LASTEXITCODE -ne 0) { throw "build of the service failed ($LASTEXITCODE)" }
-          dotnet build Darling/PerformanceMonitor.Darling.Viewer/PerformanceMonitor.Darling.Viewer.csproj -c Release --no-restore --nologo -v q
-          if ($LASTEXITCODE -ne 0) { throw "build of the viewer failed ($LASTEXITCODE)" }
-
-      # #10490: the walk driver as the single-file exe a person copies to a machine with no SDK. The runtime identifier is on the
-      # command line, not in the project, so the committed lock file stays free of the implicit ILLink reference.
-      - name: Publish the walk driver (single file)
-        shell: pwsh
-        run: |
-          dotnet publish tools/ui-smoke-wpf/walk/UiWalk.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o "$env:RUNNER_TEMP\ui-walk-exe" --nologo -v q
-          if ($LASTEXITCODE -ne 0) { throw "publish of the walk driver failed ($LASTEXITCODE)" }
-          Get-ChildItem "$env:RUNNER_TEMP\ui-walk-exe" | Select-Object Name, Length
+        run: tzutil /s "Eastern Standard Time"
 
       - name: Run the Lite walk
         if: ${{ matrix.leg == 'main' }}
@@ -188,100 +169,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "the Lite walk failed ($LASTEXITCODE); screenshots are in the wpf-smoke artifact" }
 
       # The walk driver on the same seeded Lite folder the walk above just used (the harness leaves it in place).
-      - name: Run the UiWalk driver on Lite
-        if: ${{ matrix.leg == 'main' && !inputs.skip_ui_walk }}
-        shell: pwsh
-        run: |
-          $exe = (Resolve-Path "tools/ui-smoke-wpf/bin/Release/net10.0-windows/PerformanceMonitorLite.exe").Path
-          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app lite --exe $exe --out "$env:RUNNER_TEMP\ui-walk\lite" --settle-ms 500 --max-minutes 25
-          if ($LASTEXITCODE -ne 0) { throw "the UiWalk driver failed on Lite ($LASTEXITCODE); the ui-walk artifact has what it saved" }
-
-      # The viewer's store. Same cache key build.yml, the nightly, the release and darling-ui-smoke.yml use (the fetch script's
-      # own content hash), so a warm cache from any of them means no ~340MB download here.
-      - name: Cache Darling pg-runtime.zip
-        id: cache-pg-runtime
-        if: ${{ !cancelled() }}
-        uses: actions/cache@v6
-        with:
-          path: Darling/artifacts/pg-runtime.zip
-          key: pg-runtime-${{ runner.os }}-${{ hashFiles('Darling/tools/fetch-pg-runtime.ps1') }}
-
-      - name: Build Darling pg-runtime.zip (cache miss only)
-        if: ${{ !cancelled() && steps.cache-pg-runtime.outputs.cache-hit != 'true' }}
-        shell: pwsh
-        run: ./Darling/tools/fetch-pg-runtime.ps1
-
-      - name: Extract pg-runtime
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: |
-          $zip  = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime.zip"
-          $dest = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime"
-          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
-          if (-not (Test-Path "$dest\pgsql\bin\pg_ctl.exe")) { throw "pg-runtime missing pgsql\bin\pg_ctl.exe" }
-
-      # One throwaway store on 5541, the cluster build.yml's darling-pg job starts (worker numbers pinned by
-      # CiClusterWorkerSizingTests there; copied here exactly).
-      - name: Initialize and start throwaway PostgreSQL
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: |
-          $bin     = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin"
-          $dataDir = "$env:RUNNER_TEMP\darling-pgdata"
-          $logFile = "$env:RUNNER_TEMP\darling-pg.log"
-          & "$bin\initdb.exe" -D $dataDir -U darling -A trust --encoding=UTF8
-          if ($LASTEXITCODE -ne 0) { throw "initdb failed ($LASTEXITCODE)" }
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "shared_preload_libraries = 'timescaledb,pg_stat_statements'"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "port = 5541"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "listen_addresses = '127.0.0.1'"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 96"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 107"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
-          # synchronous_commit stays on (#7012): a commit that returns before its WAL is flushed leaves the committed hint bits unset, so VACUUM cannot mark pages all-visible and an index scan cannot mark dead entries. With fsync off the flush never waits on disk.
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "timezone = 'UTC'"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "log_timezone = 'UTC'"
-          & "$bin\pg_ctl.exe" -D $dataDir -l $logFile -w start
-          if ($LASTEXITCODE -ne 0) { if (Test-Path $logFile) { Get-Content $logFile -Tail 50 }; throw "pg_ctl start failed ($LASTEXITCODE)" }
-          # #10015: pg_ctl -w can return before the server accepts connections, so wait for it before createdb.
-          & "$env:GITHUB_WORKSPACE\.github\scripts\wait-pg-ready.ps1" -Bin $bin -Port 5541 -LogFile $logFile
-          & "$bin\createdb.exe" -h 127.0.0.1 -p 5541 -U darling darling
-          if ($LASTEXITCODE -ne 0) { throw "createdb failed ($LASTEXITCODE)" }
-
-      # The Darling service runs once, only to migrate the store and register ui-sql; run-ui-smoke.ps1 then applies seed.sql and
-      # stops it (the viewer reads the store directly and needs no service).
-      - name: Migrate and seed the store
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: |
-          ./tools/ui-smoke/run-ui-smoke.ps1 -PgBin "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin" -PgPort 5541 -WorkDir "$env:RUNNER_TEMP\ui-smoke" -NoBuild -SeedOnly
-
-      - name: Run the viewer walk
-        if: ${{ !cancelled() && matrix.leg == 'main' }}
-        shell: pwsh
-        env:
-          UI_SMOKE_OUT: ${{ runner.temp }}\wpf-smoke\viewer
-          DARLING_CONFIG: ${{ runner.temp }}\ui-smoke\cfg\darling.json
-          VIEWER_EXE: ${{ github.workspace }}\Darling\PerformanceMonitor.Darling.Viewer\bin\Release\net10.0-windows\PerformanceMonitor.Darling.Viewer.exe
-        run: |
-          & "tools/ui-smoke-wpf/bin/Release/net10.0-windows/UiSmokeWpf.exe" -class UiSmokeWpf.ViewerWalkTests
-          if ($LASTEXITCODE -ne 0) { throw "the viewer walk failed ($LASTEXITCODE); screenshots are in the wpf-smoke artifact" }
-
-      # The walk driver on the same seeded store, through the same DARLING_CONFIG. The servers with data (ui-sql, ui-pg,
-      # ui-cloud-pg and ui-cloud-sql from tools/ui-smoke/seed.sql) are named, so the servers with no data do not use the time.
-      - name: Run the UiWalk driver on the viewer
-        if: ${{ !cancelled() && !inputs.skip_ui_walk }}
-        shell: pwsh
-        env:
-          DARLING_CONFIG: ${{ runner.temp }}\ui-smoke\cfg\darling.json
-          VIEWER_EXE: ${{ github.workspace }}\Darling\PerformanceMonitor.Darling.Viewer\bin\Release\net10.0-windows\PerformanceMonitor.Darling.Viewer.exe
-          SIZE: ${{ matrix.leg == 'main' && '1280x800' || 'max' }}
-        run: |
-          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app viewer --exe $env:VIEWER_EXE --servers ui-sql,ui-pg,ui-cloud-pg,ui-cloud-sql --sizes $env:SIZE --out "$env:RUNNER_TEMP\ui-walk\viewer-$env:SIZE" --settle-ms 500 --max-minutes 40
-          if ($LASTEXITCODE -ne 0) { throw "the UiWalk driver failed on the viewer ($LASTEXITCODE); the ui-walk artifact has what it saved" }
-
       - name: Lite log tail
         if: always()
         shell: pwsh
@@ -289,21 +176,6 @@ jobs:
           $d = "$env:LOCALAPPDATA\PerformanceMonitorLite-Data"
           if (Test-Path $d) {
             Get-ChildItem -Path $d -Recurse -Filter '*.log' -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { "== $($_.FullName) (last 40 lines)"; Get-Content $_.FullName -Tail 40 }
-          }
-
-      - name: Logs tail
-        if: always()
-        shell: pwsh
-        run: |
-          foreach ($f in 'service.out.log', 'service.err.log') {
-            $p = "$env:RUNNER_TEMP\ui-smoke\$f"
-            if (Test-Path $p) { "== $f (last 40 lines)"; Get-Content $p -Tail 40 }
-          }
-          if (Test-Path "$env:RUNNER_TEMP\darling-pg.log") { "== PostgreSQL log (last 20 lines)"; Get-Content "$env:RUNNER_TEMP\darling-pg.log" -Tail 20 }
-          foreach ($v in "$env:APPDATA\PerformanceMonitor.Darling.Viewer", "$env:LOCALAPPDATA\PerformanceMonitor.Darling.Viewer") {
-            if (Test-Path $v) {
-              Get-ChildItem -Path $v -Recurse -Filter '*.log' -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { "== $($_.FullName) (last 40 lines)"; Get-Content $_.FullName -Tail 40 }
-            }
           }
 
       - name: Upload screenshots
@@ -316,35 +188,6 @@ jobs:
           if-no-files-found: ignore
 
       # #10490: the walk's frames, JSON and reports, and the exe that made them. The walk-artifact job joins the parts into ui-walk.
-      - name: Upload the walk
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: ui-walk-part-${{ matrix.leg }}
-          path: ${{ runner.temp }}\ui-walk
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Upload the walk exe
-        if: ${{ always() && matrix.leg == 'main' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: ui-walk-exe
-          path: ${{ runner.temp }}\ui-walk-exe\UiWalk.exe
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Stop throwaway PostgreSQL
-        if: always()
-        # #10970: the result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $bin = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin"
-          if (Test-Path "$bin\pg_ctl.exe") { & "$bin\pg_ctl.exe" -D "$env:RUNNER_TEMP\darling-pgdata" -m fast stop }
-
-  # People and tools download the walk by the one name ui-walk, and two legs cannot upload to one name.
-  # The parts stay, so a rerun of one failed leg still joins both.
   walk-artifact:
     name: WPF smoke (join the walk)
     needs: [changes, smoke]

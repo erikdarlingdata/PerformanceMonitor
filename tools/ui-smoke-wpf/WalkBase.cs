@@ -159,7 +159,7 @@ public abstract class WalkBase : IAsyncLifetime
 
     /// <summary>Selects the seeded server's picker row, then presses Enter with the picker focused. Every attempt looks
     /// the list and the row up afresh, and presses Enter only once the row reports itself selected.</summary>
-    private bool OpenServer(AutomationElement main)
+    protected bool OpenServer(AutomationElement main)
     {
         var r = Retry.WhileFalse(() =>
         {

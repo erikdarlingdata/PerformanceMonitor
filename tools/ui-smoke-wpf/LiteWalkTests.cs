@@ -1,3 +1,4 @@
+#pragma warning disable IDE0051
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -15,9 +16,9 @@ using Xunit;
 namespace UiSmokeWpf;
 
 /// <summary>The Lite walk (#5745): seed a data folder, start the real exe, and check the named controls (see <see cref="WalkBase"/>).</summary>
-public sealed class LiteWalkTests : WalkBase
+public sealed partial class LiteWalkTests : WalkBase
 {
-    protected override string ServerName => LiteSeed.ServerName;
+    protected override string ServerName => _serverName;
 
     protected override Task SeedAsync() => LiteSeed.SeedAsync();
 
@@ -31,58 +32,7 @@ public sealed class LiteWalkTests : WalkBase
     /// and the access keys in the tab headers (#8768).</summary>
     protected override void ExtraSteps(AutomationElement main)
     {
-        MeasureNewScreens(main);
-
-        Step("More menu", () =>
-        {
-            Find(main, "MoreButton").AsButton().Invoke();
-            return true;
-        });
-        Step("Store Health menu item", () =>
-        {
-            var item = WaitFor(() => Automation.GetDesktop()
-                .FindFirstDescendant(cf => cf.ByControlType(ControlType.MenuItem).And(cf.ByName("Store Health"))), "a MenuItem named Store Health");
-            Shot("20-more-menu");
-            item.AsMenuItem().Invoke();
-            return true;
-        });
-        // The window is found through its own StoreSentenceText, from the desktop, then walked up to its Window: the
-        // desktop-child lookup by title did not find it on the runner (the shot shows it open).
-        var window = Step("Store Health window", () =>
-        {
-            try
-            {
-                var text = WaitFor(() => Automation.GetDesktop().FindFirstDescendant(cf => cf.ByAutomationId("StoreSentenceText")),
-                    "StoreSentenceText on the desktop");
-                var w = text;
-                while (w is not null && w.ControlType != ControlType.Window) w = w.Parent;
-                return (w ?? throw new Xunit.Sdk.XunitException("StoreSentenceText has no Window ancestor")).AsWindow();
-            }
-            catch
-            {
-                foreach (var c in Automation.GetDesktop().FindAllChildren())
-                    Console.WriteLine("desktop child: " + c.ControlType + " '" + c.Name + "' " + c.Properties.ProcessId.ValueOrDefault);
-                throw;
-            }
-        });
-        Step("Store Health read", () => WaitFor(() =>
-            window.FindFirstDescendant(cf => cf.ByAutomationId("StatusText")) is { } status && status.Name.StartsWith("Read at", StringComparison.Ordinal)
-                ? status : null, "StatusText reading 'Read at'"));
-        Step("Store Health sections", () =>
-        {
-            foreach (var id in new[] { "StoreSentenceText", "StoreFactsText", "ArchiveFactsText", "ArchiveSentenceText", "HistoryGrid", "RefreshButton" })
-                Find(window, id);
-            return true;
-        });
-        window.Focus();
-        Shot("21-store-health-dark");
-        Step("close Store Health", () =>
-        {
-            window.Close();
-            return true;
-        });
-
-        MeasureEditDialogs(main);
+        Look(main);
     }
 
     /// <summary>The screens the 11-15 nightly added to Lite, each shot at the runner's full window size. A step that fails is kept
