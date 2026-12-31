@@ -139,6 +139,43 @@ public sealed class ManagedStartRecoveryTests
         Assert.Equal(command == "status" ? "not running" : "18", await host.ProbeAsync(command));
     }
 
+    /// <summary>#14277: a held pg_ctl.exe in the rescued runtime is not a missing one, so the bootstrap tries again and then finds it.</summary>
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARescuedRuntime_WhosePgCtlIsHeld_IsRetried_AndThenFound(bool exeIsOpen)
+    {
+        var root = Directory.CreateTempSubdirectory("darling-14277-held-");
+        try
+        {
+            var runtimeRoot = Path.Combine(root.FullName, "deploy", "pg-runtime");
+            var dataDirectory = Path.Combine(root.FullName, "store", "pg");
+            var rescuedBin = Path.Combine(DarlingStoreUpgrade.PreviousRuntimeRootFor(runtimeRoot), "pgsql", "bin");
+            Directory.CreateDirectory(dataDirectory);
+            File.WriteAllText(Path.Combine(dataDirectory, "PG_VERSION"), "17\n");
+            var pgCtl = StandinProcess.CopyTo(rescuedBin, "pg_ctl.exe");
+            string[] answers = ["--version|99|0|pg_ctl (PostgreSQL) 17.6"];
+            File.WriteAllLines(pgCtl + ".replies", exeIsOpen ? answers : [$"--version|1|{unchecked((int)0xC0000043)}|", .. answers]);
+
+            var upgrade = new DarlingStoreUpgrade(new RecordingLogger());
+            Task<string?> FindAsync() => upgrade.FindRescuedRuntimeBinAsync(runtimeRoot, dataDirectory, CancellationToken.None);
+
+            using (exeIsOpen ? new FileStream(pgCtl, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+            {
+                var failure = await Assert.ThrowsAnyAsync<Exception>(FindAsync);
+                Assert.True(StartupFailureTriage.IsRetryable(failure), failure.ToString());
+            }
+
+            Assert.Equal(rescuedBin, await FindAsync());
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
     [Trait("Platform", "Windows")]
     [Fact]

@@ -27,20 +27,17 @@ namespace PerformanceMonitor.Darling.Service;
 
 internal sealed partial class DarlingStoreUpgrade
 {
-    /// <summary>The extracted runtime's <c>pg_ctl --version</c> line, or null when it will not report one.</summary>
+    /// <summary>The extracted runtime's <c>pg_ctl --version</c> line, or null when it will not report one. A held file throws,
+    /// because it says nothing about the runtime and the bootstrap tries again (#14277).</summary>
     private static async Task<string?> ReadRuntimeVersionLineAsync(string binDirectory, CancellationToken cancellationToken)
     {
         try
         {
-            var (exitCode, output) = await DarlingManagedPostgres.RunToolAsync(
+            var (exitCode, output) = await DarlingManagedPostgres.RunBootstrapToolAsync(
                 Path.Combine(binDirectory, "pg_ctl.exe"), "--version", s_toolTimeout, cancellationToken);
             return exitCode == 0 ? output : null;
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException && !StartupFailureTriage.IsHeldFileOrFullDisk(ex))
         {
             return null;
         }

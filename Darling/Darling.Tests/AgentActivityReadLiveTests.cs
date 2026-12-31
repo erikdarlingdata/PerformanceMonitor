@@ -245,7 +245,7 @@ OR    t >= $4::timestamp - interval '8 hours'",
         var runner = new DarlingCollectorRunner(
             store, new CollectorDeltaCalculator(), databaseScope: (_, _) => new List<string>(), separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
         var connections = new DropConnections();
-        runner.AttentionSessionDropForTests = (_, _, _) => Task.CompletedTask;
+        runner.AttentionSessionDropForTests = (_, _, _) => Task.FromResult(true);
         runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
         var registry = new MonitoredServerRegistryState();
         registry.Publish([other]);
@@ -259,6 +259,37 @@ OR    t >= $4::timestamp - interval '8 hours'",
         await AgentIdentityStore.MarkAsync(store, other.ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
         await worker.DropRemovedServerSessionsAsync(removed, runner, ct);
         Assert.Single(connections.Drops);
+    });
+
+    /// <summary>The worker's own step for an edited entry: the session stays on the instance the new definition reaches too (#14257).</summary>
+    [Theory]
+    [InlineData("SQL-A", 0)]
+    [InlineData("SQL-B", 1)]
+    public Task AnEditedEntry_KeepsItsSession_OnTheSameInstanceOnly(string reachedByTheEdit, int drops) => RunAsync(async (store, _, ct) =>
+    {
+        var held = new MonitoredServer { StoredServerId = 77, Name = "edited", Host = "agent-edit" };
+        var edited = new MonitoredServer { StoredServerId = 77, Name = "edited", Host = "agent-edit", ReadOnlyIntent = true };
+        var runtime = new ServerRuntime
+        {
+            Config = held, ConnectionString = "Server=tcp:agent-edit,1433", Target = new CollectorTargetInfo(), StorageName = held.StorageName, ServerId = held.ServerId,
+        };
+        var runner = new DarlingCollectorRunner(
+            store, new CollectorDeltaCalculator(), databaseScope: (_, _) => new List<string>(), separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
+        var connections = new DropConnections { Reached = "SQL-A" };
+        var attentionDrops = 0;
+        runner.AttentionSessionDropForTests = (_, _, _) => Task.FromResult(++attentionDrops > 0);
+        runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
+        runner.InstanceNameForTests = (_, _) => Task.FromResult<string?>(reachedByTheEdit);
+        await runner.SaveCollectorStateAsync(
+            held.ServerId, ServerEpoch.IdentityCarrierCollectors[0],
+            new Dictionary<string, string> { [ServerEpoch.IdentityStateKey] = ServerEpoch.Serialize(new ServerEpoch.Stamp(null, "SQL-A")) }, ct);
+        var registry = new MonitoredServerRegistryState();
+        registry.Publish([edited]);
+        var states = new[] { new DarlingWorker.ServerLoopState { Config = held, Runtime = runtime, LongQueryTraceApplied = false } };
+
+        await WorkerFor(registry, store).DropRemovedServerSessionsAsync(DarlingRemovedServerSessions.Capture(states, [edited], runner), runner, ct);
+
+        Assert.Equal((drops, drops), (connections.Drops.Count, attentionDrops));
     });
 
     /// <summary>The connections that drops open. Each one reaches <see cref="Reached"/>, as a listener that picks the replica does.</summary>
@@ -307,7 +338,7 @@ OR    t >= $4::timestamp - interval '8 hours'",
         var runner = new DarlingCollectorRunner(
             store, new CollectorDeltaCalculator(), databaseScope: (_, _) => new List<string>(), separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
         var connections = new DropConnections();
-        runner.AttentionSessionDropForTests = (_, _, _) => Task.CompletedTask;
+        runner.AttentionSessionDropForTests = (_, _, _) => Task.FromResult(true);
         runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
         var context = new CollectorContext
         {
@@ -364,7 +395,7 @@ OR    t >= $4::timestamp - interval '8 hours'",
         var runner = new DarlingCollectorRunner(
             store, new CollectorDeltaCalculator(), databaseScope: (_, _) => new List<string>(), separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
         var connections = new DropConnections { Reached = "SQL-B" };
-        runner.AttentionSessionDropForTests = (_, _, _) => Task.CompletedTask;
+        runner.AttentionSessionDropForTests = (_, _, _) => Task.FromResult(true);
         runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
         var registry = new MonitoredServerRegistryState();
         registry.Publish(isRemoved ? [direct] : [listener, direct]);
@@ -407,7 +438,7 @@ OR    t >= $4::timestamp - interval '8 hours'",
             var runner = new DarlingCollectorRunner(
                 store, new CollectorDeltaCalculator(), databaseScope: (_, _) => new List<string>(), separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
             var connections = new DropConnections { Reached = "SQL-B" };
-            runner.AttentionSessionDropForTests = (_, _, _) => Task.CompletedTask;
+            runner.AttentionSessionDropForTests = (_, _, _) => Task.FromResult(true);
             runner.AgentActivityDropConnectionForTests = connections.OpenAsync;
             var registry = new MonitoredServerRegistryState();
             registry.Publish(isRemoved ? [direct] : [listener, direct]);

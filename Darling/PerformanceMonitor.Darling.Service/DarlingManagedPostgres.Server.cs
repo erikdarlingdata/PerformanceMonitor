@@ -69,9 +69,9 @@ public sealed partial class DarlingManagedPostgres
 
     /// <summary>
     /// <see cref="RunToolAsync"/> for a step of the bootstrap: a held program file throws a failure the bootstrap retries
-    /// (#14080). The major upgrade calls <see cref="RunToolAsync"/> itself, because it reverts on any failed tool.
+    /// (#14080). In the major upgrade the same failure reverts without blocking the package (#14277).
     /// </summary>
-    private static async Task<(int ExitCode, string Output)> RunBootstrapToolAsync(
+    internal static async Task<(int ExitCode, string Output)> RunBootstrapToolAsync(
         string exePath, string arguments, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var result = await RunToolAsync(exePath, arguments, timeout, cancellationToken);
