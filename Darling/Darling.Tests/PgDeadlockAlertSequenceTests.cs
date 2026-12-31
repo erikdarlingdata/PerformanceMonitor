@@ -43,7 +43,6 @@ public sealed class PgDeadlockAlertSequenceTests
         public int CountBar = 1;
         private readonly List<Report> _reports = [];
         public List<Report> Window => [.. _reports.Where(r => r.At > Now.AddMinutes(-WindowMinutes))];
-        public string SendResult => Muted ? "muted" : Failing ? "failed" : "told";
 
         /* A new pair is one that no earlier report holds. */
         public void Deadlock(bool newPair) =>
@@ -55,7 +54,7 @@ public sealed class PgDeadlockAlertSequenceTests
         private readonly HashSet<string> _seenPairs = [], _waitingPairs = [];
         private readonly HashSet<long> _stored = [], _pagedUnread = [];
         private int _countAtLastFire, _failures;
-        private DateTime _nextPage, _lastFailure, _counted;
+        private DateTime _nextPage, _lastFailure, _counted, _channelOpensAt;
         private bool _open, _told, _handled, _restarted;
 
         /* Unclear in the docs: a restart forgets the cooldown and an alert that no page or digest row carried. */
@@ -116,7 +115,13 @@ public sealed class PgDeadlockAlertSequenceTests
                 return null;
             }
 
-            if (w.SendResult == "failed")
+            var result = w.Muted ? "muted" : w.Now < _channelOpensAt ? "throttled" : w.Failing ? "failed" : "told";
+            if (result == "throttled")
+            {
+                /* A page that the channel's cooldown held told nobody. It is tried again after a full cooldown. */
+                (_failures, _nextPage) = (0, w.Now + cooldown);
+            }
+            else if (result == "failed")
             {
                 /* A send that reaches nobody is tried again after 1, 2, 4 ... minutes, never later than the cooldown. */
                 _failures = w.Now - _lastFailure > 2 * cooldown ? 1 : _failures + 1;
@@ -134,10 +139,13 @@ public sealed class PgDeadlockAlertSequenceTests
                     _pagedUnread.UnionWith(reports.Select(r => r.Id));
                 }
 
-                _told |= w.SendResult == "told";
+                if (result == "told")
+                {
+                    (_told, _channelOpensAt) = (true, w.Now + cooldown);
+                }
             }
 
-            return $"{w.SendResult} {count}";
+            return $"{result} {count}";
         }
 
         private string? End(World w)
@@ -235,16 +243,25 @@ public sealed class PgDeadlockAlertSequenceTests
             return Task.CompletedTask;
         }
 
+        var cooldown = TimeSpan.FromMinutes(cooldownMinutes);
+        /* The channel's cooldown is saved, so a restart does not end it. */
+        var channelOpensAt = default(DateTime);
         PgDeadlockAlert Build() => new(
             (o, _) =>
             {
-                var answer = w.Failing && !o.Muted && o.Hold is null ? Failed : null;
-                got.Add($"{(o.Muted ? "muted" : o.Hold is not null ? "held" : answer is null ? "told" : "failed")} {o.NumericCurrentValue}");
+                var sends = !o.Muted && o.Hold is null;
+                var answer = !sends ? null : w.Now < channelOpensAt ? Throttled : w.Failing ? Failed : null;
+                var result = o.Muted ? "muted" : !sends ? "held" : answer is null ? "told" : answer == Failed ? "failed" : "throttled";
+                if (result == "told")
+                {
+                    channelOpensAt = w.Now + cooldown;
+                }
+
+                got.Add($"{result} {o.NumericCurrentValue}");
                 return Task.FromResult<AlertDelivery?>(answer);
             },
             ResolveAsync, _ => new MuteJudgment(w.Muted, null), new FailedSendBackoff(), NullLogger.Instance);
 
-        var cooldown = TimeSpan.FromMinutes(cooldownMinutes);
         var (alert, model, store) = (Build(), new Model(cooldown), new AlertEngineTests.FakeStateStore());
         var pairs = new PairStore();
         var snapshot = new AlertServerSnapshot(Key, "seq", true, null, null, false, false, null);
@@ -324,6 +341,8 @@ public sealed class PgDeadlockAlertSequenceTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
+    private static readonly AlertDelivery Throttled = AlertDelivery.FromLegacyStoredColumns(false, AlertDelivery.ChannelThrottled, null);
+
     private static async Task<string> ShrinkAsync(List<Step> steps, int cooldownMinutes)
     {
         for (var size = steps.Count / 2; size > 0;)
@@ -378,6 +397,16 @@ public sealed class PgDeadlockAlertSequenceTests
     [Fact]
     public async Task AReportPagedWhileTheSignatureStoreFails_IsNotPagedAgainWhenTheStoreAnswers() =>
         Assert.Null(await RunAsync([new("storefails"), new("newpair"), new("storefails"), new("pass", 6), new("pass", 6)], 5));
+
+    /// <summary>The channel's cooldown outlives a restart and the alert's own does not, so the second page is held.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ANewPairWhosePageTheChannelCooldownHeld_IsPagedAfterTheCooldown(bool storeFails)
+    {
+        Step[] steps = [new("newpair"), new("restart"), new("newpair"), new("pass", 6)];
+        Assert.Null(await RunAsync(storeFails ? [new("storefails"), .. steps] : steps, 5));
+    }
 
     /// <summary>The new pair comes inside the cooldown, and an older report leaves the hour before the cooldown ends.</summary>
     [Fact]
