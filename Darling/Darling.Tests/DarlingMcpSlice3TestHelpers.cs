@@ -102,19 +102,26 @@ SELECT $2, server_id, server_name, 'server_config', $3, 10, 'SUCCESS', 1 FROM se
     }
 
     /// <summary>
-    /// Moves the rows of a collector table (optionally only those matching <paramref name="where"/>, a SQL fragment of test constants) back in time by
-    /// <paramref name="minutes"/>. The table is a TimescaleDB hypertable with daily chunks and an UPDATE never re-routes a row, so
-    /// <c>UPDATE ... SET collection_time = collection_time - interval</c> is refused (23514) for every row it carries across UTC midnight
-    /// (#12356). The rows go out through a temp table and back in by INSERT, which routes each one to its own chunk at any hour.
+    /// Moves the rows of a collector table (optionally only those matching <paramref name="where"/>) back in time by <paramref name="minutes"/>.
     /// </summary>
-    public static async Task AgeRowsAsync(NpgsqlConnection connection, CancellationToken ct, string table, int minutes, string where = "true")
+    public static Task AgeRowsAsync(NpgsqlConnection connection, CancellationToken ct, string table, int minutes, string where = "true") =>
+        MoveRowsAsync(connection, ct, table, $"collection_time = collection_time - make_interval(mins => {minutes.ToString(CultureInfo.InvariantCulture)})", where);
+
+    /// <summary>
+    /// Applies <paramref name="set"/> to the rows matching <paramref name="where"/> (both SQL fragments of test constants), a new collection_time included.
+    /// An UPDATE cannot move a hypertable row to another chunk (23514, #12356), so the rows leave by DELETE and return by INSERT.
+    /// </summary>
+    public static async Task MoveRowsAsync(NpgsqlConnection connection, CancellationToken ct, string table, string set, string where)
     {
         await ExecAsync(connection, ct, $"CREATE TEMP TABLE aged_rows AS SELECT * FROM {table} WHERE {where}");
         await ExecAsync(connection, ct, $"DELETE FROM {table} WHERE {where}");
-        await ExecAsync(connection, ct, $"UPDATE aged_rows SET collection_time = collection_time - make_interval(mins => {minutes.ToString(CultureInfo.InvariantCulture)})");
+        await ExecAsync(connection, ct, $"UPDATE aged_rows SET {set}");
         await ExecAsync(connection, ct, $"INSERT INTO {table} SELECT * FROM aged_rows");
         await ExecAsync(connection, ct, "DROP TABLE aged_rows");
     }
+
+    /// <summary>The time as a SQL literal, for the fragments of <see cref="MoveRowsAsync"/>.</summary>
+    public static string Literal(DateTime value) => $"TIMESTAMP '{value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture)}'";
 
     public static DateTime Naive(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
 
