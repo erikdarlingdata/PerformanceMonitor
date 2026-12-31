@@ -559,6 +559,8 @@ public sealed partial class AlertEngine
                 return;
             }
 
+            await DropRestoredCooldownIfUnsentAsync(key, TempDbGrowthFitPersistenceMetric, TempDbGrowthFitResolvedTitle, _lastTempDbGrowthFitAlert, ct);
+            readClock.Restart();
             bool breaching = fit.Shortfalls.Count > 0;
             var (outcome, incidentOpen) = await ObservePersistenceAsync(
                 _tempDbGrowthFitPersistence, TempDbGrowthFitPersistenceMetric, key, fit.CollectionTimeUtc, breaching,
@@ -567,9 +569,9 @@ public sealed partial class AlertEngine
 
             if (incidentOpen && breaching)
             {
-                /* The first sweep of this process that finds the incident open: a fire the history shows open is a standing one, and
-                   the collection it was told on counts as reported (its fire time is at or after that collection's time). */
-                var standingRead = await ReadFirstStandingAsync(key, TempDbGrowthFitPersistenceMetric, "tempdb Growth Fit Resolved", ct);
+                /* The first sweep of this process that finds the incident open: the collection of the newest open fire that reached
+                   somebody counts as reported (its fire time is at or after that collection's time). */
+                var standingRead = await ReadFirstStandingAsync(key, TempDbGrowthFitPersistenceMetric, TempDbGrowthFitResolvedTitle, ct, onlyReached: true);
                 readClock.Restart();
                 if (standingRead?.NewestOpen() is { } standingFire)
                 {
@@ -630,7 +632,7 @@ public sealed partial class AlertEngine
                 _lastAlertedTempDbGrowthFitCollection.TryRemove(key, out _);
                 await ClearAsync(new AlertResolution(
                     key, serverName, TempDbGrowthFitPersistenceMetric,
-                    "tempdb Growth Fit Resolved",
+                    TempDbGrowthFitResolvedTitle,
                     $"{serverName}: the next tempdb growth fits on its volume again"), suppressed, now, ct);
             }
             _checkFailures.Succeeded((key, "TempDB growth fit"));

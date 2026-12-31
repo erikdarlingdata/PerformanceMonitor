@@ -73,10 +73,12 @@ public sealed partial class AlertEngine
     /// #7068: the open fire of a per-observation alert (Force Plan Failures, Database File Growth) for the first sweep of this
     /// process that finds the condition, else null. Without it a restart reads every standing plan or file as news. Each is
     /// judged by the newest open row that names it (<see cref="AlertHistoryStanding.OpenFor"/>).
+    /// <paramref name="onlyReached"/> leaves out the fires that reached nobody.
     /// </summary>
-    private async Task<AlertHistoryStanding?> ReadFirstStandingAsync(string key, string metric, string resolutionTitle, CancellationToken ct) =>
+    private async Task<AlertHistoryStanding?> ReadFirstStandingAsync(
+        string key, string metric, string resolutionTitle, CancellationToken ct, bool onlyReached = false) =>
         _observationGuardSeeded.TryAdd(metric + "|" + key, true)
-            ? await ReadStandingAsync(key, metric, resolutionTitle, ct)
+            ? await ReadStandingAsync(key, metric, resolutionTitle, ct, countMuted: !onlyReached, onlyReached)
             : null;
 
     /// <summary>#7068: the condition did not stand on this sweep, so a row left open in the history from before this process
@@ -211,6 +213,7 @@ public sealed partial class AlertEngine
                 if (growthFitPersistence.Value.State.Firing)
                 {
                     _lastTempDbGrowthFitAlert[key] = _utcNow();
+                    _restoredOpen[(key, TempDbGrowthFitPersistenceMetric)] = true;
                 }
             }
         }, ct);
@@ -229,6 +232,7 @@ public sealed partial class AlertEngine
                     _openEventSources[(key, BlockingWaitPersistenceMetric)] =
                         [new AlertEventSource([], 1, DateTime.MinValue, _utcNow(), WorstWaitMs: long.MaxValue, Unknown: true)];
                     _lastBlockingWaitAlert[key] = _utcNow();
+                    _restoredOpen[(key, BlockingWaitPersistenceMetric)] = true;
                 }
             }
         }, ct);

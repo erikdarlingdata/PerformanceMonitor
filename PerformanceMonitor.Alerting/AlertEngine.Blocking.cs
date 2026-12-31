@@ -502,6 +502,8 @@ public sealed partial class AlertEngine
             return;
         }
 
+        await DropRestoredCooldownIfUnsentAsync(key, BlockingWaitPersistenceMetric, OpenEngineAlerts.BlockingWaitClearedTitle, _lastBlockingWaitAlert, ct);
+
         long thresholdMs = (long)thresholdSeconds * 1000L;
         bool breaching = current.TotalWaitMs >= thresholdMs;
 
