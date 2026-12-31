@@ -1005,14 +1005,16 @@ VALUES ($1,$2,$3,$4,$5,'dbo',$6,'Id',$7,$8,$9::numeric,$10::numeric,$11::numeric
     }
 
     /// <summary>#14256: a database the collector leaves out on purpose is never scanned again, so its alert clears. One the login cannot open still has
-    /// its full column, so that alert stays.</summary>
+    /// its full column, so that alert stays, and so does one whose skip row is older than the collector's newest run.</summary>
     [Theory]
-    [InlineData(null, "audit", true)]
-    [InlineData(null, "SALES", false)]
-    [InlineData(IdentityCapacityCollector.SkipSecondary, null, true)]
-    [InlineData(IdentityCapacityCollector.SkipSnapshot, null, true)]
-    [InlineData(IdentityCapacityCollector.SkipNoAccess, null, false)]
-    public async Task TheAlert_ForADatabaseTheCollectorNoLongerScans_ClearsOnlyWhenItIsLeftOutOnPurpose(string? skipReason, string? scope, bool clears)
+    [InlineData(null, "audit", 1, true)]
+    [InlineData(null, "SALES", 1, false)]
+    [InlineData(IdentityCapacityCollector.SkipSecondary, null, 1, true)]
+    [InlineData(IdentityCapacityCollector.SkipSnapshot, null, 1, true)]
+    [InlineData(IdentityCapacityCollector.SkipNoAccess, null, 1, false)]
+    [InlineData(IdentityCapacityCollector.SkipSecondary, null, 49, false)]
+    [InlineData(IdentityCapacityCollector.SkipSnapshot, null, 49, false)]
+    public async Task TheAlert_ForADatabaseTheCollectorNoLongerScans_ClearsOnlyWhenItIsLeftOutOnPurpose(string? skipReason, string? scope, int skipHoursAgo, bool clears)
     {
         var now = DateTime.UtcNow;
         var h = new DarlingSelfAlertTests.Harness { IdentityCapacityEnabled = true, Now = now.AddDays(-8) };
@@ -1025,9 +1027,14 @@ VALUES ($1,$2,$3,$4,$5,'dbo',$6,'Id',$7,$8,$9::numeric,$10::numeric,$11::numeric
             await State(c, ct, "Audit", "ONLINE", now.AddMinutes(-40));
             if (skipReason is not null)
             {
-                await Skip(c, ct, "Sales", IdentityCapacityCollector.SkipNoAccess, now.AddHours(-3));
-                await Skip(c, ct, "Sales", skipReason, now.AddHours(-1));
+                await Skip(c, ct, "Sales", IdentityCapacityCollector.SkipNoAccess, now.AddHours(-skipHoursAgo - 2));
+                await Skip(c, ct, "Sales", skipReason, now.AddHours(-skipHoursAgo));
             }
+
+            /* The newest run, logged a few minutes after the rows it wrote. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1,$2,$3,'identity_capacity',$4,1000,'SUCCESS',1)",
+                CollectionIdGenerator.Next(), DataId, DataServer, DarlingMcpTestData.Naive(now.AddMinutes(-56)));
         }, async (postgres, ct) =>
         {
             var e = h.Build();
