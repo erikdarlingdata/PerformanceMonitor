@@ -76,6 +76,24 @@ export function makeActivatable(node, handler) {
   });
 }
 
+/**
+ * Makes `wrap` a named keyboard stop while its content is wider or taller than the box, so the arrow keys can scroll it.
+ * A box that shows everything stays out of the tab order. Returns the box.
+ */
+export function namedWhenScrolling(wrap, name) {
+  if (typeof ResizeObserver !== "function") return wrap;
+  const observer = new ResizeObserver(() => {
+    const scrolls = wrap.scrollWidth > wrap.clientWidth || wrap.scrollHeight > wrap.clientHeight;
+    for (const [key, value] of [["tabindex", "0"], ["role", "region"], ["aria-label", name]]) {
+      if (scrolls) wrap.setAttribute(key, value);
+      else wrap.removeAttribute(key);
+    }
+  });
+  observer.observe(wrap);
+  observer.observe(wrap.firstChild);
+  return wrap;
+}
+
 function appendChildren(node, children) {
   if (children == null || children === false) return;
   if (Array.isArray(children)) {

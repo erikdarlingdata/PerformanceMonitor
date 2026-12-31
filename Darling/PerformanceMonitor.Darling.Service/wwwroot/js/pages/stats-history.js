@@ -127,6 +127,7 @@ function chartFor(kind, key, data, hours, axis, metric) {
     const m = PROCEDURE_METRICS.find((x) => x.value === metric) || PROCEDURE_METRICS[0];
     return zoomableLineChart(
       {
+        title: "Procedure history, " + m.label,
         points: procedurePoints(data.trend),
         xKey: "time",
         series: [{ key: m.value, label: m.label, color: SERIES_COLORS[0] }],
@@ -151,6 +152,7 @@ function chartFor(kind, key, data, hours, axis, metric) {
   const m = QUERY_METRICS.find((x) => x.value === metric) || QUERY_METRICS[0];
   return zoomableLineChart(
     {
+      title: "Query history, " + m.label,
       points: queryPoints(data.trend),
       xKey: "collection_time",
       series: [{ key: m.value, label: m.label, color: SERIES_COLORS[0] }],
