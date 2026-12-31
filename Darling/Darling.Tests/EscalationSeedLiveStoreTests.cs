@@ -10,6 +10,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
@@ -242,6 +243,30 @@ VALUES ($1, $2, 'Srv', $3, 0, 0, $4, $5, $6, $7, $8)", connection);
         /* Only the sent row reached somebody. */
         var reached = await store.GetReachedStandingAsync(Server.ToString(System.Globalization.CultureInfo.InvariantCulture), Fire, ["CPU Resolved"], null);
         Assert.Equal(AlertSeverityLevel.Warning, AlertContextSerializer.TryReadSeverity(Assert.Single(reached.Fires).ContextJson));
+    });
+
+    /// <summary>The history the alert sequence tests run on answers every open fire query as this store does.</summary>
+    [Fact]
+    public Task TheHistoryOfTheSequenceTests_AnswersLikeThisStore() => RunLiveAsync(async (store, c) =>
+    {
+        var history = SequenceAlertHistory.OneRowOfEveryKind(lite: false, Now);
+        foreach (var f in history.Fires)
+        {
+            await InsertAsync(c, f.At, Fire, f.ContextJson, sent: f.Sent, type: f.NotificationType, error: f.SendError, muted: f.Muted);
+        }
+
+        foreach (var clear in history.Clears)
+        {
+            await InsertAsync(c, clear, Resolution, null, sent: false, type: "none");
+        }
+
+        var read = EscalationSeed.OpenFireReaderFor(store);
+        foreach (var (countMuted, onlyReached) in new[] { (true, false), (false, false), (true, true), (false, true) })
+        {
+            var query = new OpenFireQuery(
+                Server.ToString(System.Globalization.CultureInfo.InvariantCulture), Fire, [Resolution], Now, countMuted, onlyReached);
+            Assert.Equal(SequenceAlertHistory.Describe(await read(query, Ct)), SequenceAlertHistory.Describe(history.Answer(query)));
+        }
     });
 
     [Fact]

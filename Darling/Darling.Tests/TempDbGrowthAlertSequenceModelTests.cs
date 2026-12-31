@@ -56,11 +56,11 @@ public sealed class TempDbGrowthAlertSequenceModelTests
     }
 
     /// <summary>The first collection where a growth does not fit opens the alert, and the first one where all fit ends it.</summary>
-    private sealed class Model(TimeSpan cooldown)
+    private sealed class Model(TimeSpan cooldown, bool lite)
     {
         private int _failures;
-        private bool _open, _told;
-        private DateTime _next, _lastFailure, _seen, _handled, _toldOf;
+        private bool _open, _told, _failed;
+        private DateTime _next, _lastFailure, _seen, _handled;
 
         /// <summary>What is due for this check. Null is no row, a failed read, no volume figures or a switched off alert: nothing changes.</summary>
         public string? Check(World w, bool? fits, DateTime collectedAt)
@@ -75,7 +75,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
             if (fresh && fit && _open)
             {
                 var told = _told;
-                (_open, _told, _handled, _toldOf) = (false, false, default, default);
+                (_open, _told, _failed, _handled) = (false, false, false, default);
                 return told ? "clear" : null;
             }
 
@@ -89,11 +89,8 @@ public sealed class TempDbGrowthAlertSequenceModelTests
 
             Sent(w.Now, w.SendResult == "failed");
             _handled = w.SendResult == "failed" ? _handled : collectedAt;
-            if (w.SendResult == "told")
-            {
-                (_told, _toldOf) = (true, collectedAt);
-            }
-
+            _told |= w.SendResult == "told";
+            _failed |= w.SendResult == "failed";
             return w.SendResult;
         }
 
@@ -106,8 +103,13 @@ public sealed class TempDbGrowthAlertSequenceModelTests
             _next = now + (wait < cooldown ? wait : cooldown);
         }
 
-        /* A told collection is not repeated by the restart. One that reached nobody has no reason to wait. */
-        public void Restart(DateTime now) => (_failures, _next, _handled) = (0, _told ? now + cooldown : default, _toldOf);
+        /* A told or muted collection is not repeated by the restart. An alert that reached nobody has no reason to wait. Lite cannot
+           tell whether the toast of a failed send showed, so there it holds the cooldown, and the collection is still news. */
+        public void Restart(DateTime now)
+        {
+            _told |= lite && _failed;
+            (_failures, _next) = (0, _told ? now + cooldown : default);
+        }
     }
 
     /// <summary>The fake adapter with a TempDB file read that can fail.</summary>
@@ -156,7 +158,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
     }
 
     /// <summary>Runs both and returns the first difference, or null.</summary>
-    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes)
+    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes, bool lite)
     {
         var h = new Harness();
         var w = new World { Now = h.Now };
@@ -169,14 +171,10 @@ public sealed class TempDbGrowthAlertSequenceModelTests
         var adapter = (FailingTempDbFileRead)(object)h.LiveAdapter;
         adapter.Inner = h.Adapter;
 
-        var fires = new List<(DateTime At, string Result)>();
-        var clears = new List<DateTime>();
-        h.OpenFireReader = (q, _) => Task.FromResult(new AlertHistoryStanding(
-            fires.Where(f => f.At < q.UntilUtc && (f.Result == "told" || (!q.OnlyReached && (f.Result == "failed" || q.CountMuted))))
-                .Reverse().Select(f => new AlertHistoryFire(f.At, 1_000, null)).ToList(),
-            clears.Where(c => c < q.UntilUtc).Reverse().Select(c => new AlertHistoryClear(c, null, null)).ToList()));
+        var history = new SequenceAlertHistory(lite);
+        h.OpenFireReader = (q, _) => Task.FromResult(history.Answer(q));
 
-        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes));
+        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes), lite);
         var engine = h.Build();
         List<TempDbFileInfo> last = [];
         bool? lastFits = null;
@@ -216,7 +214,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
             var got = new List<string>();
             foreach (var clear in h.Resolutions.Skip(resolutions))
             {
-                clears.Add(w.Now);
+                history.Clears.Add(w.Now);
                 if (!clear.ReachedNobody)
                 {
                     got.Add("clear");
@@ -228,7 +226,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
                 var result = o.Muted ? "muted" : w.Failing ? "failed" : "told";
                 got.Add(result);
                 /* A row after the clear of the same pass, as in the stores. */
-                fires.Add((w.Now.AddMilliseconds(1), result));
+                history.Fire(w.Now.AddMilliseconds(1), result, 1_000);
             }
 
             var expected = model.Check(w, w.Off || what is "norow" or "readfails" ? null : lastFits, collectedAt);
@@ -265,7 +263,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
-    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown)
+    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown, bool lite)
     {
         for (var size = steps.Count / 2; size > 0;)
         {
@@ -273,7 +271,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
             for (var at = 0; at + size <= steps.Count; at++)
             {
                 var shorter = steps.Take(at).Concat(steps.Skip(at + size)).ToList();
-                if (await RunAsync(shorter, cooldown) is not null)
+                if (await RunAsync(shorter, cooldown, lite) is not null)
                 {
                     (steps, cut) = (shorter, true);
                     at--;
@@ -283,7 +281,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
             size = cut ? Math.Min(size, steps.Count) : size / 2;
         }
 
-        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldown)}";
+        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldown, lite)}";
     }
 
     [Fact]
@@ -294,9 +292,12 @@ public sealed class TempDbGrowthAlertSequenceModelTests
         {
             var steps = Generate(seed);
             var cooldown = seed % 2 == 0 ? 5 : 30;
-            if (await RunAsync(steps, cooldown) is not null)
+            foreach (var lite in new[] { false, true })
             {
-                differences.Add($"seed {seed}, {await ShrinkAsync(steps, cooldown)}");
+                if (await RunAsync(steps, cooldown, lite) is not null)
+                {
+                    differences.Add($"seed {seed}, lite {lite}, {await ShrinkAsync(steps, cooldown, lite)}");
+                }
             }
         }
 
@@ -310,15 +311,22 @@ public sealed class TempDbGrowthAlertSequenceModelTests
     [InlineData("sendfails files:1 sendfails restart")]
     [InlineData("suppress files:1 restart suppress again:1")]
     [InlineData("files:1 again:61 sendfails files:1 sendfails restart again:31")]
-    public async Task AnOpenAlertThatReachedNobody_IsSentRightAfterARestart(string steps) =>
-        Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30));
+    public async Task AnOpenAlertThatReachedNobody_IsSentRightAfterARestart(string steps)
+    {
+        Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: false));
+        Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: true));
+    }
 
-    /// <summary>A Blocking Wait Time alert that reached nobody is sent by the first check after a restart. A told one waits.</summary>
+    /// <summary>A Blocking Wait Time alert that reached nobody is sent by the first check after a restart. A told one waits, and so does a
+    /// failed one in Lite, where a toast may have shown.</summary>
     [Theory]
-    [InlineData("failed", 1)]
-    [InlineData("silenced", 1)]
-    [InlineData("told", 0)]
-    public async Task AnOpenBlockingWaitAlert_AfterARestart_IsSentAtOnceOnlyWhenItReachedNobody(string before, int sent)
+    [InlineData("failed", false, 1)]
+    [InlineData("failed", true, 0)]
+    [InlineData("silenced", false, 1)]
+    [InlineData("silenced", true, 1)]
+    [InlineData("told", false, 0)]
+    [InlineData("told", true, 0)]
+    public async Task AnOpenBlockingWaitAlert_AfterARestart_IsSentAtOnceOnlyWhenItReachedNobody(string before, bool lite, int sent)
     {
         var h = new Harness();
         h.Settings.CooldownMinutes = 30;
@@ -330,9 +338,13 @@ public sealed class TempDbGrowthAlertSequenceModelTests
         var earlier = h.Deliverer.Outcomes.Count;
         Assert.Equal(before == "silenced" ? 0 : 1, earlier);
 
-        var (firedAt, was) = (h.Now, before);
-        h.OpenFireReader = (q, _) => Task.FromResult(new AlertHistoryStanding(
-            was == "told" || (was == "failed" && !q.OnlyReached) ? [new AlertHistoryFire(firedAt, 600, null)] : [], []));
+        var history = new SequenceAlertHistory(lite);
+        if (before != "silenced")
+        {
+            history.Fire(h.Now, before, 600);
+        }
+
+        h.OpenFireReader = (q, _) => Task.FromResult(history.Answer(q));
         before = "restarted";
         h.Now = h.Now.AddMinutes(1);
         h.Adapter.BlockingWait = h.Adapter.BlockingWait with { SnapshotTime = h.Now.AddSeconds(-5) };
