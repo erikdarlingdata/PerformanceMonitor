@@ -2,7 +2,7 @@ using System;
 using System.Globalization;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
-using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace UiSmokeWpf;
 
