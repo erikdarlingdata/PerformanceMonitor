@@ -257,6 +257,8 @@ WHERE sql_handle = '0xRUNNING' AND collection_time >= $1", connection))
             await SeedStatementAsync(connection, "0xH", "0xQ", text, plan, at, at.AddMinutes(1), ct, interval);
         }
 
+        /* The rollup covers the window only when it holds an hour before it. */
+        await SeedStatementAsync(connection, "0xOTHER", "0xO", "SELECT 3", "<P3/>", end.AddHours(-30), end.AddHours(-30).AddMinutes(1), ct);
         await SeedStatementAsync(connection, "0xOTHER", "0xO", "SELECT 3", "<P3/>", end.AddHours(-2), end.AddHours(-2).AddMinutes(1), ct);
         await MaterializeAsync(connection, end, 36, ct);
 
@@ -289,6 +291,8 @@ WHERE sql_handle = '0xRUNNING' AND collection_time >= $1", connection))
         await connection.OpenAsync(ct);
         await Exec(connection, "CREATE TEMP SEQUENCE seed_cid", ct);
         await RegisterAsync(connection, ServerA, end, ct);
+        /* The rollup covers the window only when it holds an hour before it. */
+        await SeedStatementAsync(connection, "0xOTHER", "0xO", "SELECT 3", "<P3/>", end.AddHours(-30), end.AddHours(-30).AddMinutes(1), ct);
         await SeedStatementAsync(connection, "0xOTHER", "0xO", "SELECT 3", "<P3/>", end.AddHours(-3), end.AddHours(-3).AddMinutes(1), ct);
         await SeedStatementAsync(connection, "0xH", "0xQ", "SELECT 1", "<P1/>", end, end.AddMinutes(1), ct);
         await MaterializeAsync(connection, end, 36, ct);
