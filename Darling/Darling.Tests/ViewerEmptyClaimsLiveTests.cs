@@ -379,6 +379,7 @@ public sealed class ViewerEmptyClaimsLiveTests
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live System Events cut-off cases.");
 
+        /* The judge allows a gap of up to 90 minutes, so the stopped server's runs end two hours back. */
         const int plain = 9311, cutOff = 9312, stopped = 9313;
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
@@ -394,9 +395,9 @@ public sealed class ViewerEmptyClaimsLiveTests
             )
             INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
             SELECT row_number() OVER (), s.server_id, 's' || s.server_id, 'system_health_events', $1 - make_interval(mins => m), 10, 'SUCCESS',
-                   CASE WHEN m = 50 AND s.server_id <> 9311 THEN 'ring_buffer_truncated=1 ring_buffer_events_hidden=40 newest_visible_event_age_s=600' END, 0
+                   CASE WHEN m = 150 AND s.server_id <> 9311 THEN 'ring_buffer_truncated=1 ring_buffer_events_hidden=40 newest_visible_event_age_s=600' END, 0
             FROM s CROSS JOIN generate_series(0, 3000, 5) AS m
-            WHERE s.server_id <> 9313 OR m >= 45
+            WHERE s.server_id <> 9313 OR m >= 120
             """, connection))
         {
             seed.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) });
