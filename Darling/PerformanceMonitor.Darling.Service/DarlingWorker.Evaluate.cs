@@ -2955,6 +2955,12 @@ public sealed partial class DarlingWorker
                 (PostgresAlertEvaluator.PgBouncerBreachSamples, PostgresAlertEvaluator.PgBouncerClearSamples),
                 subject => pools?.SampleOf(subject));
         }
+        else
+        {
+            await _pgStandingAlerts.ReleaseAsync(
+                snapshot, PostgresAlertEvaluator.PgBouncerWaitingMetric, PostgresAlertEvaluator.PgBouncerWaitingClearedTitle,
+                "this server has no PgBouncer address now");
+        }
 
         /* #12274: the Low Disk switch turns the PostgreSQL storage alert off with the SQL Server one, and a standing alert stays where it stands, as High CPU does. The bars are the shared
            Low Disk knobs as resolved for this server, so a per-server override of the SQL Server alert holds here too. */
