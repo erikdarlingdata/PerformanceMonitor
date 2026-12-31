@@ -206,7 +206,7 @@ INSERT INTO collect.zz_part SELECT date '2026-01-01' + (g % 85), repeat('p', 100
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         await ExecAsync(connection, "CREATE TABLE collect.zz_cancel (id integer)", ct);
 
-        var asOf = LiveClock.NowNotAfterReal();
+        var asOf = DateTime.SpecifyKind(LiveClock.NowNotAfterReal(), DateTimeKind.Utc);
         string Cancel(string kind) =>
             "2026-09-05 14:05:40.132 UTC [5302] ERROR:  canceling autovacuum task\n"
             + $"2026-09-05 14:05:40.132 UTC [5302] CONTEXT:  automatic {kind} of table \"{connection.Database}.collect.zz_cancel\"\n";
