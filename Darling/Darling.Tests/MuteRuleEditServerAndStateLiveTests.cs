@@ -82,7 +82,9 @@ public sealed class MuteRuleEditServerAndStateLiveTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await MigratedStoreAsync(ct);
-        await using var first = new ViewerDataService(ViewerConnection(scratch));
+        /* A pool of one: an edit that asks for a second connection while it holds the first one times out. */
+        await using var first = new ViewerDataService(
+            new NpgsqlConnectionStringBuilder(ViewerConnection(scratch)) { MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
         await using var second = new ViewerDataService(ViewerConnection(scratch));
         await first.InsertMuteRuleAsync(Rule("r", 7, "Seven"), ct);
         var opened = await ReadAsync(first, "r", ct);
