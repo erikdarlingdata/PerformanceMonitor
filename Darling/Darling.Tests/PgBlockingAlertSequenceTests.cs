@@ -264,7 +264,7 @@ public sealed class PgBlockingAlertSequenceTests
             got.Clear();
             if (!alert.IsSeeded(snapshot.ServerKey))
             {
-                alert.Seed(snapshot.ServerKey, await alert.LoadSeedAsync(store, snapshot.ServerKey, () => { }));
+                alert.Seed(snapshot.ServerKey, await alert.LoadSeedAsync(store, snapshot.ServerKey, () => { }), w.Now);
             }
 
             await alert.ApplyAsync(
@@ -342,7 +342,7 @@ public sealed class PgBlockingAlertSequenceTests
         /* With short waits first, the long wait leaves the window and three short ones keep the count at the bar. */
         Step[] steps = shortWaitsFirst
             ? [new("blocked", 1, 70), new("pass", 31), new("blocked", 2, 9), new("blocked", 1, 9), new("restart"), new("pass", 31), new("pass", 61)]
-            : [new("blocked", 1, 70), new("restart"), new("pass", 61)];
+            : [new("blocked", 1, 70), new("restart"), new("pass", 61), new("clean")];
         Assert.Null(await RunAsync(steps, 5));
     }
 

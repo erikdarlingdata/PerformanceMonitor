@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// The state and the decisions of the PostgreSQL "Blocking Detected" alert. The worker does the reads and handles their failures.
-/// The watermark and the two covered-wait marks are saved in the alert state store, the rest is in memory.
+/// The watermark, the two covered-wait marks and whether a paged alert's clear waits are saved in the alert state store, the rest is in memory.
 /// </summary>
 internal sealed class PgBlockingAlert
 {
@@ -47,6 +47,8 @@ internal sealed class PgBlockingAlert
     private readonly ConcurrentDictionary<string, int> _pagedPgBlockingLongWait = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _pagedPgBlockingCountWait = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _newestPgBlockingReading = new(StringComparer.Ordinal);
+    /* A paged alert that is still open at a watermark of 0: the window is clean and no collector run has confirmed it. */
+    private readonly ConcurrentDictionary<string, bool> _clearWaiting = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _pgBlockingWatermarkSeeded = new(StringComparer.Ordinal);
 
     public PgBlockingAlert(
@@ -62,17 +64,41 @@ internal sealed class PgBlockingAlert
 
     public bool IsSeeded(string key) => _pgBlockingWatermarkSeeded.ContainsKey(key);
 
-    /// <summary>Marks the server seeded, with the saved count watermark when there is one.</summary>
-    public void Seed(string key, int? savedWatermark)
+    /// <summary>
+    /// Marks the server seeded, with the saved count watermark when there is one. A saved watermark above 0 or a waiting clear is a page
+    /// that no Cleared followed, so the alert is open again, and its clear needs a collector run after <paramref name="now"/>.
+    /// </summary>
+    public void Seed(string key, int? savedWatermark, DateTime now)
     {
-        if (_pgBlockingWatermarkSeeded.TryAdd(key, true) && savedWatermark.HasValue)
+        if (!_pgBlockingWatermarkSeeded.TryAdd(key, true))
+        {
+            return;
+        }
+
+        if (savedWatermark.HasValue)
         {
             _lastAlertedPgBlockingCount[key] = savedWatermark.Value;
         }
+
+        if (savedWatermark > 0 || _clearWaiting.GetValueOrDefault(key))
+        {
+            _activePgBlockingAlert[key] = true;
+            DarlingWorker.RememberPgReading(_newestPgBlockingReading, key, now);
+        }
     }
 
-    /// <summary>The PostgreSQL blocking alert's three saved rows, loaded together so they share one failed-read count. Returns the
-    /// count watermark and keeps the two covered-wait marks.</summary>
+    private async Task SaveClearWaitingAsync(IAlertStateStore stateStore, string key, bool waiting, Action restartReadClock)
+    {
+        if (_clearWaiting.GetValueOrDefault(key) != waiting)
+        {
+            _clearWaiting[key] = waiting;
+            await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingClearWaitingMetric, waiting ? 1 : 0);
+            restartReadClock();
+        }
+    }
+
+    /// <summary>The PostgreSQL blocking alert's four saved rows, loaded together so they share one failed-read count. Returns the
+    /// count watermark and keeps the two covered-wait marks and the waiting clear.</summary>
     public async Task<int?> LoadSeedAsync(IAlertStateStore stateStore, string key, Action restartReadClock)
     {
         var count = await stateStore.LoadEdgeTriggerWatermarkAsync(key, OpenEngineAlerts.BlockingDetectedMetric);
@@ -90,6 +116,8 @@ internal sealed class PgBlockingAlert
             _pagedPgBlockingCountWait[key] = countWait.Value;
         }
 
+        restartReadClock();
+        _clearWaiting[key] = await stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingClearWaitingMetric) > 0;
         return count;
     }
 
@@ -118,6 +146,13 @@ internal sealed class PgBlockingAlert
             count, threshold, worstWaitMs, waitBarSeconds, watermark, cooldownElapsed, suppressed: false, wasActiveBefore,
             waitBarSeconds > 0 ? NewestWaitStamp(waitBarSeconds * 1000L) : 0, longWaitMark,
             NewestWaitStamp(BlockingPageRule.CountArmWorstWaitFloorMs), countWaitMark);
+        var pageStands = watermark > 0 || _clearWaiting.GetValueOrDefault(key);
+        /* Saved before the watermark goes to 0, so a stop between the two, or a run log that cannot be read, keeps the alert open. */
+        if (wasActiveBefore && pageStands && decision.Watermark == 0)
+        {
+            await SaveClearWaitingAsync(stateStore, key, waiting: true, restartReadClock);
+        }
+
         _lastAlertedPgBlockingCount[key] = decision.Watermark;
         if (decision.Watermark != watermark)
         {
@@ -240,5 +275,8 @@ internal sealed class PgBlockingAlert
                 restartReadClock();
             }
         }
+
+        await SaveClearWaitingAsync(
+            stateStore, key, pageStands && _activePgBlockingAlert[key] && _lastAlertedPgBlockingCount[key] == 0, restartReadClock);
     }
 }

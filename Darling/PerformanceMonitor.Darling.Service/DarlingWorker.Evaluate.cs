@@ -1785,7 +1785,7 @@ public sealed partial class DarlingWorker
                     () => _pgBlockingAlert.LoadSeedAsync(stateStore, key, readClock.Restart),
                     _logger, nameof(PgAlertStateStore), key, "blocking count watermark", "PostgreSQL blocking watermark seed");
                 readClock.Restart();
-                _pgBlockingAlert.Seed(key, seeded);
+                _pgBlockingAlert.Seed(key, seeded, DateTime.UtcNow);
             }
 
             var now = DateTime.UtcNow;
