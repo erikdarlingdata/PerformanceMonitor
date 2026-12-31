@@ -1035,7 +1035,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// Edge-applies one alert for all broken or never-firing custom rules (a <c>pg_*</c> rename can break many): fires on
     /// entry and when a rule joins the set (#5493), repeats per <c>connection_refire_minutes</c>, resolves when all are
-    /// healthy. Gated on alerts. The detail never holds the compiled SQL, only rule id/name and the parse error.
+    /// healthy (<see cref="CustomAlertHealthReport.EveryRuleJudged"/> for an alert from before the start). Gated on alerts. The detail never holds the compiled SQL, only rule id/name and the parse error.
     /// </summary>
     internal async Task ApplyCustomRuleHealthAsync(CustomAlertHealthReport report, CancellationToken cancellationToken)
     {
@@ -1048,8 +1048,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (report.HasIssues)
         {
             _activeCustomRuleHealth[CustomRuleHealthKey] = true;
-            await SeedStandingStateAsync(
-                _lastCustomRuleHealthAlert, CustomRuleHealthKey, CustomRuleHealthKey, StoreKey(CustomRuleHealthKey), CustomRuleHealthMetric, cancellationToken);
+            if (await SeedStandingStateAsync(
+                _lastCustomRuleHealthAlert, CustomRuleHealthKey, CustomRuleHealthKey, StoreKey(CustomRuleHealthKey), CustomRuleHealthMetric, cancellationToken))
+            {
+                _customRuleHealthFromHistory = true;
+            }
 
             /* #5493: a state alert (see ApplyCaptureDownAsync): one alert on entry, a repeat only per
                connection_refire_minutes. The CURRENT report is rendered each time it is sent, so a rule that breaks
@@ -1098,11 +1101,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteStateSend(CustomRuleHealthMetric, CustomRuleHealthKey, delivery);
             }
         }
-        else if (SawStateClear(CustomRuleHealthMetric, CustomRuleHealthKey) && await EpisodeEndedAsync(
+        else if ((report.EveryRuleJudged || (_activeCustomRuleHealth.ContainsKey(CustomRuleHealthKey) && !_customRuleHealthFromHistory))
+            && SawStateClear(CustomRuleHealthMetric, CustomRuleHealthKey) && await EpisodeEndedAsync(
             _activeCustomRuleHealth, CustomRuleHealthKey, CustomRuleHealthMetric, StoreKey(CustomRuleHealthKey), cancellationToken))
         {
             EndStateAlert(_lastCustomRuleHealthAlert, CustomRuleHealthKey, CustomRuleHealthMetric, CustomRuleHealthKey);
             _customRuleHealthIds.TryRemove(CustomRuleHealthKey, out _);
+            _customRuleHealthFromHistory = false;
             await RecordResolutionAsync(new AlertResolution(
                 StoreKey(CustomRuleHealthKey), _storeLabel, CustomRuleHealthMetric,
                 CustomRuleHealthResolvedMetric,
