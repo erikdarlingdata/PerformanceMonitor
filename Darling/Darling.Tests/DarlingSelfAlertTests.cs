@@ -271,6 +271,11 @@ public sealed class DarlingSelfAlertTests
             return StandingFor(serverId, metricName);
         }
 
+        /// <summary>A store-wide alert's exact key is answered like a server key.</summary>
+        public Task<AlertHistoryStanding> GetKeyedStandingAsync(
+            string alertKey, string metricName, IReadOnlyList<string> resolutionMetricNames, DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
+            GetStandingAsync(alertKey, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted);
+
         /// <summary>#14333: the keys the history holds an open fire row for.</summary>
         public List<string> OpenKeys { get; } = new();
 
