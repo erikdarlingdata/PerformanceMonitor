@@ -1182,6 +1182,12 @@ WHERE c.usable";
             {
                 foreach (var server in removing.GroupBy(k => k.ServerId))
                 {
+                    /* A removal lets other work in, so a server can be read for the first time since the plan was made. It keeps its days. */
+                    if (!askedNow.ContainsKey(server.Key) && AskedServers(duckDb, nowUtc).ContainsKey(server.Key))
+                    {
+                        continue;
+                    }
+
                     var days = server.Select(k => k.Day).ToList();
                     holds.Run("make room", connection => InTransactionDo(connection, () =>
                     {
