@@ -339,8 +339,11 @@ WHERE sql_handle = '0xRUNNING' AND collection_time >= $1", connection))
             await refresh.ExecuteNonQueryAsync(ct);
         }
 
-        /* The index the service's tuning pass creates: the read's text and plan lookups probe it, and a store without it reads raw. */
+        /* The indexes the service's tuning pass creates: the text and plan lookups probe the first (a store without it reads raw),
+           and the second finds the restart rows without reading the others. */
         await Exec(setup, "CREATE INDEX IF NOT EXISTS idx_query_stats_server_hash_time ON collect.query_stats (server_id, query_hash, collection_time DESC)", ct);
+        await Exec(setup, PgTableTuning.Statements.Single(s =>
+            s.StartsWith("CREATE INDEX IF NOT EXISTS " + PgTableTuning.QueryStatsServerRestartRowIndexName + " ", StringComparison.Ordinal)), ct);
         await Exec(setup, "ANALYZE collect.query_stats", ct);
     }
 
