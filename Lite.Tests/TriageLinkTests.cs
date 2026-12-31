@@ -22,7 +22,7 @@ public class TriageLinkTests
     [Fact]
     public void Build_ComposesTheHashRoute_WithEscapedQueryValues()
     {
-        var url = TriageLink.Build("http://box:5153", "SRV 01&x", "High CPU", Fired, "aa/bb+cc");
+        var url = TriageLink.Build("http://box:5153", "SRV 01&x", serverKey: null, "High CPU", Fired, "aa/bb+cc");
 
         Assert.Equal(
             "http://box:5153/#/triage?server=SRV%2001%26x&metric=High%20CPU&at=2026-08-31T08%3A00%3A00Z&dedup=aa%2Fbb%2Bcc",
@@ -32,14 +32,14 @@ public class TriageLinkTests
     [Fact]
     public void Build_TrimsATrailingSlash_SoTheRouteIsNotDoubled()
     {
-        var url = TriageLink.Build("https://box:5153/", "S", "M", Fired);
+        var url = TriageLink.Build("https://box:5153/", "S", serverKey: null, "M", Fired);
         Assert.StartsWith("https://box:5153/#/triage?", url, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Build_OmitsTheDedupPair_WhenTheAlertHasNoFingerprint()
     {
-        var url = TriageLink.Build("http://box:5153", "S", "M", Fired, dedupKey: null);
+        var url = TriageLink.Build("http://box:5153", "S", serverKey: null, "M", Fired, dedupKey: null);
         Assert.NotNull(url);
         Assert.DoesNotContain("dedup=", url, StringComparison.Ordinal);
     }
@@ -54,7 +54,7 @@ public class TriageLinkTests
     [InlineData("99999999999", null)]
     public void Build_CarriesTheServerId_OnlyWhenTheKeyIsOne(string? serverKey, string? expected)
     {
-        var url = TriageLink.Build("http://box:5153", "SRV", "High CPU", Fired, "k", serverKey)!;
+        var url = TriageLink.Build("http://box:5153", "SRV", serverKey, "High CPU", Fired, "k")!;
 
         Assert.Contains("server=SRV&", url, StringComparison.Ordinal);
         if (expected is null)
@@ -76,7 +76,7 @@ public class TriageLinkTests
     [InlineData("not a url")]
     public void Build_ReturnsNull_ForAnUnsetOrInvalidBase(string? baseUrl)
     {
-        Assert.Null(TriageLink.Build(baseUrl, "S", "M", Fired, "k"));
+        Assert.Null(TriageLink.Build(baseUrl, "S", serverKey: null, "M", Fired, "k"));
     }
 
     /* ---------------- TriageLink.TryGetHost (pure, #4220) ---------------- */
@@ -131,7 +131,7 @@ public class TriageLinkTests
     [Fact]
     public void TeamsPayload_CarriesAnOpenUrlAction_WhenATriageUrlIsPassed()
     {
-        var url = TriageLink.Build("http://box:5153", "SRV", "High CPU", Fired, "k")!;
+        var url = TriageLink.Build("http://box:5153", "SRV", serverKey: null, "High CPU", Fired, "k")!;
         var payload = WebhookAlertService.BuildTeamsPayload("High CPU", "SRV", "97%", "90%", Branding, triageUrl: url);
 
         var card = TeamsCard.Parse(payload);
@@ -146,7 +146,7 @@ public class TriageLinkTests
         /* #6965: a url button still makes Slack send an interaction payload, which a webhook-only app cannot
            answer, so the link is mrkdwn text and no actions block is emitted. The URL's query carries "&"
            between its parameters, which mrkdwn needs as &amp;. */
-        var url = TriageLink.Build("http://box:5153", "SRV", "High CPU", Fired, "k")!;
+        var url = TriageLink.Build("http://box:5153", "SRV", serverKey: null, "High CPU", Fired, "k")!;
         Assert.Contains("&", url, StringComparison.Ordinal);
         var payload = WebhookAlertService.BuildSlackPayload("High CPU", "SRV", "97%", "90%", Branding, triageUrl: url);
 
@@ -170,7 +170,7 @@ public class TriageLinkTests
     [Fact]
     public void SlackPayload_PercentEncodesAPipeInTheBaseUrl_SoTheLinkTargetCannotEndEarly()
     {
-        var url = TriageLink.Build("http://box:5153/a|b", "SRV", "High CPU", Fired, "k")!;
+        var url = TriageLink.Build("http://box:5153/a|b", "SRV", serverKey: null, "High CPU", Fired, "k")!;
         var payload = WebhookAlertService.BuildSlackPayload("High CPU", "SRV", "97%", "90%", Branding, triageUrl: url);
 
         using var doc = JsonDocument.Parse(payload);
@@ -189,7 +189,7 @@ public class TriageLinkTests
     [Fact]
     public void PagerDutyPayload_CarriesTheLinkInLinksAndCustomDetails_WhenATriageUrlIsPassed()
     {
-        var url = TriageLink.Build("http://box:5153", "SRV", "High CPU", Fired, "k")!;
+        var url = TriageLink.Build("http://box:5153", "SRV", serverKey: null, "High CPU", Fired, "k")!;
         var payload = WebhookAlertService.BuildPagerDutyPayload(
             "High CPU", "SRV", "97%", "90%", Branding, "routing-key", triageUrl: url);
 
@@ -204,7 +204,7 @@ public class TriageLinkTests
     public void GenericPayload_TriageUrlToken_SubstitutesTheLink_AndEmptyWhenUnset()
     {
         const string template = """{"link": "{{triage_url}}"}""";
-        var url = TriageLink.Build("http://box:5153", "SRV", "High CPU", Fired, "k")!;
+        var url = TriageLink.Build("http://box:5153", "SRV", serverKey: null, "High CPU", Fired, "k")!;
 
         var withLink = WebhookAlertService.BuildGenericPayload(
             "High CPU", "SRV", "97%", "90%", Branding, bodyTemplate: template, triageUrl: url);
