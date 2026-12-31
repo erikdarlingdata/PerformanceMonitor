@@ -52,10 +52,10 @@ INSERT INTO config_mute_rules
      query_text_pattern, wait_type_pattern, job_name_pattern, server_id, client_app_pattern, external_source, starts_at_utc)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
 
-    /// <summary>The id an edit stores: an id-keyed rule whose server name changed takes the id of the server with the new name, or none.
+    /// <summary>The id an edit stores: an id-keyed rule whose server name changed takes the id <see cref="MuteRuleServerId.ForTypedNameSql"/> gives.
     /// Any other edit keeps the id the caller sent. The unqualified columns are the row before the edit.</summary>
     private const string EditedServerIdSql = "CASE WHEN server_id IS NULL OR lower(server_name) IS NOT DISTINCT FROM lower($4) THEN $10 "
-        + "ELSE (SELECT (" + MuteRuleServerId.ByNameSql + ") FROM (SELECT $4::text AS name) AS n) END";
+        + "ELSE (SELECT (" + MuteRuleServerId.ForTypedNameSql + ") FROM (SELECT $4::text AS name, config_mute_rules.server_id) AS n) END";
 
     /// <summary>The edit's write. It leaves <c>enabled</c> out: only <see cref="MuteRuleSetEnabledSql"/> writes it.</summary>
     public const string MuteRuleUpdateSql = @"

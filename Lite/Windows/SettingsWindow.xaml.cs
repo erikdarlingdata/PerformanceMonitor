@@ -1451,7 +1451,8 @@ public partial class SettingsWindow : Window
     private void ManageMuteRulesButton_Click(object sender, RoutedEventArgs e)
     {
         if (_muteRuleService == null) return;
-        var window = new ManageMuteRulesWindow(_muteRuleService) { Owner = this };
+        var window = new ManageMuteRulesWindow(_muteRuleService,
+            () => ServerConnection.SharedNames(_serverManager.GetAllServers(), s => s.DisplayNameWithIntent)) { Owner = this };
         window.ShowDialog();
     }
 

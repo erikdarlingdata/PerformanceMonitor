@@ -575,7 +575,7 @@ public sealed class McpServerAdminTools
 
         /* #9640: the live server's fields change in place, so the change and its save run where the windows read and save them. */
         var changedWhileRunning = false;
-        var written = stored;
+        var (storage, displayName, undoServerName) = (string.Empty, string.Empty, string.Empty);
         var muteRulesMove = Task.FromResult(true);
         McpServerAdminHooks.Save(hooks, () =>
         {
@@ -589,12 +589,16 @@ public sealed class McpServerAdminTools
                 return;
             }
 
-            written = live;
             var edited = live.CopyForEdit();
             CopyOnto(edited, next);
             try
             {
                 muteRulesMove = ServerEditSave.Persist(serverManager, edited, opened, useProfile, username, password);
+
+                /* Here, not after the mute rules moved: another save can change the live entry in that time. */
+                storage = RemoteCollectorService.GetServerNameForStorage(live);
+                displayName = live.DisplayName;
+                undoServerName = UndoServerName(serverManager, storage);
             }
             catch (ServerChangedException)
             {
@@ -628,8 +632,6 @@ public sealed class McpServerAdminTools
 
         /* #12595: the window's sidebar, tab names and server lists follow the edit, as they follow add_servers. */
         hooks?.ServersChanged?.Invoke();
-
-        var storage = RemoteCollectorService.GetServerNameForStorage(written);
 
         /* #12595: history and tags are stored under the id, which the storage name (host, database, read-only intent) makes. */
         var notes = new List<string>();
@@ -666,7 +668,7 @@ public sealed class McpServerAdminTools
             ["status"] = "updated",
             ["tool"] = EditTool,
             ["server"] = storage,
-            ["display_name"] = written.DisplayName,
+            ["display_name"] = displayName,
             ["changed"] = new JsonArray(changed.Select(k => (JsonNode?)JsonValue.Create(k)).ToArray()),
             ["password_changed"] = passwordChanged,
             ["tested"] = tested,
@@ -677,7 +679,7 @@ public sealed class McpServerAdminTools
                 : new JsonObject
                 {
                     ["tool"] = EditTool,
-                    ["arguments"] = new JsonObject { ["server_name"] = UndoServerName(serverManager, storage), ["changes_json"] = undoChanges.ToJsonString() },
+                    ["arguments"] = new JsonObject { ["server_name"] = undoServerName, ["changes_json"] = undoChanges.ToJsonString() },
                 },
             ["undo_note"] = undoNote,
             ["note"] = notes.Count == 0 ? null : string.Join(" ", notes),

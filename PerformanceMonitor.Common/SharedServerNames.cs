@@ -53,4 +53,8 @@ public sealed class SharedServerNames
     /// the row was saved. The saved name stays for a server that is not in the list.</summary>
     public string CurrentLabelOf(int? serverId, string savedName) =>
         serverId is int id && _servers.TryGetValue(id, out var server) ? server.Label : savedName;
+
+    /// <summary>The server's name of today without an address, or null for a server that is not in the list.</summary>
+    public string? CurrentNameOf(int? serverId) =>
+        serverId is int id && _servers.TryGetValue(id, out var server) ? server.Name : null;
 }

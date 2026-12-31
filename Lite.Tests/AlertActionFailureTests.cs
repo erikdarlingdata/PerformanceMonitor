@@ -271,7 +271,7 @@ public sealed class AlertActionFailureTests : IDisposable
                 var rule = new MuteRule { Id = "r1", Enabled = true, CreatedAtUtc = DateTime.UtcNow, MetricName = "CPU" };
                 var service = new MuteRuleService(new RefusingStore { Rules = { rule } }, new AppLoggerAdapter<MuteRuleService>());
                 service.LoadAsync().GetAwaiter().GetResult();
-                var window = new PerformanceMonitorLite.Windows.ManageMuteRulesWindow(service);
+                var window = new PerformanceMonitorLite.Windows.ManageMuteRulesWindow(service, () => PerformanceMonitor.Common.SharedServerNames.None);
                 ((System.Windows.Controls.DataGrid)window.FindName("RulesGrid")).SelectedIndex = 0;
                 var button = (System.Windows.Controls.Button)window.FindName("ToggleButton");
                 button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));

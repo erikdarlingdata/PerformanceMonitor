@@ -11,6 +11,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Models;
@@ -32,12 +33,16 @@ public partial class MuteRuleDialog : Window
     /// <summary>The rule being edited, as stored: a pattern it already holds stays savable (#12952).</summary>
     private readonly MuteRule? _stored;
 
+    private readonly SharedServerNames _listed;
+
     /// <summary>The alert the dialog opened from, or null.</summary>
     private readonly AlertMuteContext? _alert;
 
-    public MuteRuleDialog(MuteRule? existingRule = null)
+    /// <param name="listed">The listed servers' names of today, for an edit of a rule that holds a server's id.</param>
+    public MuteRuleDialog(MuteRule? existingRule = null, SharedServerNames? listed = null)
     {
         InitializeComponent();
+        _listed = listed ?? SharedServerNames.None;
         _saver = new DialogSave(this, SaveButton, StatusText);
         _customExpiry = new CustomTimeEntry(ExpirationCombo, ExpirationCustom, ExpirationCustomPanel, ExpirationCustomHint, ExpirationCustomBox,
             index => ExpiryFromSelection(index, _keptExpiry, DateTime.UtcNow) ?? _keptExpiry);
@@ -211,15 +216,24 @@ public partial class MuteRuleDialog : Window
         MetricCombo.SelectedIndex = index;
     }
 
+    private static bool SameName(string? typed, string? name) => string.Equals(typed, name?.Trim(), StringComparison.OrdinalIgnoreCase);
+
     private void Save_Click(object sender, RoutedEventArgs e)
     {
         _saver.ClearRefusal();
         Rule.Reason = string.IsNullOrWhiteSpace(ReasonBox.Text) ? null : ReasonBox.Text.Trim();
         Rule.ServerName = string.IsNullOrWhiteSpace(ServerNameBox.Text) ? null : ServerNameBox.Text.Trim();
-        /* The server id of the alert or the stored rule stays only while the name does. */
+        /* The server id of the alert or the stored rule stays while the name is the one it opened with, or the server's name of today. */
         var openedName = _alert is null ? _stored?.ServerName : _alert.ServerName;
         var openedId = _alert is null ? _stored?.ServerId : _alert.ServerId;
-        Rule.ServerId = string.Equals(Rule.ServerName, openedName?.Trim(), StringComparison.OrdinalIgnoreCase) ? openedId : null;
+        var nameToday = _listed.CurrentNameOf(openedId)?.Trim();
+        if (nameToday is not null && !SameName(Rule.ServerName, nameToday) && SameName(Rule.ServerName, _listed.CurrentLabelOf(openedId, nameToday)))
+        {
+            /* The list's label ends in the server's address, which is not part of its name. */
+            Rule.ServerName = nameToday;
+        }
+
+        Rule.ServerId = SameName(Rule.ServerName, openedName) || (nameToday is not null && SameName(Rule.ServerName, nameToday)) ? openedId : null;
 
         Rule.DatabasePattern = !string.IsNullOrWhiteSpace(DatabasePatternBox.Text)
             ? DatabasePatternBox.Text.Trim() : null;
