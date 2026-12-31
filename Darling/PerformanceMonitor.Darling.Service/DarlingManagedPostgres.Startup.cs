@@ -494,29 +494,38 @@ public sealed partial class DarlingManagedPostgres
            $"\nOutput:\n{DarlingToolExitCode.FormatOutput(output, exitCode)}";
 
     /// <summary>
-    /// Asks each of the two binaries for its version and reports which one could not load (#2185). Never throws and never blocks
-    /// meaningfully, since it runs on a path that has already failed fatally and must not replace the precise initdb failure: every fault
-    /// resolves to the empty string. <c>--version</c> loads the binary and its dependency chain without touching the data directory or port.
+    /// Asks initdb.exe and postgres.exe for their versions after a failed initdb: whether postgres.exe can load, and a paragraph that
+    /// names the one Windows could not run (#2185), empty when both ran and initdb's own exit code stands. A probe that gives no
+    /// answer counts as "can load", except for a missing postgres.exe.
     /// </summary>
-    private static async Task<string> ProbeRuntimeBinariesAsync(string binDirectory, CancellationToken cancellationToken)
+    private static async Task<(bool PostgresCanLoad, string Paragraph)> ProbeRuntimeBinariesAsync(
+        string binDirectory, int initDbRunExitCode, CancellationToken cancellationToken)
+    {
+        var postgres = Path.Combine(binDirectory, "postgres.exe");
+        var initDbCode = await ProbeVersionAsync(Path.Combine(binDirectory, "initdb.exe"), cancellationToken);
+        var postgresCode = await ProbeVersionAsync(postgres, cancellationToken);
+
+        var canLoad = File.Exists(postgres) && !(postgresCode is { } code && DarlingToolExitCode.IsLoaderStatus(code));
+        var windowsRefused = new[] { initDbRunExitCode, initDbCode ?? 0, postgresCode ?? 0 }
+            .Any(status => DarlingToolExitCode.IsLoaderStatus(status) || DarlingToolExitCode.IsFileHeld(status));
+        return (canLoad, windowsRefused && initDbCode is { } initDb && postgresCode is { } server
+            ? DarlingToolExitCode.DescribeRuntimeProbe(initDb, server)
+            : string.Empty);
+    }
+
+    /// <summary>The exit code of <c>--version</c>, which loads the program and its DLLs without touching the store. Null when it gave none.</summary>
+    private static async Task<int?> ProbeVersionAsync(string exePath, CancellationToken cancellationToken)
     {
         try
         {
-            /* The order matters for the reader, not the logic: initdb is what failed, postgres is the
-               hypothesis. Both are probed even when the first one loads, because "both loaded" is itself a
-               finding — it rules out a permanently missing dependency and redirects to the event log. */
-            var (initDbCode, _) = await RunToolAsync(
-                Path.Combine(binDirectory, "initdb.exe"), "--version", s_versionProbeTimeout, cancellationToken);
-            var (postgresCode, _) = await RunToolAsync(
-                Path.Combine(binDirectory, "postgres.exe"), "--version", s_versionProbeTimeout, cancellationToken);
-
-            return DarlingToolExitCode.DescribeRuntimeProbe(initDbCode, postgresCode);
+            return (await RunToolAsync(exePath, "--version", s_versionProbeTimeout, cancellationToken)).ExitCode;
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            /* Deliberately unfiltered. See the summary: the caller is composing a fatal message and there is
-               no fault here worth surfacing over the failure that is already being reported. */
-            return string.Empty;
+            /* The initdb failure is the one to report. A held .exe throws here, where a held DLL gives an exit code. */
+            return StartupFailureTriage.IsRetryable(ex) && ex is System.ComponentModel.Win32Exception
+                ? DarlingToolExitCode.FileHeldExitCode
+                : null;
         }
     }
 }

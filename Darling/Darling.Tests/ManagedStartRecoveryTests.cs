@@ -154,6 +154,48 @@ public sealed class ManagedStartRecoveryTests
 
     // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
     [Trait("Platform", "Windows")]
+    [Theory]
+    [InlineData(unchecked((int)0xC0000135), false)]
+    [InlineData(1, true)]
+    public async Task Start_ThatNoLaterStartRepairs_StaysFinal(int exitCode, bool runtimeUpdateUnfinished)
+    {
+        using var host = new Host();
+        host.ScriptPgCtl($"-D |99|{exitCode}|");
+        if (runtimeUpdateUnfinished)
+        {
+            host.LeaveRuntimeUpdateUnfinished();
+        }
+
+        var failure = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => host.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.False(StartupFailureTriage.IsRetryable(failure), failure.Message);
+    }
+
+    /// <summary>#14233: initdb exits 1 for whatever stops the postgres.exe it starts, and for its own failures.</summary>
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
+    [Theory]
+    [InlineData(0, false, true)]
+    [InlineData(unchecked((int)0xC0000043), false, true)]
+    [InlineData(unchecked((int)0xC0000135), false, false)]
+    [InlineData(0, true, false)]
+    public async Task AFailedInitdb_IsRetried_OnlyWhenPostgresLoadsAndNoFolderIsLeft(int postgresExitCode, bool leavesFiles, bool retried)
+    {
+        using var host = new Host();
+        host.ScriptInitdb(postgresExitCode);
+        if (leavesFiles)
+        {
+            File.WriteAllText(Path.Combine(host.DataDirectory, "PG_VERSION"), "18");
+        }
+
+        var failure = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => host.InitializeAsync());
+
+        Assert.StartsWith("initdb failed", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(retried, StartupFailureTriage.IsRetryable(failure));
+    }
+
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
     [Fact]
     public async Task Start_WhosePostmasterFinishedRecoveringAfterTheLastPoll_OwnsItAndSucceeds()
     {
@@ -202,6 +244,24 @@ public sealed class ManagedStartRecoveryTests
 
         public void ScriptPgCtl(params string[] replies)
             => File.WriteAllLines(Path.Combine(_binDirectory, "pg_ctl.exe.replies"), replies);
+
+        /// <summary>Stand-ins for an initdb that exits 1 and a postgres.exe that answers its version probe with this exit code.</summary>
+        public void ScriptInitdb(int postgresExitCode)
+        {
+            StandinProcess.CopyTo(_binDirectory, "initdb.exe");
+            StandinProcess.CopyTo(_binDirectory, "postgres.exe");
+            File.WriteAllLines(Path.Combine(_binDirectory, "initdb.exe.replies"), ["--version|99|0|initdb (PostgreSQL) 18.1"]);
+            File.WriteAllLines(Path.Combine(_binDirectory, "postgres.exe.replies"), [$"--version|99|{postgresExitCode}|"]);
+        }
+
+        public Task InitializeAsync() => Pg.InitializeClusterAsync(_binDirectory, CancellationToken.None);
+
+        public void LeaveRuntimeUpdateUnfinished()
+        {
+            var marker = DarlingStoreUpgrade.RescueMarkerPath(_root.FullName);
+            Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+            File.WriteAllText(marker, "x");
+        }
 
         /// <summary>The bootstrap's own version check or status read, as text.</summary>
         public async Task<string> ProbeAsync(string command)

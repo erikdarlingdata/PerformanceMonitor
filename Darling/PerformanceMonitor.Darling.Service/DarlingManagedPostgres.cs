@@ -1144,7 +1144,7 @@ public sealed partial class DarlingManagedPostgres
     /// (#7191).
     /// </summary>
     [SupportedOSPlatform("windows")]
-    private async Task InitializeClusterAsync(string binDirectory, CancellationToken cancellationToken)
+    internal async Task InitializeClusterAsync(string binDirectory, CancellationToken cancellationToken)
     {
         _logger.LogInformation("Initializing managed Postgres cluster in {DataDirectory} (first run)", _dataDirectory);
 
@@ -1176,16 +1176,16 @@ public sealed partial class DarlingManagedPostgres
 
             if (exitCode != 0)
             {
-                /* #2185: on a LOADER status, gather the evidence ourselves rather than asking the operator
-                   to run two commands and report back. That thread took four exchanges and the decisive fact
-                   — `initdb --version` working while the bootstrap died — only ever existed in the reporter's
-                   shell. Two extra process launches on a path that has already failed fatally is free. */
-                var runtimeProbe = DarlingToolExitCode.IsLoaderStatus(exitCode)
-                    ? await ProbeRuntimeBinariesAsync(binDirectory, cancellationToken)
-                    : string.Empty;
+                /* initdb exits 1 when Windows cannot run the postgres.exe it starts, so only a probe of postgres.exe
+                   tells a missing DLL, which stays final, from a held file (#2185, #14233). */
+                var (postgresCanLoad, runtimeProbe) = await ProbeRuntimeBinariesAsync(binDirectory, exitCode, cancellationToken);
 
-                throw new InvalidOperationException(
-                    BuildInitDbFailureMessage(exitCode, initDb, _dataDirectory, output, runtimeProbe));
+                /* A folder with files in it stays final too: each retry would move another copy aside. */
+                var leftNothing = !Directory.Exists(_dataDirectory) || !Directory.EnumerateFileSystemEntries(_dataDirectory).Any();
+
+                throw new ManagedStoreStartException(
+                    BuildInitDbFailureMessage(exitCode, initDb, _dataDirectory, output, runtimeProbe),
+                    mayPass: leftNothing && postgresCanLoad && !DarlingToolExitCode.IsLoaderStatus(exitCode));
             }
         }
         finally
