@@ -1003,7 +1003,9 @@ public sealed class RepeatDeliveryBudgetTests
         using var slack = new CapturingWebhookEndpoint();
         using var teams = new CapturingWebhookEndpoint();
         var servers = Enumerable.Range(1, 90).Select(static n => $"LONG-{n:000}").ToList();
-        var history = new SeedingSetHistoryStore(servers.Append(Fleet[1]).Select(Fingerprint), DateTime.UtcNow - StaleDelivery);
+        var own = Enumerable.Range(1, 90).Select(static n => Fingerprint($"OWN-{n:000}")).ToList();
+        var history = new SeedingSetHistoryStore(
+            servers.Append(Fleet[1]).Select(Fingerprint).Concat(own), DateTime.UtcNow - StaleDelivery);
         var deliverer = BuildDeliverer(teams, history, config =>
         {
             config.Webhooks.TeamsUrl = alsoTeams ? teams.Url : string.Empty;
@@ -1018,12 +1020,79 @@ public sealed class RepeatDeliveryBudgetTests
             folds.Add((server, (await deliverer.DeliverAndReportAsync(Outcome(server), ct))!));
         }
 
+        var ownFolds = new List<(string Key, AlertDelivery Delivery)>();
+        foreach (var key in own)
+        {
+            ownFolds.Add((key, (await deliverer.DeliverAndReportAsync(Outcome(Fleet[0], key), ct))!));
+        }
+
+        Assert.All(ownFolds, static f => Assert.Equal(AlertDelivery.ChannelFolded, f.Delivery.Channel));
         Assert.All(folds, static f => Assert.Equal(AlertDelivery.ChannelFolded, f.Delivery.Channel));
         Assert.True((await deliverer.DeliverAndReportAsync(Outcome(Fleet[0]), ct))?.Sent);
 
         var shown = servers.Where(s => System.Text.RegularExpressions.Regex.IsMatch(slack.Bodies[^1], s + @" \([^()]*\)")).ToList();
         Assert.InRange(shown.Count, 1, servers.Count - 1);
         Assert.Equal(alsoTeams ? servers : shown, folds.Where(static f => f.Delivery.NamedElsewhere).Select(static f => f.Server));
+
+        /* The card's own folds are a list of their own, which Slack cuts on its own. */
+        var ownShown = own.Where(k => System.Text.RegularExpressions.Regex.IsMatch(
+            slack.Bodies[^1], k[..RepeatDeliveryBudget.FingerprintDisplayLength] + @"[^()]*\)")).ToList();
+        Assert.InRange(ownShown.Count, 1, own.Count - 1);
+        Assert.Equal(alsoTeams ? own : ownShown, ownFolds.Where(static f => f.Delivery.NamedElsewhere).Select(static f => f.Key));
+    }
+
+    /// <summary>#14309: a card names its own server's folded incidents, but not as another server.</summary>
+    [Fact]
+    public async Task OnTheWire_ACardsOwnFoldedIncident_IsNamedOutsideTheOtherServersList()
+    {
+        using var generic = new CapturingWebhookEndpoint();
+        var ownKey = Fingerprint("OWN-001");
+        var history = new SeedingSetHistoryStore(
+            Fleet.Skip(1).Select(Fingerprint).Append(ownKey), DateTime.UtcNow - StaleDelivery);
+        var deliverer = BuildDeliverer(generic, history, config =>
+        {
+            config.Webhooks.TeamsUrl = string.Empty;
+            config.Webhooks.GenericUrl = generic.Url;
+            config.Webhooks.GenericBodyTemplate = "{\"alert\":{{context_json}}}";
+        });
+        var ct = TestContext.Current.CancellationToken;
+
+        await deliverer.DeliverAsync(Outcome(Fleet[1]), ct);
+        var ownFold = await deliverer.DeliverAndReportAsync(Outcome(Fleet[0], ownKey), ct);
+        var otherFold = await deliverer.DeliverAndReportAsync(Outcome(Fleet[2]), ct);
+        Assert.Equal(AlertDelivery.ChannelFolded, ownFold?.Channel);
+        Assert.Equal(AlertDelivery.ChannelFolded, otherFold?.Channel);
+
+        Assert.True((await deliverer.DeliverAndReportAsync(Outcome(Fleet[0]), ct))?.Sent);
+
+        using var body = System.Text.Json.JsonDocument.Parse(generic.Bodies[^1]);
+        var details = body.RootElement.GetProperty("alert").GetProperty("Details").EnumerateArray()
+            .Select(static d => (Heading: d.GetProperty("Heading").GetString(), Text: d.GetRawText())).ToList();
+        var others = Assert.Single(details, static d => d.Heading == RepeatDeliveryBudget.RosterHeading).Text;
+        Assert.Contains(Fleet[2], others, StringComparison.Ordinal);
+        Assert.DoesNotContain(Fleet[0], others, StringComparison.Ordinal);
+        Assert.Single(details, d => d.Heading != RepeatDeliveryBudget.RosterHeading
+            && d.Text.Contains(ownKey[..RepeatDeliveryBudget.FingerprintDisplayLength], StringComparison.Ordinal));
+        Assert.True(ownFold!.NamedElsewhere);
+        Assert.True(otherFold!.NamedElsewhere);
+    }
+
+    /// <summary>#14309: the server id decides, so a renamed server is still the card's own and a second server with its label is not. A
+    /// key that is no server id (a self-alert's) leaves it to the label.</summary>
+    [Theory]
+    [InlineData("1", "SRV-OLD", "2", "SRV-A")]
+    [InlineData("cost:1:waits", "SRV-A", "cost:2:waits", "SRV-B")]
+    public void TheOtherServersList_TellsServersApartById_ElseByLabel(string ownKey, string ownLabel, string otherKey, string otherLabel)
+    {
+        var budget = OpenWindow();
+        budget.Evaluate(Metric, ownLabel, Repeat(T0 + TimeSpan.FromMinutes(1), Fingerprint("OWN-001")), Window, true, serverKey: ownKey);
+        budget.Evaluate(Metric, otherLabel, Repeat(T0 + TimeSpan.FromMinutes(1), Fingerprint("OTHER-1")), Window, true, serverKey: otherKey);
+
+        var card = budget.Evaluate(
+            Metric, "SRV-A", FirstNotice(T0 + TimeSpan.FromMinutes(2), Fingerprint("SRV-A")), Window, true, serverKey: "1");
+
+        Assert.Equal(new[] { $"{otherLabel} (other1012345)" }, RosterEntries(card));
+        Assert.Equal(2, card.RosterEntryCount);
     }
 
     /* ─────────────── fixtures ─────────────── */
@@ -1096,10 +1165,12 @@ public sealed class RepeatDeliveryBudgetTests
             Context: null, DetailText: "The collector's own query time rose on " + serverName + ".",
             NumericCurrentValue: 120, NumericThresholdValue: 60, Muted: false, Severity: null);
 
-    private static AlertOutcome Outcome(string serverName)
+    private static AlertOutcome Outcome(string serverName, string? dedupKey = null)
     {
         var context = new AlertContext();
-        AlertIncidentRenderer.Apply(context, Incidents(serverName));
+        AlertIncidentRenderer.Apply(context, dedupKey is null
+            ? Incidents(serverName)
+            : new[] { new AlertIncident(dedupKey, new[] { "SalesDb.dbo.Orders" }, 4) });
         return new AlertOutcome(
             serverName, serverName, Metric, "1", "0",
             context, AlertContextBuilders.ContextToDetailText(context),
