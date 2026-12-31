@@ -961,6 +961,27 @@ public sealed class ConnectionFaultDispositionTests
         }
     }
 
+    /// <summary>A log provider can print the whole exception it is handed, so AWS's text for a rejected credential reaches the
+    /// logger neither in a line nor on the exception (#14314). Every other failure keeps its exception.</summary>
+    [Theory]
+    [InlineData("ExpiredToken", false)]
+    [InlineData("InternalFailure", true)]
+    public async Task ARejectedCredential_ReachesTheLogWithoutTheTextAwsSent(string code, bool keepsTheException)
+    {
+        var log = new CapturingTestLogger();
+        var worker = NewWorker(LivenessProbeOutcome.TimedOut, new WorkerLog(log));
+        var runtime = SqlRuntime();
+        var server = new DarlingWorker.ServerLoopState { Config = runtime.Config, Runtime = runtime };
+        var aws = new Amazon.Runtime.AmazonServiceException(
+            "signed with TOKEN-TEXT", null, Amazon.Runtime.ErrorType.Sender, code, "r", System.Net.HttpStatusCode.Forbidden);
+
+        await RunOneAsync(worker, server, () => throw new InvalidOperationException("the read failed", aws));
+
+        Assert.Contains("ERROR detail", log.Joined, StringComparison.Ordinal);
+        Assert.Contains(code, log.JoinedWithExceptions + log.Joined, StringComparison.Ordinal);
+        Assert.Equal(keepsTheException, log.JoinedWithExceptions.Contains("TOKEN-TEXT", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task TheWorker_KeepsTheRuntime_WhenTheProbesOwnLoginTimesOut_AndACompletedRunEndsTheStreak()
     {

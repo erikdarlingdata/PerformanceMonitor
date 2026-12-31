@@ -1357,7 +1357,9 @@ public sealed partial class DarlingWorker
                and a stack there would be Npgsql's read frames. A bug in our own code cannot reach it. */
             if (_collectorFaultStacks.TakeFirst(collectorName, ex) is { } faultText)
             {
-                _logger.LogError(ex,
+                /* The console, journal and Event Log providers print the whole exception they are handed, with the text AWS
+                   sent for a rejected credential, so that one goes to the log as faultText alone (#14314). */
+                _logger.LogError(RdsControlPlaneUnavailableException.RejectedCredentialCode(ex) is null ? ex : null,
                     "  [{Server}] {Collector} => ERROR detail: first {ExceptionType} from this collector since the service "
                     + "started, with its full text so the frame that threw is on record. Later failures of this kind log "
                     + "the one line only.{FullText}",
