@@ -329,7 +329,7 @@ public static partial class DarlingCliCommands
 
         try
         {
-            await using var dataSource = PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+            await using var dataSource = PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinStoreSession(connectionString));
             var required = StorageVersion.SchemaVersion;
 
             async Task<int?> ReadVersionAsync(CancellationToken token)
@@ -428,9 +428,9 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>The verb's store connection string. It carries the store search path (the version table lives in <c>collect</c>, or
-    /// <c>public</c> on older stores) unless the login set its own, and the caller pins the UTC session time zone outside that, as
-    /// the service builds its own.</summary>
+    /// <summary>The verb's store connection string. It carries the login's own search path when it set one. The caller pins the session
+    /// outside that, which adds the store's path otherwise (the version table lives in <c>collect</c>, or <c>public</c> on older
+    /// stores).</summary>
     internal static string BuildProvisionRolesConnectionString(ProvisionRolesLogin login)
     {
         var builder = new NpgsqlConnectionStringBuilder
@@ -451,7 +451,7 @@ public static partial class DarlingCliCommands
             builder.SearchPath = login.SearchPath;
         }
 
-        return DarlingStoreConnection.EnsureStoreSearchPath(builder.ConnectionString);
+        return builder.ConnectionString;
     }
 
     /// <summary>Writes a new owner-only file and renames it over <paramref name="path"/>, so the content never passes through a file

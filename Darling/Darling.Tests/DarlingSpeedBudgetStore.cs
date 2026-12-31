@@ -231,7 +231,7 @@ internal static partial class DarlingSpeedBudgetStore
         }
 
         var ownerBuilder = new NpgsqlConnectionStringBuilder(adminBuilder.ConnectionString) { Database = databaseName, Pooling = true, MaxPoolSize = 16 };
-        var connectionString = DarlingStoreConnection.PinSessionTimeZoneUtc(ownerBuilder.ConnectionString);
+        var connectionString = DarlingStoreConnection.PinStoreSession(ownerBuilder.ConnectionString);
 
         try
         {

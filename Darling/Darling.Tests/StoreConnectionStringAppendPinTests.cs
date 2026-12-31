@@ -17,13 +17,13 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// Round-1 security review on #4285 (the #4277 PR): <see cref="DarlingStoreConnection.PinSessionTimeZoneUtc"/>,
+/// Round-1 security review on #4285 (the #4277 PR): <see cref="DarlingStoreConnection.PinStoreSession"/>,
 /// <see cref="DarlingStoreConnection.EnsureStoreSearchPath"/> and <see cref="ViewerDataService.ApplyConnectionTimeout"/>
-/// used to set their one keyword by rewriting the caller's connection string through a builder. A builder's
+/// used to set their keywords by rewriting the caller's connection string through a builder. A builder's
 /// writer emits an explicit empty value (<c>Password=''</c>) as a bare <c>Key=</c>, and its own reader treats a
 /// bare <c>Key=</c> as "not set" — silently dropping the keyword and letting Npgsql fall back to a <c>PG*</c>
 /// environment variable or a default file where the caller's empty value meant "never fall back". All three now
-/// APPEND their one keyword to the caller's own string instead. This is the harness the review's fix
+/// APPEND their keywords to the caller's own string instead. This is the harness the review's fix
 /// recommendation described running against 24 inputs, committed: every OTHER keyword in the caller's string,
 /// including an explicit empty one, must survive byte for byte, and the output must literally start with the
 /// caller's own string.
@@ -46,12 +46,25 @@ public sealed class StoreConnectionStringAppendPinTests
 
     [Theory]
     [MemberData(nameof(RiskyConnectionStrings))]
-    public void PinSessionTimeZoneUtc_AppendsWithoutErasingAnyOtherKeyword(string label, string input)
+    public void PinStoreSession_AppendsWithoutErasingAnyOtherKeyword(string label, string input)
     {
-        var output = DarlingStoreConnection.PinSessionTimeZoneUtc(input);
+        var output = DarlingStoreConnection.PinStoreSession(input);
 
         AssertAppendedAndEveryOtherKeywordSurvives(input, output, label);
-        Assert.Equal("UTC", new NpgsqlConnectionStringBuilder(output).Timezone);
+        var parsed = new NpgsqlConnectionStringBuilder(output);
+        Assert.Equal("UTC", parsed.Timezone);
+        Assert.Equal(DarlingStoreConnection.StoreSearchPath, parsed.SearchPath);
+    }
+
+    [Theory]
+    [InlineData("SEARCHPATH=reporting,public", "reporting,public")]
+    [InlineData("Search Path=pg_catalog", "pg_catalog")]
+    public void PinStoreSession_KeepsASearchPathThatIsSet(string keyword, string expected)
+    {
+        var parsed = new NpgsqlConnectionStringBuilder(DarlingStoreConnection.PinStoreSession("Host=store;Database=darling;" + keyword));
+
+        Assert.Equal(expected, parsed.SearchPath);
+        Assert.Equal("UTC", parsed.Timezone);
     }
 
     [Theory]
@@ -98,11 +111,11 @@ public sealed class StoreConnectionStringAppendPinTests
     /// LAST value for a repeated keyword, so the appended one, being last, wins regardless of the existing
     /// key's case.</summary>
     [Fact]
-    public void PinSessionTimeZoneUtc_OverwritesAnExistingTimezoneInOddCase()
+    public void PinStoreSession_OverwritesAnExistingTimezoneInOddCase()
     {
         const string input = "Host=store;Database=darling;TIMEZONE=America/New_York";
 
-        var output = DarlingStoreConnection.PinSessionTimeZoneUtc(input);
+        var output = DarlingStoreConnection.PinStoreSession(input);
 
         var parsed = new NpgsqlConnectionStringBuilder(output);
         Assert.Equal("UTC", parsed.Timezone);
@@ -124,18 +137,16 @@ public sealed class StoreConnectionStringAppendPinTests
     }
 
     /// <summary>
-    /// <see cref="DarlingStoreConnection.PinSessionTimeZoneUtc"/> and <see cref="DarlingStoreConnection.EnsureStoreSearchPath"/>
+    /// <see cref="DarlingStoreConnection.PinStoreSession"/> and <see cref="DarlingStoreConnection.EnsureStoreSearchPath"/>
     /// both still parse the caller's string once, through <see cref="NpgsqlConnectionStringBuilder"/>, before
-    /// deciding what to append — <c>PinSessionTimeZoneUtc</c> to keep today's malformed-string exception at
-    /// this exact statement (round-1 review's Q2), <c>EnsureStoreSearchPath</c> as its unchanged presence
-    /// check. Pinned so neither parse is later mistaken for dead code and deleted.
+    /// deciding what to append — which keeps the malformed-string exception at this exact statement and tells whether a search path is set. Pinned so neither parse is later mistaken for dead code and deleted.
     /// </summary>
     [Fact]
-    public void PinSessionTimeZoneUtcAndEnsureStoreSearchPath_StillThrowOnAMalformedString()
+    public void PinStoreSessionAndEnsureStoreSearchPath_StillThrowOnAMalformedString()
     {
         const string malformed = "Host=store;sslmode=NotARealSslMode";
 
-        Assert.Throws<ArgumentException>(() => DarlingStoreConnection.PinSessionTimeZoneUtc(malformed));
+        Assert.Throws<ArgumentException>(() => DarlingStoreConnection.PinStoreSession(malformed));
         Assert.Throws<ArgumentException>(() => DarlingStoreConnection.EnsureStoreSearchPath(malformed));
     }
 

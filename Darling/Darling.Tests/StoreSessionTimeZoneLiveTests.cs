@@ -17,7 +17,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #4277 live proof: a STORE connection opened the way the product opens one
-/// (<c>DarlingStoreConnection.PinSessionTimeZoneUtc</c>) reports session <c>timezone</c> UTC even when the
+/// (<c>DarlingStoreConnection.PinStoreSession</c>) reports session <c>timezone</c> UTC even when the
 /// DATABASE's own default is <c>America/New_York</c> — proven on a #1776 own-store scratch database
 /// (<c>ALTER DATABASE ... SET timezone</c>, not the shared rig conf, so it means something on a UTC CI
 /// runner too, not only a rig deliberately set to New York).
@@ -78,8 +78,8 @@ public sealed class StoreSessionTimeZoneLiveTests
             Assert.Equal("America/New_York", await ShowTimeZoneAsync(unpinned, ct));
         }
 
-        /* The way the product opens a STORE connection: PinSessionTimeZoneUtc first, then the connection. */
-        var pinnedConnectionString = DarlingStoreConnection.PinSessionTimeZoneUtc(scratch.UnpinnedConnectionString);
+        /* The way the product opens a STORE connection: PinStoreSession first, then the connection. */
+        var pinnedConnectionString = DarlingStoreConnection.PinStoreSession(scratch.UnpinnedConnectionString);
         await using var connection = new NpgsqlConnection(pinnedConnectionString);
         await connection.OpenAsync(ct);
 

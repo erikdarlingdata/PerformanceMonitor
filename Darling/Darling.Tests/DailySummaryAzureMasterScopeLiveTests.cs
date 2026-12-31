@@ -60,9 +60,9 @@ public sealed class DailySummaryAzureMasterScopeLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
         /* #4981: the data source the code under test reads through is pinned to UTC the way every product store
-           connection is (DarlingStoreConnection.PinSessionTimeZoneUtc), so this class does not lean on the test
+           connection is (DarlingStoreConnection.PinStoreSession), so this class does not lean on the test
            run's own pin of the connection string. */
-        await using var postgres = NpgsqlDataSource.Create(DarlingStoreConnection.PinSessionTimeZoneUtc(cs!));
+        await using var postgres = NpgsqlDataSource.Create(DarlingStoreConnection.PinStoreSession(cs!));
         var bodySucceeded = false;
         try
         {
@@ -218,7 +218,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
     [Fact]
     public async Task OnAPoolOfOneConnection_TheDaysAndTheSweepRead_StayScoped() => await WithStoreAsync(async (s, ct) =>
     {
-        await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(DarlingStoreConnection.PinSessionTimeZoneUtc(ConnectionString!)) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString);
+        await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(DarlingStoreConnection.PinStoreSession(ConnectionString!)) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString);
 
         var scoped = await RangeAsync(one, MasterId, Separate, ct);
         var span = await DarlingHealthReader.GetWindowSignalsAsync(one, MasterId, Day1, Day2.AddDays(1), Separate, NullLogger.Instance, ct);

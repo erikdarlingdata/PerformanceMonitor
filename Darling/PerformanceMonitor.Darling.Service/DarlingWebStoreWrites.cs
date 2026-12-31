@@ -158,7 +158,7 @@ public sealed class WebAdminArm : IDisposable
 
                 if (_source is null && _connectionString() is { } connectionString)
                 {
-                    _source = PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinSessionTimeZoneUtc(
+                    _source = PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinStoreSession(
                         DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.WebAdminApplicationName)));
                 }
 

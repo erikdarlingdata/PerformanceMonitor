@@ -709,7 +709,7 @@ public static partial class DarlingCliCommands
         try
         {
             await using var dataSource = PostgresTlsChainPolicy.CreateDataSource(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             var editStore = new DarlingMcpServerAdminTools.PostgresServerEditStore(dataSource);
 
