@@ -550,8 +550,8 @@ public partial class DuckDbInitializer
             catch (Exception ex)
             {
                 /* Import may fail if schema changed between versions — that's okay,
-                   the normal initialization will create any missing tables. IMPORT DATABASE is not one
-                   transaction, so a failure partway can leave some tables loaded. */
+                   the normal initialization creates the tables. DuckDB rolls a failed IMPORT DATABASE back whole,
+                   so no table is left loaded without the others (#14178). */
                 _logger?.LogWarning(ex, "Could not import Parquet data — starting without all of the old data (none or only part of it was loaded). " +
                     "Parquet files preserved at {ExportDir} for manual recovery; the old database file is preserved at {BackupPath}.",
                     exportDir, backupPath);
