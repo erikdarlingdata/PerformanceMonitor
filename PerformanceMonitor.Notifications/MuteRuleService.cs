@@ -153,6 +153,15 @@ public class MuteRuleService
     /// <summary>Saves an edit, unless the rule no longer has the settings of <paramref name="opened"/>, the rule the edit was made on.</summary>
     public async Task<MuteRuleEditResult> UpdateRuleAsync(MuteRule updated, MuteRule opened)
     {
+        lock (_lock)
+        {
+            var cached = _rules.Find(r => r.Id == updated.Id);
+            if (cached == null || !SameSettings(cached, opened) || !_editsInProgress.Add(updated.Id))
+            {
+                return MuteRuleEditResult.Changed;
+            }
+        }
+
         try
         {
             try

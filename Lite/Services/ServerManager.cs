@@ -531,6 +531,12 @@ public class ServerManager
         lock (_serversLock)
         {
             var existing = _servers.FirstOrDefault(s => s.Id == server.Id);
+            /* The edit was made on the entry as it was opened: writing it would undo a change made since. */
+            if (opened != null && (existing == null || !existing.HasSameEditedSettings(opened)))
+            {
+                throw new ServerChangedException();
+            }
+
             if (existing == null)
             {
                 throw new InvalidOperationException($"Server with ID {server.Id} not found");
