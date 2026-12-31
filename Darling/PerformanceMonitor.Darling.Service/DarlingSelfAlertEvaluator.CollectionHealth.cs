@@ -144,6 +144,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
             : _collectionWatchStart.AddOrUpdate(key, now, (_, current) => current == Unstamped ? now : current);
     }
 
+    /// <summary>Judges the collection signals of one sweep and applies the answer.</summary>
+    /// <param name="sweepGeneration">As on <see cref="ApplyCollectionStoppedAsync"/>.</param>
+    internal async Task JudgeAndApplyCollectionStoppedAsync(
+        int serverId, string serverName, DateTime? lastSuccessUtc, int recentRunCount, int recentSuccessCount,
+        CancellationToken cancellationToken, int? sweepGeneration = null)
+    {
+        var stopped = JudgeCollectionStopped(serverId, lastSuccessUtc, recentRunCount, recentSuccessCount, out var reason);
+        await ApplyCollectionStoppedAsync(serverId, serverName, stopped, reason, cancellationToken, sweepGeneration);
+    }
+
     /// <summary>
     /// Edge-applies the collection-stopped state alert (#5489): fires on entry, repeats only if
     /// <c>connection_refire_minutes</c> is above 0 or no channel took it (#4795), and writes one recovery row.
