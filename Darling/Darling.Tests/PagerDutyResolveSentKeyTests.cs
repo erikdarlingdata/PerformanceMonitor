@@ -90,6 +90,8 @@ public sealed class PagerDutyResolveSentKeyTests
         var clear = JsonDocument.Parse(endpoint.Bodies[1]).RootElement;
         Assert.Equal("resolved", clear.GetProperty("status").GetString());
         Assert.Contains("&dedup=" + Uri.EscapeDataString(fresh), clear.GetProperty("triage").GetString(), StringComparison.Ordinal);
+        Assert.All(endpoint.Bodies, body => Assert.Contains(
+            "&sid=" + ServerKey, JsonDocument.Parse(body).RootElement.GetProperty("triage").GetString(), StringComparison.Ordinal));
     }
 
     private static DarlingAlertDeliverer Build(

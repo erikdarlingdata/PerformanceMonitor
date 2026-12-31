@@ -45,6 +45,29 @@ public class TriageLinkTests
     }
 
     [Theory]
+    [InlineData("7", "&sid=7")]
+    [InlineData("-1262701", "&sid=-1262701")]
+    [InlineData("0", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    [InlineData("SRV", null)]
+    [InlineData("99999999999", null)]
+    public void Build_CarriesTheServerId_OnlyWhenTheKeyIsOne(string? serverKey, string? expected)
+    {
+        var url = TriageLink.Build("http://box:5153", "SRV", "High CPU", Fired, "k", serverKey)!;
+
+        Assert.Contains("server=SRV&", url, StringComparison.Ordinal);
+        if (expected is null)
+        {
+            Assert.DoesNotContain("sid=", url, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.EndsWith(expected, url, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]

@@ -8,7 +8,7 @@
 
 /*
  * Alert triage page (#2710) — the landing page for the link every alert webhook carries. Deep-link only (no
- * sidebar entry): the route is #/triage?server=...&metric=...&at=...&dedup=..., the exact query the delivery
+ * sidebar entry): the route is #/triage?server=...&metric=...&at=...&dedup=...&sid=..., the exact query the delivery
  * channels compute, echoed to GET /api/triage which assembles everything server-side in one response — the
  * matching alert-history row(s), notes about anything it could not resolve, and the alert-type-relevant
  * sections, each the output of the SAME /api/read tool the rest of the dashboard renders. Sections render
@@ -105,14 +105,14 @@ function sectionCard(section) {
    dev yet, or this build predates it) does the page fall back to the legacy /api/triage assembly below — so the
    route works whichever endpoint is live. Status refresh on the 60s poll is OUT of scope here: it needs the poll
    guard #4222(d) adds to app.js's refresh(), which is not in this slice. */
-async function renderAlertNotebook(main, box, server, metric, at, dedup) {
+async function renderAlertNotebook(main, box, server, metric, at, dedup, sid) {
   /* #4368: the same route-change guard renderView (views.js) already uses for its own await gap — captured
      BEFORE the first await, so a hashchange between now and any later check is visible. Threaded into
      renderNotebookDoc as `opts.isLive` so its alert-mode read cells can drop a result that lands after the
      viewer has navigated off #/triage, without cancelling the fetch or starving the limiter's next slot. */
   const ourHash = location.hash;
   const isLive = () => location.hash === ourHash;
-  const res = await apiGet("/api/alert-notebook" + buildQuery({ server, metric, at, dedup }));
+  const res = await apiGet("/api/alert-notebook" + buildQuery({ server, metric, at, dedup, sid }));
   if (res.kind === "error" && res.status === 404) return false; // not on this build — caller falls back
   if (res.kind === "error") {
     mount(box, errorStrip(res.message));
@@ -186,6 +186,7 @@ export async function renderTriage(main, queryString) {
   const metric = params.get("metric") || "";
   const at = params.get("at") || "";
   const dedup = params.get("dedup") || "";
+  const sid = params.get("sid") || "";
 
   if (!server && !metric && !dedup) {
     mount(main, [
@@ -206,10 +207,10 @@ export async function renderTriage(main, queryString) {
 
   mount(box, loadingStrip("Assembling triage context…"));
 
-  const handled = await renderAlertNotebook(main, box, server, metric, at, dedup);
+  const handled = await renderAlertNotebook(main, box, server, metric, at, dedup, sid);
   if (handled) return;
 
-  const res = await apiGet("/api/triage" + buildQuery({ server, metric, at, dedup }));
+  const res = await apiGet("/api/triage" + buildQuery({ server, metric, at, dedup, sid }));
   if (res.kind === "error") return mount(box, errorStrip(res.message));
 
   const t = res.data || {};
