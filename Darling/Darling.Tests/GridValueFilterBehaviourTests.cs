@@ -381,6 +381,17 @@ public sealed class GridValueFilterBehaviourTests
     }
 
     [Fact]
+    public void AKeptFilter_OfOneComparisonTable_IsNotTakenByTheOtherOnTheSamePage()
+    {
+        var r = Run("keptCompareTables");
+        static string[] Names(JsonElement e) => e.EnumerateArray().Select(n => n.GetString()!).ToArray();
+        Assert.Equal(new[] { "n0", "n2" }, Names(r.GetProperty("filtered")));
+        Assert.Equal(new[] { "n0", "n1", "n2" }, Names(r.GetProperty("queries")));
+        Assert.Equal(new[] { "n0", "n2" }, Names(r.GetProperty("procedures")));
+        Assert.Equal(new[] { "n0", "n2" }, Names(r.GetProperty("proceduresAgain")));
+    }
+
+    [Fact]
     public void ADoesNotContainFilter_IsKeptUnderAFieldAnOlderBuildDoesNotRead_AndAnUnknownOperatorIsDropped()
     {
         var r = Run("keptNotContains");
