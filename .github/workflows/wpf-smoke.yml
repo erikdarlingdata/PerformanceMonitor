@@ -12,8 +12,12 @@ name: WPF smoke
 # #10490: after each walk the job publishes the UiWalk driver (tools/ui-smoke-wpf/walk) as a self-contained single-file exe and
 # runs it against the same seeded app: Lite on its seeded folder, the viewer through DARLING_CONFIG. UiWalk selects every tab
 # and nested tab at maximized and at 1280x800 (the runner's display is set to 1920x1080 first), scrolls pages and grids to the bottom,
-# and writes full-window PNGs, a JSON dump of every visible element and one report.md. The job uploads that folder as the
-# ui-walk artifact and the exe as ui-walk-exe, kept 7 days, so each nightly has a full set of frames to walk.
+# and writes full-window PNGs, a JSON dump of every visible element and one report.md.
+#
+# #14197: the viewer's two sizes do not fit in one time limit, so the smoke job has two legs. `main` runs the checks, Lite's walk
+# and the viewer's walk at 1280x800. `viewer-max` runs only the viewer's walk at maximized. `ui-walk` holds the folders lite,
+# viewer-1280x800 and viewer-max, joined from the legs, and ui-walk-exe holds the exe. Both are kept 7 days. A walk that reaches
+# --max-minutes passes with a warning, and its log, report.md and the job summary list the screens it did not reach.
 #
 # Triggers: the nightly (workflow_call) and a manual dispatch. It no longer runs on pull requests (#6656): the pull request
 # workflow (pr.yml) is the one per-PR CI system, so this smoke is a nightly and on-demand check.
@@ -24,9 +28,9 @@ name: WPF smoke
 #   * `changes` works out, on every event, whether the smoke is needed: a non-draft pull request that changes Lite, the Darling
 #     viewer or its storage, the harness, the seed or this workflow (the list the old filter held), or any event that is not a
 #     pull request (the nightly, a dispatch). A draft pull request is skipped until it is marked ready.
-#   * `smoke` runs only when `changes` says so.
+#   * `smoke` runs only when `changes` says so. With skip_ui_walk it has no `viewer-max` leg.
 #   * `WPF smoke (result)` always runs and is the one check to require: success when the smoke passed or was not needed, failure
-#     when the smoke failed, was cancelled, or `changes` itself failed.
+#     when a leg or the joining of the walk failed or was cancelled, or `changes` itself failed.
 on:
   # The nightly runs it as a reusable workflow (nightly.yml, outside publish's needs).
   workflow_call:
@@ -93,15 +97,17 @@ jobs:
           fi
 
   smoke:
-    name: WPF smoke (Lite and the Darling viewer)
+    name: WPF smoke (${{ matrix.leg == 'main' && 'Lite and the Darling viewer' || 'the Darling viewer, maximized' }})
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: windows-latest
-    # Before the UiWalk runs, expect 4 to 6 minutes warm (restore and builds of Lite, the service and the viewer 3, PostgreSQL and
-    # the store migration 1, the LiteWalkTests and ViewerWalkTests checks under 1), and 3 more on a cold pg-runtime cache. The two
-    # UiWalk runs (#10490) stop themselves at 25 minutes (Lite) and 40 minutes (viewer: four servers at two sizes) with
-    # --max-minutes, 65 minutes in all, so the job's limit is 90.
+    # The UiWalk runs stop themselves with --max-minutes, at 25 minutes (Lite) and 40 minutes (the viewer at one size). The rest of
+    # the main leg takes about 10 minutes, and 3 more on a cold pg-runtime cache.
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(inputs.skip_ui_walk && '["main"]' || '["main", "viewer-max"]') }}
     steps:
       - uses: actions/checkout@v7
 
@@ -139,8 +145,10 @@ jobs:
       - name: Restore the harness, the service and the viewer (locked)
         shell: pwsh
         run: |
-          dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --locked-mode
-          if ($LASTEXITCODE -ne 0) { throw "restore of the harness failed ($LASTEXITCODE)" }
+          if ('${{ matrix.leg }}' -eq 'main') {
+            dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --locked-mode
+            if ($LASTEXITCODE -ne 0) { throw "restore of the harness failed ($LASTEXITCODE)" }
+          }
           dotnet restore Darling/PerformanceMonitor.Darling.Service/PerformanceMonitor.Darling.Service.csproj --locked-mode
           if ($LASTEXITCODE -ne 0) { throw "restore of the service failed ($LASTEXITCODE)" }
           dotnet restore Darling/PerformanceMonitor.Darling.Viewer/PerformanceMonitor.Darling.Viewer.csproj --locked-mode
@@ -149,6 +157,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "restore of the walk driver failed ($LASTEXITCODE)" }
 
       - name: Build the harness and Lite
+        if: ${{ matrix.leg == 'main' }}
         shell: pwsh
         run: dotnet build tools/ui-smoke-wpf/UiSmokeWpf.csproj -c Release --no-restore --nologo -v q
 
@@ -170,6 +179,7 @@ jobs:
           Get-ChildItem "$env:RUNNER_TEMP\ui-walk-exe" | Select-Object Name, Length
 
       - name: Run the Lite walk
+        if: ${{ matrix.leg == 'main' }}
         shell: pwsh
         env:
           UI_SMOKE_OUT: ${{ runner.temp }}\wpf-smoke\lite
@@ -179,7 +189,7 @@ jobs:
 
       # The walk driver on the same seeded Lite folder the walk above just used (the harness leaves it in place).
       - name: Run the UiWalk driver on Lite
-        if: ${{ !inputs.skip_ui_walk }}
+        if: ${{ matrix.leg == 'main' && !inputs.skip_ui_walk }}
         shell: pwsh
         run: |
           $exe = (Resolve-Path "tools/ui-smoke-wpf/bin/Release/net10.0-windows/PerformanceMonitorLite.exe").Path
@@ -249,7 +259,7 @@ jobs:
           ./tools/ui-smoke/run-ui-smoke.ps1 -PgBin "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin" -PgPort 5541 -WorkDir "$env:RUNNER_TEMP\ui-smoke" -NoBuild -SeedOnly
 
       - name: Run the viewer walk
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.leg == 'main' }}
         shell: pwsh
         env:
           UI_SMOKE_OUT: ${{ runner.temp }}\wpf-smoke\viewer
@@ -267,8 +277,9 @@ jobs:
         env:
           DARLING_CONFIG: ${{ runner.temp }}\ui-smoke\cfg\darling.json
           VIEWER_EXE: ${{ github.workspace }}\Darling\PerformanceMonitor.Darling.Viewer\bin\Release\net10.0-windows\PerformanceMonitor.Darling.Viewer.exe
+          SIZE: ${{ matrix.leg == 'main' && '1280x800' || 'max' }}
         run: |
-          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app viewer --exe $env:VIEWER_EXE --servers ui-sql,ui-pg,ui-cloud-pg,ui-cloud-sql --out "$env:RUNNER_TEMP\ui-walk\viewer" --settle-ms 500 --max-minutes 40
+          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app viewer --exe $env:VIEWER_EXE --servers ui-sql,ui-pg,ui-cloud-pg,ui-cloud-sql --sizes $env:SIZE --out "$env:RUNNER_TEMP\ui-walk\viewer-$env:SIZE" --settle-ms 500 --max-minutes 40
           if ($LASTEXITCODE -ne 0) { throw "the UiWalk driver failed on the viewer ($LASTEXITCODE); the ui-walk artifact has what it saved" }
 
       - name: Lite log tail
@@ -296,7 +307,7 @@ jobs:
           }
 
       - name: Upload screenshots
-        if: always()
+        if: ${{ always() && matrix.leg == 'main' }}
         uses: actions/upload-artifact@v6
         with:
           name: wpf-smoke
@@ -304,18 +315,18 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-      # #10490: the walk's frames, JSON and reports, and the exe that made them.
+      # #10490: the walk's frames, JSON and reports, and the exe that made them. The walk-artifact job joins the parts into ui-walk.
       - name: Upload the walk
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: ui-walk
+          name: ui-walk-part-${{ matrix.leg }}
           path: ${{ runner.temp }}\ui-walk
           retention-days: 7
           if-no-files-found: ignore
 
       - name: Upload the walk exe
-        if: always()
+        if: ${{ always() && matrix.leg == 'main' }}
         uses: actions/upload-artifact@v6
         with:
           name: ui-walk-exe
@@ -332,11 +343,26 @@ jobs:
           $bin = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin"
           if (Test-Path "$bin\pg_ctl.exe") { & "$bin\pg_ctl.exe" -D "$env:RUNNER_TEMP\darling-pgdata" -m fast stop }
 
+  # People and tools download the walk by the one name ui-walk, and two legs cannot upload to one name.
+  # The parts stay, so a rerun of one failed leg still joins both.
+  walk-artifact:
+    name: WPF smoke (join the walk)
+    needs: [changes, smoke]
+    if: ${{ !cancelled() && needs.changes.outputs.run == 'true' && !inputs.skip_ui_walk }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/upload-artifact/merge@v6
+        with:
+          name: ui-walk
+          pattern: ui-walk-part-*
+          retention-days: 7
+
   # The one check to require. Always runs, so a pull request the smoke does not apply to (no smoke paths changed, or a draft)
   # still reports success; a failed, cancelled or never-started smoke reports failure.
   result:
     name: WPF smoke (result)
-    needs: [changes, smoke]
+    needs: [changes, smoke, walk-artifact]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -347,8 +373,9 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           RUN_NEEDED: ${{ needs.changes.outputs.run }}
           SMOKE_RESULT: ${{ needs.smoke.result }}
+          JOIN_RESULT: ${{ needs.walk-artifact.result }}
         run: |
-          echo "changes: $CHANGES_RESULT (smoke needed: ${RUN_NEEDED:-unknown}); smoke: $SMOKE_RESULT"
+          echo "changes: $CHANGES_RESULT (smoke needed: ${RUN_NEEDED:-unknown}); smoke: $SMOKE_RESULT; join the walk: $JOIN_RESULT"
           if [ "$CHANGES_RESULT" != "success" ]; then
             echo "::error::Could not work out whether the smoke is needed ($CHANGES_RESULT)."
             exit 1
@@ -357,9 +384,10 @@ jobs:
             echo "The smoke was not needed (no smoke paths changed, or a draft pull request): success."
             exit 0
           fi
-          if [ "$SMOKE_RESULT" = "success" ]; then
+          # The join is skipped with skip_ui_walk.
+          if [ "$SMOKE_RESULT" = "success" ] && { [ "$JOIN_RESULT" = "success" ] || [ "$JOIN_RESULT" = "skipped" ]; }; then
             echo "The smoke passed."
             exit 0
           fi
-          echo "::error::The WPF smoke did not pass ($SMOKE_RESULT)."
+          echo "::error::The WPF smoke did not pass (smoke: $SMOKE_RESULT, join the walk: $JOIN_RESULT)."
           exit 1

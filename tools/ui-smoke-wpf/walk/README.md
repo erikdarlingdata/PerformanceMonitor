@@ -56,7 +56,7 @@ UiWalk.exe --app viewer --attach 4242 --out C:\walk\viewer
 | `--max-servers <N>` | Walk at most N servers. |
 | `--tabs <list>` | Comma list of text pieces. UiWalk captures a tab only when its path contains one of them. A path reads like `Queries > Top Queries by Duration`. |
 | `--settle-ms <N>` | The pause between two reads of the layout. The default is 800. |
-| `--max-minutes <N>` | Stop cleanly after N minutes and say so in the report. A value of 0 or less means no limit, which is also the default. |
+| `--max-minutes <N>` | Stop cleanly after N minutes and list the screens that were not reached. A value of 0 or less means no limit, which is also the default. |
 
 The exit code is 0 when the walk saved frames. It is 1 when it saved none or failed, and 2 when the command line is wrong.
 
@@ -74,7 +74,7 @@ The exit code is 0 when the walk saved frames. It is 1 when it saved none or fai
 <out>/<size>/<server>/<nn>-<tab path>/s1-01.json
 ```
 
-`top` is the tab as it first shows. `s1-01` is the first scrolled frame of the first scrollable page or grid in the tab.
+`top` is the tab as it first shows. `s1-01` is the first scrolled frame of the first scrollable page or grid in the tab. The server list stands beside every tab, so its scrolled frames are saved only with the first tab of each size.
 
 Before it saves a frame, UiWalk reads the rectangles of the visible elements until two reads in a row match. If they never match, the frame is saved anyway and the report says the layout was still moving.
 
@@ -120,6 +120,14 @@ The cut-off check compares an element with what the user can see of its parent: 
 Before UiWalk saves a tab's top frame it waits, for up to 30 seconds, while any visible Text on the page starts with "Loading" (ignoring case). A page that has loaded adds no time. When the wait runs out the frame is saved anyway, its row in the Frames table and the Notes say it was saved while the page still read Loading, and the summary counts those frames. `--max-minutes` still ends the wait.
 
 The report also lists unexpected windows, servers it failed to open, tabs it skipped, and the point where `--max-minutes` stopped it.
+
+## What it did not reach
+
+The log and the report's Not reached section list each planned tab that the walk did not finish, by size and server, with counts. The GitHub job summary gets the same list when `GITHUB_STEP_SUMMARY` is set, and a GitHub Actions run also gets a warning with the counts. The exit code does not change. When nothing is missing, one line says that every planned screen was reached.
+
+* A server or size whose walk never began shows as `not started`, because its tabs were never read.
+* A tab that was not opened can have nested tabs. They are listed only when the same run walked that server at another size, so the count says `at least`.
+* A tab whose screenshot failed or whose scrolled frames were cut short counts as not reached.
 
 ## What it touches
 

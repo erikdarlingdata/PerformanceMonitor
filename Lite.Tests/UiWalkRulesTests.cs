@@ -479,4 +479,72 @@ public sealed class UiWalkRulesTests
     {
         Assert.Equal(expected, PickerRows.ShownCount(text));
     }
+
+    /// <summary>A walk of two sizes that stops at the second: one tab reached, one not opened (its nested tab is known from the first
+    /// size), and a second server never started (#14197).</summary>
+    [Fact]
+    public void A_walk_that_stops_early_lists_the_screens_and_the_servers_it_did_not_reach()
+    {
+        var plan = new WalkPlan(new[] { "max", "1280x800" }, new[] { "a", "b" });
+        var cpu = WalkPlan.Key("", "Cpu");
+        var nested = WalkPlan.Key(cpu, "Detail");
+
+        plan.Start("max", "a");
+        foreach (var (key, name) in new[] { ("Home", "Home"), (cpu, "CPU"), (nested, "CPU > Detail") })
+        {
+            plan.See(key, name);
+            plan.Reach(key);
+        }
+
+        plan.Start("max", "b");
+        plan.Start("1280x800", "a");
+        plan.See("Home", "Home");
+        plan.See(cpu, "CPU");
+        plan.Reach("Home");
+
+        Assert.Equal(
+            new[]
+            {
+                "Screens not reached: at least 2 planned screens, 1 server walk not started", "",
+                "- 1280x800", "  - a: 2 screens", "    - CPU", "    - CPU > Detail", "  - b: not started",
+            },
+            WalkPlan.Describe(plan.Missed()));
+    }
+
+    /// <summary>The parent's own frames were cut short, so its nested tabs are planned at this size and known from the other. One nested
+    /// tab is reached, one is not, and the second of two tabs with one name is not.</summary>
+    [Fact]
+    public void A_missed_screen_is_listed_once_and_a_reached_one_is_not_listed()
+    {
+        var plan = new WalkPlan(new[] { "max", "1280x800" }, new[] { "a" });
+        var same = WalkPlan.Occurrences(new[] { "Same", "Other", "Same" });
+        var one = WalkPlan.Key("Cpu", "One");
+        var two = WalkPlan.Key("Cpu", "Two");
+        var screens = new[] { (same[0], "Same"), (same[1], "Other"), (same[2], "Same"), ("Cpu", "CPU"), (one, "CPU > One"), (two, "CPU > Two") };
+
+        plan.Start("max", "a");
+        foreach (var (key, name) in screens)
+        {
+            plan.See(key, name);
+            plan.Reach(key);
+        }
+
+        plan.Start("1280x800", "a");
+        foreach (var (key, name) in screens) plan.See(key, name);
+        foreach (var key in new[] { same[0], same[1], one }) plan.Reach(key);
+
+        Assert.Equal(new[] { "Same", "CPU", "CPU > Two" }, Assert.Single(plan.Missed()).Screens);
+    }
+
+    [Fact]
+    public void A_walk_that_reached_every_screen_says_so_in_one_line()
+    {
+        var plan = new WalkPlan(new[] { "max" }, Array.Empty<string>());
+        plan.SetServers("max", new[] { "a" });
+        plan.Start("max", "a");
+        plan.See("Home", "Home");
+        plan.Reach("Home");
+
+        Assert.Equal(new[] { "Every planned screen was reached." }, WalkPlan.Describe(plan.Missed()));
+    }
 }

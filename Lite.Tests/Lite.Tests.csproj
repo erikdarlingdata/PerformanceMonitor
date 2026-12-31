@@ -124,6 +124,8 @@
     <Compile Include="..\tools\ui-smoke-wpf\walk\LoadingRule.cs" Link="LoadingRule.cs" />
     <!-- #10507: the rule that reads every row of the scrolling server list, compiled here so its tests run with this suite. -->
     <Compile Include="..\tools\ui-smoke-wpf\walk\PickerRows.cs" Link="PickerRows.cs" />
+    <!-- #14197: the plan and its missing list. -->
+    <Compile Include="..\tools\ui-smoke-wpf\walk\WalkPlan.cs" Link="WalkPlan.cs" />
     <!-- #10204: the shared status word oracle, one file both suites compile so Lite and Darling answer the same word for the same stored state. -->
     <Compile Include="..\tests\Shared\StatusWordParity.cs" Link="StatusWordParity.cs" />
     <Compile Include="..\tests\Shared\EvidenceTargetsFixture.cs" Link="EvidenceTargetsFixture.cs" />
