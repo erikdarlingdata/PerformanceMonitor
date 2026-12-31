@@ -342,6 +342,8 @@ LIMIT 1", firstExecution, ct);
     {
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(timescale: true, ct);
+        /* The seed holds intervals from before the window: without them the server's first interval is inside it. */
+        await PurgeTableAsync(rig.Connection, S, ct);
         await SeedOlderServerAsync(rig.Connection, "query_store_interval_wide", S.AddDays(-3), ct);
         await SnapshotAsync(rig, "snap_raw", DarlingDataReader.QueryStoreTopSql, S, ct);
         await DropRawChunksOlderThanAsync(rig, S.AddDays(2), ct);
