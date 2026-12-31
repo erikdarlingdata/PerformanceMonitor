@@ -230,7 +230,7 @@ internal static class DarlingQueryStoreAbortsReader
     /// Everything from the per-query fold down. Averages are execution-weighted over the aborted rows only. A query with no
     /// aborted or exception run fails the HAVING. The page is cut before the text lookup, so the lateral runs for kept rows only.
     /// </summary>
-    internal const string Tail = $$"""
+    internal static string Tail => $$"""
         ranked AS (
             SELECT
                 database_name,
@@ -262,6 +262,7 @@ internal static class DarlingQueryStoreAbortsReader
                               WHERE x.server_id = $1
                               AND   x.database_name = r.database_name
                               AND   x.query_id = r.query_id
+                              AND   {{QueryStoreTextStore.OfThisStatement("x", "r.last_failed_time")}}
                               AND   {{QueryStoreSelfStatement.SelfOfStoredText}})
             ORDER BY r.aborted_runs + r.exception_runs DESC,
                      CAST(r.aborted_runs + r.exception_runs AS double precision) / NULLIF(r.total_runs, 0) DESC NULLS LAST,
@@ -284,7 +285,7 @@ internal static class DarlingQueryStoreAbortsReader
             /* The top read's text lookup: the collector's text table first, then the newest inline text inside the read's own window. */
             SELECT COALESCE(
                        (
-                           SELECT x.query_sql_text
+                           SELECT {{QueryStoreTextStore.TextFor("x", "p.last_failed_time")}}
                            FROM query_store_text AS x
                            WHERE x.server_id = $1
                            AND   x.database_name = p.database_name
@@ -307,7 +308,7 @@ internal static class DarlingQueryStoreAbortsReader
         ORDER BY p.failed_runs DESC, p.failed_share DESC NULLS LAST, p.database_name, p.query_id, p.query_hash
         """;
 
-    internal const string RawSql = RawPrefix + "\n" + Tail;
+    internal static readonly string RawSql = RawPrefix + "\n" + Tail;
 
     internal static readonly string TableSql = TablePrefix + "\n" + Tail;
 
