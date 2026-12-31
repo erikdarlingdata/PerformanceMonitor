@@ -1,0 +1,196 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Notifications;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>A self-alert whose condition ended while the service was down gets its closing notice from the first clean look after the start.</summary>
+public sealed class StateAlertCloseAfterRestartTests
+{
+    private const int ServerId = 424244;
+    private const string Name = "CLOSE-SRV";
+    private static readonly DateTime T0 = new(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc);
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static DarlingSelfAlertTests.Harness NewHarness()
+    {
+        var h = new DarlingSelfAlertTests.Harness
+        {
+            AgentAlertSetupEnabled = true,
+            BackupOverdueEnabled = true,
+            LogBackupOverdueEnabled = true,
+            CheckDbOverdueEnabled = true,
+            IdentityCapacityEnabled = true,
+        };
+        /* Every alert sent is an open fire in the history, whatever closed it later: only the evaluator's own memory stops a second close. */
+        h.History.StandingFor = (server, metric) => new AlertHistoryStanding(
+            h.Deliverer.Outcomes.Where(o => o.ServerKey == server && o.MetricName == metric)
+                .Select(_ => new AlertHistoryFire(T0, 1, null)).ToList(),
+            Array.Empty<AlertHistoryClear>());
+        return h;
+    }
+
+    private static DatabaseProtectionFact Database(
+        string name, DateTime capture, TimeSpan full, TimeSpan log, TimeSpan checkDb, string checkDbState = DatabaseProtectionCollector.CheckDbChecked) =>
+        new(name, "ONLINE", "FULL", capture.AddDays(-400), null, DatabaseProtectionCollector.PlatformNative,
+            capture - checkDb, checkDbState,
+            capture - full, DatabaseProtectionCollector.BackupRecorded,
+            capture - log, DatabaseProtectionCollector.BackupRecorded);
+
+    private static DatabaseProtectionRead Protection(DateTime now, bool full = false, bool log = false, bool checkDb = false)
+    {
+        var capture = now.AddMinutes(-5);
+        return new DatabaseProtectionRead(
+            new[]
+            {
+                Database("Sales", capture, TimeSpan.FromDays(full ? 60 : 1), log ? TimeSpan.FromDays(3) : TimeSpan.FromMinutes(10), TimeSpan.FromDays(checkDb ? 90 : 3)),
+            },
+            capture);
+    }
+
+    private static AgentAlertRead AgentAlerts(DateTime now, bool complete)
+    {
+        var alerts = new List<AgentAlertFact>();
+        if (complete)
+        {
+            foreach (var severity in AgentAlertStatus.RequiredSeverities)
+            {
+                alerts.Add(new(alerts.Count + 1, $"Severity {severity}", true, "MSSQLSERVER", 0, severity, null, null, null, 300, null, null, 0, null, 1, 1, null, null));
+            }
+
+            foreach (var error in AgentAlertStatus.RequiredErrors)
+            {
+                alerts.Add(new(alerts.Count + 1, $"Error {error}", true, "MSSQLSERVER", error, 0, null, null, null, 300, null, null, 0, null, 1, 1, null, null));
+            }
+        }
+
+        return new AgentAlertRead(alerts, now.AddMinutes(-5), now.AddMinutes(-5), 1);
+    }
+
+    private static Task LookAsync(DarlingSelfAlertEvaluator e, string metric, DateTime now, bool broken) => metric switch
+    {
+        DarlingSelfAlertEvaluator.AgentDownMetric => e.ApplyAgentNotRunningAsync(ServerId, Name, !broken, true, Ct),
+        DarlingSelfAlertEvaluator.AgentAlertSetupMetric => e.ApplyAgentAlertSetupAsync(ServerId, Name, AgentAlerts(now, complete: !broken), Ct),
+        DarlingSelfAlertEvaluator.BackupOverdueMetric => e.ApplyDatabaseProtectionAsync(ServerId, Name, Protection(now, full: broken), Ct),
+        DarlingSelfAlertEvaluator.LogBackupOverdueMetric => e.ApplyDatabaseProtectionAsync(ServerId, Name, Protection(now, log: broken), Ct),
+        DarlingSelfAlertEvaluator.CheckDbOverdueMetric => e.ApplyDatabaseProtectionAsync(ServerId, Name, Protection(now, checkDb: broken), Ct),
+        DarlingSelfAlertEvaluator.IdentityCapacityMetric => e.ApplyIdentityCapacityAsync(ServerId, Name, new IdentityCapacityRead(
+            new[] { new IdentityColumnFact("Sales", "dbo", "Orders", "Id", "int", 10, null, null, null, broken ? 99 : 10, T0, null, null) },
+            new[] { new IdentityScannedDatabase("Sales", T0) }), Ct),
+        DarlingSelfAlertEvaluator.CustomRuleHealthMetric => e.ApplyCustomRuleHealthAsync(
+            broken ? new CustomAlertHealthReport(new[] { new CustomAlertRuleHealthIssue(1, "rule", "invalid metric") }, Array.Empty<CustomAlertRuleHealthIssue>()) : CustomAlertHealthReport.Empty, Ct),
+        DarlingSelfAlertEvaluator.ExternalAlertsUndeliveredMetric => e.ApplyExternalAlertsAsync(new DarlingSelfAlertEvaluator.ExternalAlertsReport(
+            broken ? new[] { new ExternalAlertUndeliveredCount("etl", "failed", 1) } : Array.Empty<ExternalAlertUndeliveredCount>()), Ct),
+        _ => throw new ArgumentOutOfRangeException(nameof(metric), metric, null),
+    };
+
+    [Theory]
+    [InlineData(DarlingSelfAlertEvaluator.AgentDownMetric, "Agent Restarted")]
+    [InlineData(DarlingSelfAlertEvaluator.AgentAlertSetupMetric, "Agent Alert Gaps Cleared")]
+    [InlineData(DarlingSelfAlertEvaluator.BackupOverdueMetric, "Backup Overdue Cleared")]
+    [InlineData(DarlingSelfAlertEvaluator.LogBackupOverdueMetric, "Log Backup Overdue Cleared")]
+    [InlineData(DarlingSelfAlertEvaluator.CheckDbOverdueMetric, "CHECKDB Overdue Cleared")]
+    [InlineData(DarlingSelfAlertEvaluator.IdentityCapacityMetric, "Identity Capacity Cleared")]
+    [InlineData(DarlingSelfAlertEvaluator.CustomRuleHealthMetric, DarlingSelfAlertEvaluator.CustomRuleHealthResolvedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.ExternalAlertsUndeliveredMetric, DarlingSelfAlertEvaluator.ExternalAlertsDeliveredAgainMetric)]
+    public async Task AnAlertThatEndedWhileTheServiceWasDown_IsClosedOnce_AndOnlyWhenOneIsOpen(string metric, string closing)
+    {
+        var h = NewHarness();
+        await LookAsync(h.Build(), metric, h.Now, broken: false);
+        Assert.Empty(h.History.Records);
+
+        await LookAsync(h.Build(), metric, h.Now, broken: true);
+        Assert.Equal(metric, Assert.Single(h.Deliverer.Outcomes).MetricName);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await LookAsync(restarted, metric, h.Now, broken: false);
+        Assert.Equal(closing, Assert.Single(h.History.Records).MetricName);
+
+        await LookAsync(restarted, metric, h.Now, broken: false);
+        Assert.Single(h.History.Records);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task AnOverdueAlert_WaitsAfterARestart_WhileADatabaseIsNotJudged()
+    {
+        var h = NewHarness();
+        await LookAsync(h.Build(), DarlingSelfAlertEvaluator.CheckDbOverdueMetric, h.Now, broken: true);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        var good = Protection(h.Now);
+        var capture = good.NewestCapture!.Value;
+        var unread = Database("Sales", capture, TimeSpan.FromDays(1), TimeSpan.FromMinutes(10), TimeSpan.FromDays(3), DatabaseProtectionCollector.CheckDbUnknown) with { LastGoodCheckDbTime = null };
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, new DatabaseProtectionRead(new[] { unread }, capture), Ct);
+        Assert.Empty(h.History.Records);
+
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, good, Ct);
+        Assert.Equal("CHECKDB Overdue Cleared", Assert.Single(h.History.Records).MetricName);
+    }
+
+    [Fact]
+    public async Task AFleetGateAlertOpenInTheHistory_KeepsStandingAfterARestart_AndClosesAfterItsQuietHour()
+    {
+        var h = NewHarness();
+        DarlingSelfAlertEvaluator.FleetGateReport Report(long run, long skipped) =>
+            new(run, skipped, QueueWaits: 12, QueueWaitTotal: TimeSpan.FromSeconds(6), QueueWaitMax: TimeSpan.FromSeconds(2), GateWidth: 4, WindowEndUtc: h.Now);
+
+        await h.Build().EvaluateFleetGateAsync(Report(300, 100), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        Assert.True(await restarted.EvaluateFleetGateAsync(Report(2000, 0), Ct));
+        Assert.Empty(h.History.Records);
+
+        h.Now = h.Now.AddMinutes(61);
+        Assert.False(await restarted.EvaluateFleetGateAsync(Report(2000, 0), Ct));
+        Assert.False(await restarted.EvaluateFleetGateAsync(Report(2000, 0), Ct));
+        Assert.Equal(DarlingSelfAlertEvaluator.FleetGateClearedMetric, Assert.Single(h.History.Records).MetricName);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task AServerBackBeforeTheFirstConnect_IsReportedRestoredOnce_AlsoAfterAFailedHistoryRead()
+    {
+        var h = NewHarness();
+        int Restored() => h.Deliverer.Outcomes.Count(o => o.MetricName == "Server Restored");
+        var first = h.Build();
+        await first.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, null, Ct);
+        await first.ApplyConnectionOutcomeAsync(ServerId, Name, online: false, "refused", Ct);
+        Assert.Equal("Server Unreachable", Assert.Single(h.Deliverer.Outcomes).MetricName);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        h.NotifyConnectionChanges = false;
+        await restarted.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, null, Ct);
+        h.NotifyConnectionChanges = true;
+        h.History.OpenFireThrows = true;
+        await restarted.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, null, Ct);
+        Assert.Equal(0, Restored());
+
+        h.History.OpenFireThrows = false;
+        await restarted.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, null, Ct);
+        await restarted.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, null, Ct);
+        Assert.Equal(1, Restored());
+    }
+}
