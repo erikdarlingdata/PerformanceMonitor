@@ -291,6 +291,8 @@ Start the build on the tag. A tag push or a new draft does not start it. A run o
 gh workflow run build.yml --ref v{version}
 ```
 
+The `build` job uses the GitHub environment `release`, so it waits until the repository owner approves the run. On the page of the run, select **Review deployments**, select `release`, then select **Approve and deploy**. This approval is separate from the SignPath approvals below. A rerun of the job asks for it again. The environment accepts only a `v*` tag.
+
 The run compiles all artifacts, signs them and attaches them to the draft. It also pushes and signs the container image with the tag `<version>-draft`. Anyone can pull that tag. The last steps attest every file and check the draft against that attestation. They fail with the name of each file that is missing, unexpected or different. The commit must be on `main` or on a `release/*` branch, for a rehearsal tag (`-rc.<n>`) too. The run does not repeat the Lite or Darling test suites (#8756), because the release PR's CI was that gate. Monitor at https://github.com/erikdarlingdata/PerformanceMonitor/actions
 
 SignPath blocks on **seven** approval requests, in the order the workflow submits them: **Lite** (zip), **Darling** (service + viewer apphost exes), **Darling Export** (the export tool's win-x64 folder, `DarlingExport` artifact configuration: every exe and dll), **Darling MSI**, **Lite (Velopack)**, **Darling Viewer (Velopack)**, and **the executables Velopack generates** — the Dashboard/Installer signing steps left with their artifacts. The MSI is its own request since the repository variable `DARLING_MSI_SIGNING` was set to 'true' (2026-10-23): the `Sign Darling MSI` step uses the `DarlingMsi` artifact configuration (the MSI file at the root) and is skipped if the variable is unset. The seventh (#3288) comes after `vpk pack` and carries both products in one request: each `Setup.exe`, and the root launcher and `Update.exe` inside each `Portable.zip`. It uses the `SignTemplate` artifact configuration, whose `**/*.exe` and `**/*.dll` includes both need `min-matches="0"` because the batch contains no dll. Two executables per product stay unsigned by design and only inside the `.nupkg` — `lib/app/<App>_ExecutionStub.exe` and `lib/app/Squirrel.exe` — because `releases.<channel>.json` records that package's SHA256 and the delta patches against those bytes; the release guard allowlists exactly those, keyed on the container as well as the path. The `Darling` artifact-configuration slug on signpath.io signs the two apphost exes (`PerformanceMonitor.Darling.Service.exe` at the root and `viewer/PerformanceMonitor.Darling.Viewer.exe`) and leaves the `PerformanceMonitor.*` / third-party dlls and `pg-runtime.zip` alone; if it ever goes missing the single `Sign Darling` step fails the release. The Darling zip (`PerformanceMonitorDarling-{version}.zip` — service at root with `pg-runtime.zip` beside the exe, viewer in `viewer\`) joins the release assets; the pg-runtime build downloads ~340MB on every run. Verify the Darling zip is attached and listed in `SHA256SUMS.txt`, alongside the Lite zip/Setup.exe and the Viewer Setup.exe.
@@ -355,13 +357,13 @@ git log --oneline 9148dee07e..HEAD -- .github/workflows/build.yml Darling/Darlin
 ```
 git checkout 9148dee07e -- .github/workflows/build.yml Darling/Darling.Tests/LinuxReleasePublishOrderTests.cs
 ```
-   The checkout removes every change in that list. Put each one in again by hand, except the changes for #14302. Compare the diff with the list, then merge by PR.
+   The checkout removes every change in that list. Put each one in again by hand, except the changes for #14302. Keep one line of #14302: `environment: release` under `runs-on: windows-latest` of the job `build`. Without it, the job cannot read a SignPath token that only the environment holds. Compare the diff with the list, then merge by PR.
 3. Merge `release/<version>` to `main` and tag again.
 4. Publish a prerelease. This starts the build and notifies watchers, but the apps and the `releases/latest` page do not offer it:
 ```
 gh release create v{version} --prerelease --verify-tag --title "v{version}" --notes "See CHANGELOG.md for details."
 ```
-5. Approve the seven requests, wait until `Build` is green, and run tests 1 to 4 above. Check 5 does not apply, because the older file attests only two of the files. The image has the tag `<version>` at once. On this path the `:latest` image and the Helm chart move before the tests.
+5. Approve the run on GitHub, approve the seven requests, wait until `Build` is green, and run tests 1 to 4 above. Check 5 does not apply, because the older file attests only two of the files. The image has the tag `<version>` at once. On this path the `:latest` image and the Helm chart move before the tests.
 6. Make it the full release. This does not start the build again:
 ```
 gh release edit v{version} --prerelease=false --latest
