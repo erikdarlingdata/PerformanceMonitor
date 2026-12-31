@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// The state and the decisions of the PostgreSQL "Deadlocks Detected" alert. The worker does the reads and handles their failures.
-/// The count watermark and the pairs that wait for a page are saved in the alert state store, the rest is in memory.
+/// The count watermark, the pairs that wait for a page and whether the alert's clear waits are saved in the alert state store, the rest is in memory.
 /// </summary>
 internal sealed class PgDeadlockAlert
 {
@@ -39,6 +39,9 @@ internal sealed class PgDeadlockAlert
     private readonly ConcurrentDictionary<string, bool> _activePgDeadlockAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _lastAlertedPgDeadlockCount = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _newestPgDeadlockReading = new(StringComparer.Ordinal);
+
+    /* An open alert at a watermark of 0 that a page or a digest row carried: the window is clean and no collector run has confirmed it. */
+    private readonly ConcurrentDictionary<string, bool> _clearWaiting = new(StringComparer.Ordinal);
 
     /* #7082: the reports already counted into the signature store, so a report that every sweep reads again is counted once. */
     private readonly ConcurrentDictionary<string, Dictionary<string, DateTime>> _pgDeadlockCounted = new(StringComparer.Ordinal);
@@ -75,18 +78,44 @@ internal sealed class PgDeadlockAlert
     public HashSet<string> RestoredForGate(string key) =>
         _pgDeadlockRestoredForGate.GetOrAdd(key, _ => new HashSet<string>(StringComparer.Ordinal));
 
-    /// <summary>Marks the halves of the seed that were read, with the saved count watermark when there is one.</summary>
-    public void Seed(string key, DarlingWorker.PgDeadlockSeed seed)
+    public async Task LoadClearWaitingAsync(IAlertStateStore stateStore, string key) =>
+        _clearWaiting[key] = await stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.DeadlockClearWaitingMetric) > 0;
+
+    /// <summary>
+    /// Marks the halves of the seed that were read. A saved watermark above 0 or a waiting clear is an alert that no Cleared followed,
+    /// so it is open again, and its clear needs a collector run after <paramref name="now"/>.
+    /// </summary>
+    public void Seed(string key, DarlingWorker.PgDeadlockSeed seed, DateTime now)
     {
         if (seed.PairsRead)
         {
             _pgDeadlockPairsSeeded.TryAdd(key, true);
         }
 
-        _pgDeadlockWatermarkSeeded.TryAdd(key, true);
+        if (!_pgDeadlockWatermarkSeeded.TryAdd(key, true))
+        {
+            return;
+        }
+
         if (seed.Watermark.HasValue)
         {
             _lastAlertedPgDeadlockCount[key] = seed.Watermark.Value;
+        }
+
+        if (seed.Watermark > 0 || _clearWaiting.GetValueOrDefault(key))
+        {
+            _activePgDeadlockAlert[key] = true;
+            DarlingWorker.RememberPgReading(_newestPgDeadlockReading, key, now);
+        }
+    }
+
+    private async Task SaveClearWaitingAsync(IAlertStateStore stateStore, string key, bool waiting, Action restartReadClock)
+    {
+        if (_clearWaiting.GetValueOrDefault(key) != waiting)
+        {
+            _clearWaiting[key] = waiting;
+            await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.DeadlockClearWaitingMetric, waiting ? 1 : 0);
+            restartReadClock();
         }
     }
 
@@ -102,24 +131,27 @@ internal sealed class PgDeadlockAlert
         var cooldownElapsed = !LastFiredStamp.TryGet(_lastPgDeadlockAlert, key, now, out var last) || now - last >= cooldown;
         var pageWorthy = DarlingWorker.PgDeadlockPagesNow(count, patterns.NewKeys.Count, patterns.StoreOk);
 
-        /* #7295: the watermark may already sit at this count, so a restored pair that waits for its page runs the gate from 0. */
-        if (patterns.RestoredPairKept)
-        {
-            watermark = 0;
-        }
-
         /* A hold does not use the page cooldown (it never stamps it), so it is decided with the cooldown open: every
            new report of a known pair writes its own held row, even right after a page. */
+        /* A new pair that no page has announced runs the gate from 0: older reports that left the hour can hide it from the count. */
         var decision = RollingCountAlertGate.Evaluate(
-            count, threshold, watermark, cooldownElapsed || !pageWorthy, suppressed: false);
-        _lastAlertedPgDeadlockCount[key] = decision.Watermark;
-        if (decision.Watermark != watermark)
+            count, threshold, patterns.NewKeys.Count > 0 ? 0 : watermark, cooldownElapsed || !pageWorthy, suppressed: false);
+        var newWatermark = decision.Active && !decision.Fire ? Math.Min(watermark, count) : decision.Watermark;
+        var wasActive = _activePgDeadlockAlert.TryGetValue(key, out var activeBefore) && activeBefore;
+        var alertStands = watermark > 0 || _clearWaiting.GetValueOrDefault(key);
+        /* Saved before the watermark goes to 0, so a stop between the two, or a run log that cannot be read, keeps the alert open. */
+        if (wasActive && alertStands && newWatermark == 0)
         {
-            await stateStore.SaveEdgeTriggerWatermarkAsync(key, MetricName, decision.Watermark);
+            await SaveClearWaitingAsync(stateStore, key, waiting: true, restartReadClock);
+        }
+
+        _lastAlertedPgDeadlockCount[key] = newWatermark;
+        if (newWatermark != watermark)
+        {
+            await stateStore.SaveEdgeTriggerWatermarkAsync(key, MetricName, newWatermark);
             restartReadClock();
         }
 
-        var wasActive = _activePgDeadlockAlert.TryGetValue(key, out var activeBefore) && activeBefore;
         _activePgDeadlockAlert[key] = decision.Active || wasActive;
         if (decision.Active)
         {
@@ -140,7 +172,7 @@ internal sealed class PgDeadlockAlert
             /* A held row is not a page: no cooldown stamp, no failed-send backoff, no unannounced-pair reset. */
             if (pageWorthy)
             {
-                await AfterPageAsync(key, delivery, watermark, decision.Watermark, count, cooldown, now, stateStore, clearSavedPairs, restartReadClock);
+                await AfterPageAsync(key, delivery, watermark, newWatermark, count, cooldown, now, stateStore, clearSavedPairs, restartReadClock);
             }
         }
         else if (!decision.Active && wasActive)
@@ -148,7 +180,11 @@ internal sealed class PgDeadlockAlert
             await _resolveWhenRechecked(
                 _activePgDeadlockAlert, _newestPgDeadlockReading, snapshot, serverId,
                 $"{snapshot.ServerName}: No deadlocks in the last hour", now, cancellationToken);
+            restartReadClock();
         }
+
+        await SaveClearWaitingAsync(
+            stateStore, key, alertStands && _activePgDeadlockAlert[key] && _lastAlertedPgDeadlockCount[key] == 0, restartReadClock);
     }
 
     private AlertOutcome FireOutcome(

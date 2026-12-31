@@ -1184,9 +1184,10 @@ public sealed partial class DarlingWorker
                     loadWatermark: !watermarkSeeded,
                     seedWatermarkEmptyAfterFailure: ex => _seedLoadCap.RecordFailedLoad(
                         _logger, nameof(PgAlertStateStore), key, "deadlock count watermark", ex,
-                        "PostgreSQL deadlock watermark seed", readClock.ElapsedMilliseconds));
+                        "PostgreSQL deadlock watermark seed", readClock.ElapsedMilliseconds),
+                    loadWithWatermark: () => _pgDeadlockAlert.LoadClearWaitingAsync(stateStore, key));
                 readClock.Restart();
-                _pgDeadlockAlert.Seed(key, seeded);
+                _pgDeadlockAlert.Seed(key, seeded, DateTime.UtcNow);
             }
 
             var now = DateTime.UtcNow;
@@ -1314,7 +1315,7 @@ public sealed partial class DarlingWorker
     internal static async Task<PgDeadlockSeed> SeedPgDeadlockStateAsync(
         PgAlertStateStore stateStore, string serverKey, string metricName, HashSet<string> unannounced,
         Action<IReadOnlyCollection<string>>? noteNewForAgentGate, bool loadWatermark = true,
-        Func<Exception, bool>? seedWatermarkEmptyAfterFailure = null)
+        Func<Exception, bool>? seedWatermarkEmptyAfterFailure = null, Func<Task>? loadWithWatermark = null)
     {
         int? watermark = null;
         if (loadWatermark)
@@ -1322,6 +1323,10 @@ public sealed partial class DarlingWorker
             try
             {
                 watermark = await stateStore.LoadEdgeTriggerWatermarkAsync(serverKey, metricName);
+                if (loadWithWatermark is not null)
+                {
+                    await loadWithWatermark();
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException && seedWatermarkEmptyAfterFailure is not null)
             {

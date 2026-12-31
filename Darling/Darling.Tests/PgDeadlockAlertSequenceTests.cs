@@ -251,8 +251,9 @@ public sealed class PgDeadlockAlertSequenceTests
             {
                 try
                 {
+                    await alert.LoadClearWaitingAsync(store, Key);
                     alert.Seed(Key, new DarlingWorker.PgDeadlockSeed(
-                        await store.LoadEdgeTriggerWatermarkAsync(Key, OpenEngineAlerts.DeadlocksDetectedMetric), PairsRead: true));
+                        await store.LoadEdgeTriggerWatermarkAsync(Key, OpenEngineAlerts.DeadlocksDetectedMetric), PairsRead: true), w.Now);
                 }
                 catch (InvalidOperationException)
                 {
