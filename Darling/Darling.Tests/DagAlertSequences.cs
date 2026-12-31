@@ -185,9 +185,11 @@ internal static class DagAlertSequences
         var links = NewLinks();
         var (primary, endpoint) = (0, 1);
 
-        /* Both servers report once before anything happens. A server whose first report has a new endpoint can be in an unrelated
-           group of the same names, so the apps give that link its own alert. */
-        steps = [new Step("both"), .. steps];
+        /* After a start both servers report every link they can see, in both roles, before anything else happens. A server whose first
+           report of a link has a new endpoint can be in an unrelated group of the same names, so the apps give that link its own alert. */
+        steps = steps.Prepend(new Step("restart")).SelectMany(s => s.Do == "restart"
+            ? new[] { s, new Step("both", s.Arg), new Step("failover"), new Step("both", s.Arg), new Step("failover") }
+            : [s]).ToList();
         for (var i = 0; i < steps.Count; i++)
         {
             var (what, arg, minutes) = steps[i];
@@ -207,10 +209,10 @@ internal static class DagAlertSequences
                     continue;
                 case "restart":
                     /* Not documented: neither app reads an open alert back, so a link that is still bad alerts again and one that
-                       ended meanwhile gets no end. Both servers report after the start, for the reason above. */
+                       ended meanwhile gets no end. */
                     app.Restart();
                     links = NewLinks();
-                    break;
+                    continue;
                 case "pass": app.Now = app.Now.AddMinutes(minutes); continue;
                 case "remove":
                     app.Remove(Servers[arg]);
