@@ -83,6 +83,25 @@ public sealed partial class AlertEngine
             ? await ReadStandingAsync(key, metric, resolutionTitle, ct)
             : null;
 
+    /// <summary><see cref="ReadFirstStandingAsync"/> for a check that must see the history even when nothing stands: a failed read
+    /// does not count as the first, so the next check reads again.</summary>
+    private async Task<AlertHistoryStanding?> ReadFirstAnsweredStandingAsync(string key, string metric, string resolutionTitle, CancellationToken ct)
+    {
+        var guard = metric + "|" + key;
+        if (_observationGuardSeeded.ContainsKey(guard))
+        {
+            return null;
+        }
+
+        var standing = await ReadStandingAsync(key, metric, resolutionTitle, ct);
+        if (standing is not null)
+        {
+            _observationGuardSeeded.TryAdd(guard, true);
+        }
+
+        return standing;
+    }
+
     /// <summary>#7068: the condition did not stand on this sweep, so a row left open in the history from before this process
     /// is not its own (a clear while the service was down writes none). Returns true so it can lead the clear branch's condition.</summary>
     private bool NoteObservationClear(string key, string metric)

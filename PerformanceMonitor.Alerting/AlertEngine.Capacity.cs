@@ -1173,10 +1173,10 @@ public sealed partial class AlertEngine
             readClock.Restart();
 
             /* #7068: the first sizes this process reads decide about the incident the history shows open. A read
-               without rows decides nothing. */
+               without rows decides nothing, and neither does a failed history read. */
             var standing = files.Count == 0
                 ? null
-                : await ReadFirstStandingAsync(key, FileGrowthWatermarkMetric, FileGrowthResolvedTitle, ct);
+                : await ReadFirstAnsweredStandingAsync(key, FileGrowthWatermarkMetric, FileGrowthResolvedTitle, ct);
             readClock.Restart();
             if (HistoryIsOfAnEndedIncident(key, FileGrowthWatermarkMetric))
             {
@@ -1186,7 +1186,8 @@ public sealed partial class AlertEngine
             if (standing?.NewestOpen() is { } openFire)
             {
                 _activeFileGrowthAlert[key] = true;
-                _breachedFileGrowthDatabases[key] = AlertContextSerializer.ReadFileGrowthDatabases(openFire.ContextJson);
+                /* After a failed history read this process can hold the alert open already, with its own databases. */
+                _breachedFileGrowthDatabases.TryAdd(key, AlertContextSerializer.ReadFileGrowthDatabases(openFire.ContextJson));
             }
 
             if (breached.Count > 0)
