@@ -574,13 +574,13 @@ AND   c.day < CAST($3 AS DATE)";
         internal string? StoppedAt;
         internal bool MeasureFailed;
 
-        /// <summary>The last measure known to hold every usable day, the source rows of those days, and how many days they are.</summary>
+        /// <summary>The last measure known to hold every usable day, the weight of those days (<see cref="SummedDay"/>), and how many days they are.</summary>
         internal bool Measured;
         internal long LastUsed;
-        internal long LastRows;
+        internal double LastWeight;
         internal int LastDays;
 
-        /// <summary>The newest day a pass removed of each asked server, and the UTC day it did. The bytes per row move when a day goes, so until
+        /// <summary>The newest day a pass removed of each asked server, and the UTC day it did. The bytes per unit of weight move when a day goes, so until
         /// midnight no pass builds that day or an older one of the server again (#14204).</summary>
         internal Dictionary<int, (DateTime On, DateTime Day)> Removed { get; } = [];
 
@@ -606,9 +606,9 @@ AND   c.day < CAST($3 AS DATE)";
 
     private static readonly ConditionalWeakTable<DuckDbInitializer, BoundState> s_bound = new();
 
-    /// <summary>The room a pass has: the sums' bytes at its start (the rows no measure holds yet counted in), the target, and the bytes one source row is
+    /// <summary>The room a pass has: the sums' bytes at its start (the rows no measure holds yet counted in), the target, and the bytes one unit of weight is
     /// expected to add (null: not known). A closed bound admits no new day. Each day the pass tries takes its projected bytes from the room.</summary>
-    private sealed class GrowthBound(double target, double used, double? perRow, bool closed)
+    private sealed class GrowthBound(double target, double used, double? perWeight, bool closed)
     {
         internal static readonly GrowthBound None = new(0, 0, null, false);
 
@@ -618,12 +618,12 @@ AND   c.day < CAST($3 AS DATE)";
         /// <summary>The bytes of the sums with what the pass took.</summary>
         internal double Bytes => used + _taken;
 
-        internal double? PerRow => perRow;
+        internal double? PerWeight => perWeight;
 
-        /// <summary>Whether a new day of <paramref name="rows"/> source rows fits <paramref name="share"/> of the target beside what the pass took. With no size to project from, a pass tries one new day
+        /// <summary>Whether a new day of <paramref name="weight"/> fits <paramref name="share"/> of the target beside what the pass took. With no size to project from, a pass tries one new day
         /// or one grown rebuild (#12655).
         /// <paramref name="capped"/> tells that the day was refused for a cap on days alone (that one try included), which is not a stop at the bound.</summary>
-        internal bool TakeNew(long rows, double share, int newDaysTried, int newCap, out bool capped)
+        internal bool TakeNew(double weight, double share, int newDaysTried, int newCap, out bool capped)
         {
             capped = false;
             if (closed || used > target * share)
@@ -631,19 +631,19 @@ AND   c.day < CAST($3 AS DATE)";
                 return false;
             }
 
-            if (perRow is not { } bytes)
+            if (perWeight is not { } bytes)
             {
                 capped = !TakeUnsized();
                 return !capped;
             }
 
             capped = newDaysTried >= newCap;
-            return !capped && Take(bytes * rows, share);
+            return !capped && Take(bytes * weight, share);
         }
 
-        /// <summary>Whether a rebuild whose source rows grew by <paramref name="growth"/> fits. A rebuild whose rows did not grow replaces its own sums.
+        /// <summary>Whether a rebuild whose source rows grew by <paramref name="growth"/>, which adds <paramref name="weight"/>, fits. A rebuild whose rows did not grow replaces its own sums.
         /// With no size to project from, a grown rebuild takes the pass's one try, and <paramref name="capped"/> tells that it was taken already (#12655).</summary>
-        internal bool TakeRebuild(long growth, double share, out bool capped)
+        internal bool TakeRebuild(long growth, double weight, double share, out bool capped)
         {
             capped = false;
             if (growth <= 0)
@@ -651,14 +651,17 @@ AND   c.day < CAST($3 AS DATE)";
                 return true;
             }
 
-            if (perRow is not { } bytes)
+            if (perWeight is not { } bytes)
             {
                 capped = !TakeUnsized();
                 return !capped;
             }
 
-            return Take(bytes * growth, share);
+            return Take(bytes * weight, share);
         }
+
+        /// <summary>Counts a built day at its real weight, <paramref name="difference"/> being that less the expected one.</summary>
+        internal void Correct(double difference) => _taken += difference * (perWeight ?? 0);
 
         private bool TakeUnsized()
         {
@@ -679,51 +682,106 @@ AND   c.day < CAST($3 AS DATE)";
         }
     }
 
-    /// <summary>The days that have sums, each with its source row count: the catalog's usable days. A day cataloged unusable has none.</summary>
-    private static Dictionary<(int ServerId, DateTime Day), long> ReadCatalogedDays(DuckDBConnection connection)
+    /// <summary>A day with sums: its source rows, and its weight, the rows it has in the sums tables. The sums' bytes follow the weight.</summary>
+    private readonly record struct SummedDay(long Rows, double Weight);
+
+    /// <summary>The weight a day of a server is expected to have, from the weight per source row of that server's days with sums (#14207). A server
+    /// with none takes the ratio of all servers, at most <paramref name="unknownCap"/>, so its newest day gets its try.</summary>
+    private sealed class DaySizes
     {
-        var days = new Dictionary<(int ServerId, DateTime Day), long>();
+        private readonly double _unknownCap;
+        private readonly Dictionary<int, SummedDay> _servers = [];
+        private SummedDay _all;
+
+        internal DaySizes(Dictionary<(int ServerId, DateTime Day), SummedDay> cataloged, double unknownCap)
+        {
+            _unknownCap = unknownCap;
+            foreach (var (key, day) in cataloged)
+            {
+                Learn(key.ServerId, default, day);
+            }
+        }
+
+        internal double Of(int serverId, long rows) =>
+            _servers.TryGetValue(serverId, out var server) && server.Rows > 0 ? rows * (server.Weight / server.Rows)
+            : Math.Min(_unknownCap, _all.Rows > 0 ? rows * (_all.Weight / _all.Rows) : rows);
+
+        /// <summary>Counts a day that was built, in place of <paramref name="before"/> (default: it had no sums).</summary>
+        internal void Learn(int serverId, SummedDay before, SummedDay now)
+        {
+            _servers[serverId] = Replace(_servers.GetValueOrDefault(serverId), before, now);
+            _all = Replace(_all, before, now);
+        }
+
+        private static SummedDay Replace(SummedDay sum, SummedDay before, SummedDay now) =>
+            new(sum.Rows - before.Rows + now.Rows, sum.Weight - before.Weight + now.Weight);
+    }
+
+    /// <summary>The server and day of every row that counts as weight.</summary>
+    private const string WeightRowsSql =
+        $"SELECT server_id, day FROM {StatementsTable} UNION ALL SELECT server_id, day FROM {ModulesTable} UNION ALL SELECT server_id, day FROM {TextsTable}";
+
+    /// <summary>The days that have sums: the catalog's usable days. A day cataloged unusable has none.</summary>
+    private static Dictionary<(int ServerId, DateTime Day), SummedDay> ReadCatalogedDays(DuckDBConnection connection)
+    {
+        var days = new Dictionary<(int ServerId, DateTime Day), SummedDay>();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT server_id, CAST(day AS TIMESTAMP), row_count FROM object_usage_day_catalog WHERE usable";
+        command.CommandText = $@"
+SELECT c.server_id, CAST(c.day AS TIMESTAMP), c.row_count, coalesce(w.weight, 0)
+FROM {CatalogTable} AS c
+LEFT JOIN (SELECT server_id, day, count(*) AS weight FROM ({WeightRowsSql}) AS r GROUP BY server_id, day) AS w
+  ON w.server_id = c.server_id AND w.day = c.day
+WHERE c.usable";
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
-            days[(Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), reader.GetDateTime(1))] = Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture);
+            days[(Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), reader.GetDateTime(1))] = new SummedDay(
+                Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture), Convert.ToDouble(reader.GetValue(3), CultureInfo.InvariantCulture));
         }
 
         return days;
     }
 
-    /// <summary>The newest day with sums of each of these servers. No pass removes it: a day's rows are sized with one average for all servers, which can be
-    /// far above what the rows of one server take, and such a server keeps a day all the same (#14204).</summary>
+    /// <summary>The weight of one day as it was built.</summary>
+    private static double ReadDayWeight(DuckDBConnection connection, int serverId, DateTime dayStart)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT count(*) FROM ({WeightRowsSql}) AS r WHERE server_id = $1 AND day = CAST($2 AS DATE)";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = dayStart });
+        return Convert.ToDouble(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>The newest day with sums of each of these servers. No pass removes it, so a read server
+    /// keeps a day however large its days are (#14204).</summary>
     private static HashSet<(int ServerId, DateTime Day)> NewestSummedDays(
-        Dictionary<(int ServerId, DateTime Day), long> cataloged, Dictionary<int, DateTime> servers) =>
+        Dictionary<(int ServerId, DateTime Day), SummedDay> cataloged, Dictionary<int, DateTime> servers) =>
         [.. cataloged.Keys.Where(k => servers.ContainsKey(k.ServerId)).GroupBy(k => k.ServerId).Select(s => s.MaxBy(k => k.Day))];
 
-    /// <summary>The days of the asked servers that have a place in <paramref name="roomRows"/> source rows: the <paramref name="kept"/> days always, then every
-    /// server's newest day, then the next day of the server whose days would hold the fewest rows, so a large server does not crowd out a small
+    /// <summary>The days of the asked servers that have a place in <paramref name="roomWeight"/>: the <paramref name="kept"/> days always, then every
+    /// server's newest day, then the next day of the server whose days would weigh the least, so a large server does not crowd out a small
     /// one (#14204). It ends at the first day that does not fit.</summary>
     private static HashSet<(int ServerId, DateTime Day)> NeededWindow(
-        Dictionary<(int ServerId, DateTime Day), long> neededDays, HashSet<(int ServerId, DateTime Day)> kept, double roomRows)
+        Dictionary<(int ServerId, DateTime Day), double> neededDays, HashSet<(int ServerId, DateTime Day)> kept, double roomWeight)
     {
-        var ranked = new List<((int ServerId, DateTime Day) Key, long Rows, long ServerRows, bool Newest)>();
+        var ranked = new List<((int ServerId, DateTime Day) Key, double Weight, double ServerWeight, bool Newest)>();
         foreach (var server in neededDays.GroupBy(d => d.Key.ServerId))
         {
-            var serverRows = 0L;
-            foreach (var (key, rows) in server.OrderByDescending(d => d.Key.Day))
+            var serverWeight = 0.0;
+            foreach (var (key, weight) in server.OrderByDescending(d => d.Key.Day))
             {
-                var newest = serverRows == 0 && rows <= roomRows * NewestDayShare;
-                serverRows += rows;
-                ranked.Add((key, rows, serverRows, newest));
+                var newest = serverWeight == 0 && weight <= roomWeight * NewestDayShare;
+                serverWeight += weight;
+                ranked.Add((key, weight, serverWeight, newest));
             }
         }
 
         var window = new HashSet<(int ServerId, DateTime Day)>();
-        var taken = 0L;
-        foreach (var day in ranked.OrderByDescending(d => kept.Contains(d.Key)).ThenByDescending(d => d.Newest).ThenBy(d => d.ServerRows).ThenBy(d => d.Key.ServerId))
+        var taken = 0.0;
+        foreach (var day in ranked.OrderByDescending(d => kept.Contains(d.Key)).ThenByDescending(d => d.Newest).ThenBy(d => d.ServerWeight).ThenBy(d => d.Key.ServerId))
         {
-            taken += day.Rows;
-            if (taken > roomRows && !kept.Contains(day.Key))
+            taken += day.Weight;
+            if (taken > roomWeight && !kept.Contains(day.Key))
             {
                 break;
             }
@@ -793,8 +851,8 @@ AND   c.day < CAST($3 AS DATE)";
         }
 
         /* The sums are measured at the start of a pass: a pass's own days are not in a measure before the CHECKPOINT after it, so the pass projects
-           their size from bytes per source row (#12536, #12575). */
-        var cataloged = new Dictionary<(int ServerId, DateTime Day), long>();
+           their size from bytes per unit of weight, a row in the sums tables (#12536, #12575, #14207). */
+        var cataloged = new Dictionary<(int ServerId, DateTime Day), SummedDay>();
         var bound = GrowthBound.None;
         var bounded = resetPoint is not null && due.Count > 0;
         var resetMb = resetPoint?.Mb ?? 0;
@@ -812,17 +870,17 @@ AND   c.day < CAST($3 AS DATE)";
                 var (measure, allInFile) = holds.Run("bound", Measure);
                 sumsInFile = allInFile;
                 boundState.RewritePending &= !allInFile;
-                var rows = cataloged.Values.Sum();
+                var weight = cataloged.Values.Sum(d => d.Weight);
                 usedAtStart = measure;
-                double? perRow;
-                if (boundState.Measured && !allInFile && rows > boundState.LastRows)
+                double? perWeight;
+                if (boundState.Measured && !allInFile && weight > boundState.LastWeight)
                 {
-                    /* Some rows are in no block yet (#12575), so the rows the last full measure did not hold count at its bytes per row.
-                       A last full measure of empty sums has no bytes per row, so the pass tries one new day, as from empty sums. */
-                    perRow = boundState.LastUsed > 0 && boundState.LastRows > 0 ? (double)boundState.LastUsed / boundState.LastRows : null;
-                    if (perRow is { } bytes)
+                    /* Some rows are in no block yet (#12575), so the weight the last full measure did not hold counts at its bytes per unit.
+                       A last full measure of empty sums has no bytes per unit, so the pass tries one new day, as from empty sums. */
+                    perWeight = boundState.LastUsed > 0 && boundState.LastWeight > 0 ? boundState.LastUsed / boundState.LastWeight : null;
+                    if (perWeight is { } bytes)
                     {
-                        usedAtStart = Math.Max(measure, boundState.LastUsed + bytes * (rows - boundState.LastRows));
+                        usedAtStart = Math.Max(measure, boundState.LastUsed + bytes * (weight - boundState.LastWeight));
                     }
                 }
                 else
@@ -833,16 +891,16 @@ AND   c.day < CAST($3 AS DATE)";
                     {
                         boundState.Measured = true;
                         boundState.LastUsed = measure;
-                        boundState.LastRows = rows;
+                        boundState.LastWeight = weight;
                         boundState.LastDays = cataloged.Count;
                     }
 
                     boundState.ChainNewTried = 0;
-                    perRow = rows > 0 && measure > 0 ? (double)measure / rows : null;
+                    perWeight = weight > 0 && measure > 0 ? measure / weight : null;
                 }
 
-                sized = perRow is not null;
-                bound = new GrowthBound(target, usedAtStart, perRow, closed: false);
+                sized = perWeight is not null;
+                bound = new GrowthBound(target, usedAtStart, perWeight, closed: false);
                 newCap = Math.Max(1, boundState.Measured ? boundState.LastDays : cataloged.Count);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -859,10 +917,13 @@ AND   c.day < CAST($3 AS DATE)";
         var neededFrom = today.AddDays(-NeededDays);
         var asked = AskedServers(duckDb, nowUtc);
         bool IsRemoved(int serverId, DateTime day) => boundState.Removed.TryGetValue(serverId, out var last) && last.On == today && day <= last.Day;
-        var neededDays = cataloged.Where(c => asked.ContainsKey(c.Key.ServerId) && c.Key.Day >= neededFrom).ToDictionary(c => c.Key, c => c.Value);
+        var roomWeight = bound.PerWeight is { } unitBytes ? target / unitBytes : double.PositiveInfinity;
+        var sizes = new DaySizes(cataloged, roomWeight * NewestDayShare);
+        var neededDays = cataloged.Where(c => asked.ContainsKey(c.Key.ServerId) && c.Key.Day >= neededFrom).ToDictionary(c => c.Key, c => c.Value.Weight);
         foreach (var (serverId, day, rows) in due.Where(d => asked.ContainsKey(d.ServerId) && d.Day >= neededFrom))
         {
-            neededDays[(serverId, day)] = rows;
+            var before = cataloged.GetValueOrDefault((serverId, day));
+            neededDays[(serverId, day)] = before.Weight + sizes.Of(serverId, Math.Max(0, rows - before.Rows));
         }
 
         foreach (var key in neededDays.Keys.Where(k => IsRemoved(k.ServerId, k.Day)).ToList())
@@ -874,12 +935,12 @@ AND   c.day < CAST($3 AS DATE)";
         var kept = NewestSummedDays(cataloged, asked);
         foreach (var key in kept)
         {
-            neededDays.TryAdd(key, cataloged[key]);
+            neededDays.TryAdd(key, cataloged[key].Weight);
         }
 
         /* Without a size or the stored asked servers there is nothing to share the target by, so every needed day counts (#14204). */
-        var window = bound.PerRow is { } windowPerRow && boundState.Stored is not null
-            ? NeededWindow(neededDays, kept, target / windowPerRow)
+        var window = bound.PerWeight is not null && boundState.Stored is not null
+            ? NeededWindow(neededDays, kept, roomWeight)
             : [.. neededDays.Keys];
         var ordered = due.OrderByDescending(d => d.Day >= recentDaysFrom)
             .ThenByDescending(d => asked.ContainsKey(d.ServerId))
@@ -898,10 +959,10 @@ AND   c.day < CAST($3 AS DATE)";
         var anyCapped = false;
         var neededHeldBack = false;
         var makeRoom = false;
-        var heldNeededRows = new List<long>();
+        var heldNeededWeights = new List<double>();
         /* A needed day can fit when the sums hold it once every spare day is gone (#12496). */
-        var spareRows = cataloged.Where(c => !window.Contains(c.Key)).Sum(c => c.Value);
-        bool Fits(long rows) => bound.PerRow is { } bytes && bound.Bytes + (rows - spareRows) * bytes <= target;
+        var spareWeight = cataloged.Where(c => !window.Contains(c.Key)).Sum(c => c.Value.Weight);
+        bool Fits(double weight) => bound.PerWeight is { } bytes && bound.Bytes + (weight - spareWeight) * bytes <= target;
         var budgetSpent = false;
         var settled = new HashSet<(int ServerId, DateTime Day)>();
         /* The budget's clock starts after the due scans, so a first pass builds as many days as a later one (#12565). */
@@ -924,9 +985,11 @@ AND   c.day < CAST($3 AS DATE)";
 
             /* A day that does not fit the target stays as it is: a new day is read from its rows, a cataloged day keeps its sums, which a read takes
                only while they equal its rows. A rebuild counts only its rows' growth; a day cataloged unusable has no sums, so it is new. */
-            var isNew = !cataloged.TryGetValue((serverId, day), out var catalogedRows);
+            var isNew = !cataloged.TryGetValue((serverId, day), out var before);
+            var growth = dayRows - before.Rows;
+            var addedWeight = sizes.Of(serverId, Math.Max(0, growth));
 
-            /* A pass tries no more new days than the last full measure held usable days (#12655), so a low bytes per row cannot build many
+            /* A pass tries no more new days than the last full measure held usable days (#12655), so a low bytes per unit cannot build many
                days before a measure corrects it (#12575). With no size to project from, it tries one new day or one grown rebuild.
                A day a cap alone leaves is due at the next pass and is no stop. */
             var capped = false;
@@ -946,19 +1009,18 @@ AND   c.day < CAST($3 AS DATE)";
                 continue;
             }
 
-            if (bounded && !(isNew ? bound.TakeNew(dayRows, share, newTried, newCap, out capped) : bound.TakeRebuild(dayRows - catalogedRows, share, out capped)))
+            if (bounded && !(isNew ? bound.TakeNew(addedWeight, share, newTried, newCap, out capped) : bound.TakeRebuild(growth, addedWeight, share, out capped)))
             {
                 heldBack |= !capped;
                 askedHeldBack |= isAsked && !capped;
                 /* A day past the window is held because the size target has no room for it (#14204). */
                 neededHeldBack |= isAsked && day >= neededFrom && !capped;
                 anyCapped |= capped;
-                /* A grown day needs room for its growth, a new day for all its rows (#12815). No room is made before the asked servers are loaded. */
+                /* A grown day needs room for its growth, a new day for its whole size (#12815). No room is made before the asked servers are loaded. */
                 if (needed && !capped && measureFailure is null)
                 {
-                    var neededRows = isNew ? dayRows : dayRows - catalogedRows;
-                    heldNeededRows.Add(neededRows);
-                    makeRoom |= boundState.Stored is not null && !boundState.RewritePending && !boundState.RewriteOwed && Fits(neededRows);
+                    heldNeededWeights.Add(addedWeight);
+                    makeRoom |= boundState.Stored is not null && !boundState.RewritePending && !boundState.RewriteOwed && Fits(addedWeight);
                 }
 
                 continue;
@@ -971,11 +1033,13 @@ AND   c.day < CAST($3 AS DATE)";
             }
 
             var dayStart = DateTime.SpecifyKind(day, DateTimeKind.Unspecified);
+            var dayBuilt = false;
             try
             {
                 if (BuildDay(holds, serverId, dayStart))
                 {
                     built++;
+                    dayBuilt = true;
                     if (isNew)
                     {
                         newBuilt++;
@@ -1003,6 +1067,25 @@ AND   c.day < CAST($3 AS DATE)";
                 catch (Exception markEx) when (markEx is not OperationCanceledException)
                 {
                     logger?.LogWarning(markEx, "Could not catalog the object usage day {Day:yyyy-MM-dd} of server {ServerId} as unusable", day, serverId);
+                }
+            }
+
+            /* The next day is sized with what this one really took, so a pass ends at most one wrongly sized day past the target (#14207). */
+            if (dayBuilt && bound.PerWeight is not null)
+            {
+                try
+                {
+                    var weight = holds.Run("day weight", connection => ReadDayWeight(connection, serverId, dayStart));
+                    bound.Correct(weight - before.Weight - addedWeight);
+                    /* A day cataloged unusable has no sums, so it tells nothing about the server's next day. */
+                    if (weight > 0)
+                    {
+                        sizes.Learn(serverId, before, new SummedDay(dayRows, weight));
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogDebug(ex, "Could not read the size of the object usage sums of {Day:yyyy-MM-dd} for server {ServerId}, so the pass counts the expected size", day, serverId);
                 }
             }
         }
@@ -1056,14 +1139,14 @@ AND   c.day < CAST($3 AS DATE)";
 
            Rows no CHECKPOINT has written share a row group with their rewritten copy, so their blocks stay taken. A pass that built a day
            leaves the removal to a later one (#14204). */
-        if (makeRoom && attempted == 0 && sumsInFile && bound.PerRow is { } rowBytes)
+        if (makeRoom && attempted == 0 && sumsInFile && bound.PerWeight is { } weightBytes)
         {
             /* Read again, so a server first read since the pass began keeps its days. */
             var askedNow = AskedServers(duckDb, nowUtc);
             var keptNow = NewestSummedDays(cataloged, askedNow);
-            var projected = bound.Bytes + heldNeededRows.Where(Fits).Sum() * rowBytes;
+            var projected = bound.Bytes + heldNeededWeights.Where(Fits).Sum() * weightBytes;
             var removing = new List<(int ServerId, DateTime Day)>();
-            foreach (var (key, rows) in cataloged
+            foreach (var (key, summed) in cataloged
                 .Where(c => !window.Contains(c.Key) && !keptNow.Contains(c.Key)
                     && !(c.Key.Day >= neededFrom && askedNow.ContainsKey(c.Key.ServerId) && !asked.ContainsKey(c.Key.ServerId)))
                 .OrderBy(c => !askedNow.ContainsKey(c.Key.ServerId) ? 0 : c.Key.Day < recentDaysFrom ? 1 : 2)
@@ -1075,14 +1158,14 @@ AND   c.day < CAST($3 AS DATE)";
                     break;
                 }
 
-                projected -= rows * rowBytes;
+                projected -= summed.Weight * weightBytes;
                 removing.Add(key);
             }
 
             /* The last day removed can leave a gap a smaller one fits, which the next pass would build again, so it stays (#12815). */
             for (var i = removing.Count - 1; i >= 0; i--)
             {
-                var back = cataloged[removing[i]] * rowBytes;
+                var back = cataloged[removing[i]].Weight * weightBytes;
                 var share = askedNow.ContainsKey(removing[i].ServerId) ? SpareShare : UnaskedShare;
                 if (projected + back <= target * share)
                 {
