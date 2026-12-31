@@ -1447,6 +1447,32 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     }
 
     [Fact]
+    public async Task AServerFirstReadBetweenTwoRemovals_KeepsItsOnlySummedDay()
+    {
+        await OpenStoreAsync();
+        AddFullDays(ServerId, 3000, 2, 3, 4, 5, 6);
+        AddFullDays(OtherServerId, 3000, 8);
+        AddFullDays(ThirdServerId, 3000, 7);
+        Assert.Equal(7, await UnboundedPassAsync());
+        var limit = LimitWithTarget(CheckpointedSumsBytes());
+        AddFullDays(ServerId, 3000, 1);
+
+        /* The room for the read server's new day takes both unread servers' days, the older one first. */
+        var removals = 0;
+        _ = await PassAsync(limit, afterStep: step =>
+        {
+            if (step == "make room" && ++removals == 1)
+            {
+                ObjectUsageDaySums.NoteAsked(_store!, ThirdServerId, _today.AddHours(12));
+            }
+        });
+
+        Assert.Equal(1, removals);
+        Assert.DoesNotContain((OtherServerId, 8), CatalogDays());
+        Assert.Contains((ThirdServerId, 7), CatalogDays());
+    }
+
+    [Fact]
     public async Task AServerReadAfterAnotherFilledTheTarget_GetsSumsForItsWindowWithinAFewPasses()
     {
         await OpenStoreAsync();
