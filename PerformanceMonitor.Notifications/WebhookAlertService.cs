@@ -303,7 +303,7 @@ public partial class WebhookAlertService
                correct one. #3297's null-when-redundant behaviour is unchanged. #3430's roster rides through
                the same call for the same reason, and because that function owns the delivery-scoped copy. */
             var render = IncidentDeliveryFilter.ForDelivery(
-                context, detailText, decision.DeliverableDedupKeys, budget.Roster);
+                context, detailText, decision.DeliverableDedupKeys, budget.Roster, budget.OwnRoster);
             var renderContext = render.Context;
             var prose = render.Prose;
             /* #10433: the headline a card that held incidents back reads over the sessions it kept, on all four channels. */
@@ -483,18 +483,20 @@ public partial class WebhookAlertService
                    the next carrier. #14179: a generic body template may leave the roster out, and Slack cuts a long list, so an entry
                    that no delivered message showed is not named.
                    Logged at Information because it is the once-per-window aggregate. */
-                var list = budget.RosterList;
-                var listShown = channelOutcomes.Where(static o => o.Value == AlertChannelOutcome.Delivered).Select(o => o.Key switch
-                {
-                    NotificationRouter.SlackChannel => SlackFieldValueShown(RepeatDeliveryBudget.RosterListFactName, list),
-                    NotificationRouter.GenericChannel when !TemplateShowsDetails(delivery.GenericWebhookBodyTemplate) => 0,
-                    _ => list.Length
-                }).DefaultIfEmpty(0).Max();
-                _repeatBudget.Commit(budget, listShown);
-                if (listShown > 0)
+                int Shown(string factName, string list) =>
+                    channelOutcomes.Where(static o => o.Value == AlertChannelOutcome.Delivered).Select(o => o.Key switch
+                    {
+                        NotificationRouter.SlackChannel => SlackFieldValueShown(factName, list),
+                        NotificationRouter.GenericChannel when !TemplateShowsDetails(delivery.GenericWebhookBodyTemplate) => 0,
+                        _ => list.Length
+                    }).DefaultIfEmpty(0).Max();
+                var listShown = Shown(RepeatDeliveryBudget.RosterListFactName, budget.RosterList);
+                var ownListShown = Shown(RepeatDeliveryBudget.OwnRosterListFactName, budget.OwnRosterList);
+                _repeatBudget.Commit(budget, listShown, ownListShown);
+                if (listShown > 0 || ownListShown > 0)
                 {
                     _logger.LogInformation(
-                        "Webhook post for {Metric} on {Server} carried {Entries} already-reported incident(s) from other servers",
+                        "Webhook post for {Metric} on {Server} carried {Entries} folded incident(s) from this and other servers",
                         metricName, serverName, budget.RosterEntryCount);
                 }
             }
@@ -753,7 +755,7 @@ public readonly record struct WebhookFanoutResult(
     /// <summary>A cooldown window was still open, so nothing was attempted.</summary>
     public static WebhookFanoutResult Throttled { get; } = new(AlertChannelOutcome.Throttled, null);
 
-    /// <summary>The metric's per-fleet repeat budget folded this delivery onto another server's.</summary>
+    /// <summary>The metric's per-fleet repeat budget folded this delivery onto a later one for the metric.</summary>
     public static WebhookFanoutResult Folded { get; } = new(AlertChannelOutcome.Folded, null);
 
     /// <summary>Delivered on at least one channel.</summary>
