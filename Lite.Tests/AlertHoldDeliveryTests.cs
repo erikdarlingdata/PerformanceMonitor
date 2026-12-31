@@ -100,7 +100,7 @@ public sealed class AlertHoldDeliveryTests
                 return Task.FromResult<AlertDelivery?>(null);
             },
             _ => null,
-            (_, _, _, _, _, _, _, _, _, _, _) =>
+            (_, _, _, _, _, _, _, _, _, _, _, _) =>
             {
                 held++;
                 return Task.FromResult<AlertDelivery?>(AlertDelivery.RoutedToDigest());
