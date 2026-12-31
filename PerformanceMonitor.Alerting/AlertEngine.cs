@@ -181,8 +181,7 @@ public sealed partial class AlertEngine
     private readonly ConcurrentDictionary<string, bool> _activeRunnableQueueAlert = new();
 
     /* #7086: a Runnable Queue Warning is held, not paged. Its own stamp and collection marker keep a held row to one per
-       cooldown and per new collection, and leave the page cooldown (_lastRunnableQueueAlert) and the escalation tier alone,
-       so a Critical right after a held Warning pages at once. */
+       cooldown and per new collection, and leave the page cooldown (_lastRunnableQueueAlert) alone. */
     private readonly ConcurrentDictionary<string, DateTime> _lastRunnableQueueHeld = new();
 
     private readonly ConcurrentDictionary<string, DateTime> _heldRunnableQueueCollectionTime = new();

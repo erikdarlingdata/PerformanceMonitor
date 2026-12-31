@@ -121,30 +121,26 @@ public sealed class PerfCastProjectionCheckRulesTests
         Assert.False(PerfCastProjectionCheckRules.CanMiss("storage_used_mb:db:1", bandMeasured: true, hasBand: false));
     }
 
-    [Fact]
-    public void TheGuardrail_TripsAtThreeOfTheLastFive_NotAtTwo_AndUnderFiveChecksSaysHowMany()
+    /* Newest first, M a miss and h a hit. Only the newest 6 count, so an older hit or miss changes nothing. */
+    [Theory]
+    [InlineData("MMMMMM", true, 6, 6, "The last 6 checked CPU hours all missed their saved projection's 80% band by more than 2 points, so this projection is low confidence.")]
+    [InlineData("MMMMMMh", true, 6, 6, "The last 6 checked CPU hours all missed")]
+    [InlineData("hMMMMMM", false, 5, 6, "5 of the last 6 checked CPU hours missed their saved projection's 80% band by more than 2 points. The guardrail trips when all 6 miss.")]
+    [InlineData("MMhMMM", false, 5, 6, "5 of the last 6 checked CPU hours missed")]
+    [InlineData("MMMMMhM", false, 5, 6, "5 of the last 6 checked CPU hours missed")]
+    [InlineData("MMMMM", false, 5, 5, "5 CPU hours have been checked against this server's saved projections, under the 6 the guardrail reads, so it is not tripped.")]
+    public void TheGuardrail_TripsOnlyWhenAllOfTheLastSixChecksMissed(string newestFirst, bool tripped, int missed, int checks, string sentence)
     {
-        var three = PerfCastGuardrail.Evaluate([true, false, true, false, true, true, true], 2);
-        Assert.True(three.Tripped);
-        Assert.Equal(3, three.MissedOfLast5);
-        Assert.Equal(5, three.Checks);
-
-        var two = PerfCastGuardrail.Evaluate([true, false, false, false, true, true, true], 2);
-        Assert.False(two.Tripped);
-        Assert.Equal(2, two.MissedOfLast5);
-
-        var four = PerfCastGuardrail.Evaluate([true, true, true, true], 2);
-        Assert.False(four.Tripped);
-        Assert.Equal(4, four.Checks);
-        Assert.StartsWith("4 CPU hours have been checked", four.Sentence, StringComparison.Ordinal);
-        Assert.Contains("not tripped", four.Sentence, StringComparison.Ordinal);
+        var result = PerfCastGuardrail.Evaluate(newestFirst.Select(c => c == 'M').ToList(), 2);
+        Assert.Equal((tripped, missed, checks), (result.Tripped, result.Missed, result.Checks));
+        Assert.StartsWith(sentence, result.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]
     public void ATrippedGuardrail_NamesThe95PercentBand_OnlyWhenTheBandWasMeasured_InTheSentenceAndTheToolsNode()
     {
         /* #10653: thin history measures no band, so a trip then says no band is shown, never that the band is the 95% band. */
-        var tripped = PerfCastGuardrail.Evaluate([true, true, true, false, false], 2);
+        var tripped = PerfCastGuardrail.Evaluate([true, true, true, true, true, true], 2);
         Assert.True(tripped.Tripped);
         Assert.DoesNotContain("95%", tripped.Sentence, StringComparison.Ordinal);
 
@@ -164,7 +160,7 @@ public sealed class PerfCastProjectionCheckRulesTests
         Assert.Equal("95% only (lower_95, upper_95)", bandNode.RootElement.GetProperty("band_shown").GetString());
 
         /* A guardrail that did not trip keeps its own sentence. */
-        var clear = PerfCastGuardrail.Evaluate([false, false, false, false, false], 2);
+        var clear = PerfCastGuardrail.Evaluate([false, false, false, false, false, false], 2);
         Assert.Equal(clear.Sentence, PerfCastGuardrail.SentenceFor(clear, bandMeasured: false));
         Assert.Equal("80% and 95%", PerfCastGuardrail.BandShown(clear, bandMeasured: true));
         Assert.Equal("none (band_measured is false)", PerfCastGuardrail.BandShown(clear, bandMeasured: false));
@@ -832,12 +828,12 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
         });
     }
 
-    /* 14 days of CPU at 50% give a measured band. With 3 of the last 5 checked cpu_p95 hours missed, get_headroom_projection is low confidence
-       and shows the 95% band only. With 2 of 5 it is not tripped and the 80% band is back. */
+    /* 14 days of CPU at 50% give a measured band. With all of the last 6 checked cpu_p95 hours missed, get_headroom_projection is low confidence
+       and shows the 95% band only. With 5 of 6 it is not tripped and the 80% band is back. */
     [Theory]
-    [InlineData(3, true)]
-    [InlineData(2, false)]
-    public async Task TheGuardrail_OnGetHeadroomProjection_TripsAtThreeOfTheLastFive(int misses, bool tripped)
+    [InlineData(6, true)]
+    [InlineData(5, false)]
+    public async Task TheGuardrail_OnGetHeadroomProjection_TripsWhenAllOfTheLastSixMissed(int misses, bool tripped)
     {
         var asOf = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
         await WithStoreAsync(async (c, ct) =>
@@ -846,9 +842,9 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
             await CountsAsync(c, ct, asOf.AddDays(-14), asOf, 8);
         }, async (postgres, ct) =>
         {
-            var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(5));
+            var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(6));
             await using (var insert = postgres.CreateCommand(
-                "INSERT INTO config.perfcast_projection_checks (projection_id, metric, period_start, actual, missed, checked_at) SELECT $1, 'cpu_p95', $2::timestamptz + g * interval '1 hour', CASE WHEN g < $3 THEN 90 ELSE 50 END, g < $3, $2 FROM generate_series(0, 4) AS g"))
+                "INSERT INTO config.perfcast_projection_checks (projection_id, metric, period_start, actual, missed, checked_at) SELECT $1, 'cpu_p95', $2::timestamptz + g * interval '1 hour', CASE WHEN g < $3 THEN 90 ELSE 50 END, g < $3, $2 FROM generate_series(0, 5) AS g"))
             {
                 insert.Parameters.AddWithValue(id);
                 insert.Parameters.AddWithValue(S);
@@ -862,7 +858,7 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
             Assert.True(cpu.GetProperty("band_measured").GetBoolean(), root.ToString());
             var guardrail = cpu.GetProperty("guardrail");
             Assert.Equal(tripped, guardrail.GetProperty("tripped").GetBoolean());
-            Assert.Equal(misses, guardrail.GetProperty("missed_of_last_5").GetInt32());
+            Assert.Equal(misses, guardrail.GetProperty("missed").GetInt32());
             Assert.Equal(PerfCastProjectionCheckRules.DefaultToleranceCpuPoints, guardrail.GetProperty("tolerance_cpu_points").GetDouble());
             var peak = cpu.GetProperty("days")[0].GetProperty("peak");
             Assert.Equal(JsonValueKind.Number, peak.GetProperty("lower_95").ValueKind);
@@ -881,7 +877,7 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
     }
 
     /* A projection saved without a measured band has an 80% band equal to its point, so it has no band to miss: its checked hours never
-       feed the guardrail. Five of them missed leave get_headroom_projection untripped, with the 80% band shown. */
+       feed the guardrail. Six of them missed leave get_headroom_projection untripped, with the 80% band shown. */
     [Fact]
     public async Task TheGuardrail_LeavesOutTheChecksOfAProjectionSavedWithoutAMeasuredBand()
     {
@@ -895,9 +891,9 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
             var detail = DecisionDetail(crosses: false, S.AddDays(20))
                 .Replace("{\"cpu_count_changes\": [], ", "{\"cpu_count_changes\": [], \"band_measured\": false, ", StringComparison.Ordinal);
             Assert.Contains("\"band_measured\": false", detail, StringComparison.Ordinal);
-            var id = await SaveAsync(postgres, ct, detail, CpuHours(5, 50, 50));
+            var id = await SaveAsync(postgres, ct, detail, CpuHours(6, 50, 50));
             await using (var insert = postgres.CreateCommand(
-                "INSERT INTO config.perfcast_projection_checks (projection_id, metric, period_start, actual, missed, checked_at) SELECT $1, 'cpu_p95', $2::timestamptz + g * interval '1 hour', 60, true, $2 FROM generate_series(0, 4) AS g"))
+                "INSERT INTO config.perfcast_projection_checks (projection_id, metric, period_start, actual, missed, checked_at) SELECT $1, 'cpu_p95', $2::timestamptz + g * interval '1 hour', 60, true, $2 FROM generate_series(0, 5) AS g"))
             {
                 insert.Parameters.AddWithValue(id);
                 insert.Parameters.AddWithValue(S);
@@ -930,8 +926,8 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
         JsonDocument.Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(
             postgres, Server, lookback_days: 14, as_of: asOf.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct)).RootElement.GetProperty("cpu");
 
-    /* The guardrail is read as known at as_of (#10531). Five hours checked in band before as_of, then five later hours missed and written a
-       day after as_of: the as_of answer reads the first five and is not tripped, as it was before the later checks were written. */
+    /* The guardrail is read as known at as_of (#10531). Six hours checked in band before as_of, then six later hours missed and written a
+       day after as_of: the as_of answer reads the first six and is not tripped, as it was before the later checks were written. */
     [Fact]
     public async Task TheGuardrail_AsOf_IsNotMovedByACheckWrittenAfterIt()
     {
@@ -942,20 +938,20 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
             await CountsAsync(c, ct, asOf.AddDays(-14), asOf, 8);
         }, async (postgres, ct) =>
         {
-            var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(10));
-            await InsertChecksAsync(postgres, ct, id, [0, 1, 2, 3, 4], missed: false, S.AddHours(8));
+            var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(12));
+            await InsertChecksAsync(postgres, ct, id, [0, 1, 2, 3, 4, 5], missed: false, S.AddHours(8));
             var before = (await HeadroomAsync(postgres, asOf, ct)).GetProperty("guardrail");
-            await InsertChecksAsync(postgres, ct, id, [5, 6, 7, 8, 9], missed: true, asOf.AddDays(1));
+            await InsertChecksAsync(postgres, ct, id, [6, 7, 8, 9, 10, 11], missed: true, asOf.AddDays(1));
             var guardrail = (await HeadroomAsync(postgres, asOf, ct)).GetProperty("guardrail");
             Assert.Equal(before.ToString(), guardrail.ToString());
             Assert.False(guardrail.GetProperty("tripped").GetBoolean(), guardrail.ToString());
-            Assert.Equal(0, guardrail.GetProperty("missed_of_last_5").GetInt32());
-            Assert.Equal(5, guardrail.GetProperty("checks").GetInt32());
+            Assert.Equal(0, guardrail.GetProperty("missed").GetInt32());
+            Assert.Equal(6, guardrail.GetProperty("checks").GetInt32());
         });
     }
 
-    /* Three projections overlap one hour that missed in each of them, after four hours in band. The guardrail counts the hour once, so 1 of the
-       last 5 hours missed and it is not tripped (#10531). */
+    /* Three projections overlap one hour that missed in each of them, after five hours in band. The guardrail counts the hour once, so 1 of the
+       last 6 hours missed and it is not tripped (#10531). */
     [Fact]
     public async Task TheGuardrail_CountsAnHourCheckedByThreeProjectionsOnce()
     {
@@ -966,19 +962,19 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
             await CountsAsync(c, ct, asOf.AddDays(-14), asOf, 8);
         }, async (postgres, ct) =>
         {
-            var first = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(5));
-            await InsertChecksAsync(postgres, ct, first, [0, 1, 2, 3], missed: false, S.AddHours(8));
-            await InsertChecksAsync(postgres, ct, first, [4], missed: true, S.AddHours(8));
+            var first = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(6));
+            await InsertChecksAsync(postgres, ct, first, [0, 1, 2, 3, 4], missed: false, S.AddHours(8));
+            await InsertChecksAsync(postgres, ct, first, [5], missed: true, S.AddHours(8));
             for (var i = 0; i < 2; i++)
             {
-                var overlap = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(5));
-                await InsertChecksAsync(postgres, ct, overlap, [4], missed: true, S.AddHours(8));
+                var overlap = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(6));
+                await InsertChecksAsync(postgres, ct, overlap, [5], missed: true, S.AddHours(8));
             }
 
             var guardrail = (await HeadroomAsync(postgres, asOf, ct)).GetProperty("guardrail");
             Assert.False(guardrail.GetProperty("tripped").GetBoolean(), guardrail.ToString());
-            Assert.Equal(1, guardrail.GetProperty("missed_of_last_5").GetInt32());
-            Assert.Equal(5, guardrail.GetProperty("checks").GetInt32());
+            Assert.Equal(1, guardrail.GetProperty("missed").GetInt32());
+            Assert.Equal(6, guardrail.GetProperty("checks").GetInt32());
         });
     }
 
@@ -998,8 +994,8 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
         {
             if (tripped)
             {
-                var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(5));
-                await InsertChecksAsync(postgres, ct, id, [0, 1, 2, 3, 4], missed: true, S.AddHours(8));
+                var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(6));
+                await InsertChecksAsync(postgres, ct, id, [0, 1, 2, 3, 4, 5], missed: true, S.AddHours(8));
             }
 
             var cpu = await HeadroomAsync(postgres, asOf, ct);
@@ -1048,16 +1044,16 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
         });
     }
 
-    /* neon-hair's shape (#10531): a quiet server saved at a constant 10% has a measured band of zero width. Five hours at 90% after the save
-       miss it by far more than the tolerance: the pass counts 5 misses, inner_coverage is 0, and the guardrail trips. */
+    /* A quiet server saved at a constant 10% has a measured band of zero width (#10531). Six hours at 90% after the save
+       miss it by far more than the tolerance: the pass counts 6 misses, inner_coverage is 0, and the guardrail trips. */
     [Fact]
-    public async Task AQuietServersSave_ThenFiveHoursAtNinety_MissesFive_AndTripsTheGuardrail()
+    public async Task AQuietServersSave_ThenSixHoursAtNinety_MissesSix_AndTripsTheGuardrail()
     {
         var asOf = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
         await WithStoreAsync(async (c, ct) =>
         {
             await MinutesAsync(c, ct, asOf.AddDays(-14), asOf, 10);
-            await MinutesAsync(c, ct, asOf, asOf.AddHours(5), 90);
+            await MinutesAsync(c, ct, asOf, asOf.AddHours(6), 90);
             await CountsAsync(c, ct, asOf.AddDays(-14), asOf.AddHours(8), 8);
         }, async (postgres, ct) =>
         {
@@ -1069,15 +1065,15 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
             Assert.True(PerfCastProjectionCheckRules.BandMeasured(projection!.Header.Inputs.Detail));
             Assert.Contains(projection.Hours, h => h.Metric == "cpu_p95" && h.InnerLow == h.Point && h.OuterHigh == h.Point);
 
-            var now = asOf.AddHours(7);
+            var now = asOf.AddHours(8);
             var pass = await PassAsync(postgres, now, ct);
-            Assert.Equal(5, pass.Missed);
+            Assert.Equal(6, pass.Missed);
             var facts = (await PerfCastProjectionCheckStore.ReadFactsAsync(postgres, [id], 2, 30, ct))[id];
-            Assert.Equal(5, facts.ChecksMissed);
+            Assert.Equal(6, facts.ChecksMissed);
             Assert.Equal(0.0, facts.InnerCoverage);
             var guardrail = await DarlingMcpPerfCastGuardrail.ReadAsync(postgres, ServerId, now, null, ct);
             Assert.True(guardrail.Tripped, guardrail.Sentence);
-            Assert.Equal(5, guardrail.MissedOfLast5);
+            Assert.Equal(6, guardrail.Missed);
         });
     }
 
@@ -1129,7 +1125,7 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
         });
     }
 
-    /* Five checks written at tolerance 1 with 1.5-point misses (50% against an 80% band of 40 to 48.5), then read at tolerance 2 (#10531).
+    /* Six checks written at tolerance 1 with 1.5-point misses (50% against an 80% band of 40 to 48.5), then read at tolerance 2 (#10531).
        Each reader judges the stored actual against the saved band at the tolerance in force: no miss, the guardrail does not trip, and the
        list's checks_missed is 0. The stored missed stays the pass's verdict. */
     [Fact]
@@ -1137,23 +1133,23 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
     {
         await WithStoreAsync(async (c, ct) =>
         {
-            await MinutesAsync(c, ct, S, S.AddHours(5), 50);
-            await CountsAsync(c, ct, S.AddHours(-2), S.AddHours(5), 8);
+            await MinutesAsync(c, ct, S, S.AddHours(6), 50);
+            await CountsAsync(c, ct, S.AddHours(-2), S.AddHours(6), 8);
         }, async (postgres, ct) =>
         {
-            var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(5, 40, 48.5));
-            var now = S.AddHours(7);
+            var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(6, 40, 48.5));
+            var now = S.AddHours(8);
             var pass = await PassAsync(postgres, now, ct, tolerance: 1);
-            Assert.Equal((5, 5), (pass.Checked, pass.Missed));
+            Assert.Equal((6, 6), (pass.Checked, pass.Missed));
             await using (var stored = postgres.CreateCommand("SELECT count(*) FILTER (WHERE missed)::integer FROM config.perfcast_projection_checks WHERE projection_id = $1"))
             {
                 stored.Parameters.AddWithValue(id);
-                Assert.Equal(5, await stored.ExecuteScalarAsync(ct));
+                Assert.Equal(6, await stored.ExecuteScalarAsync(ct));
             }
 
             var atTwo = await DarlingMcpPerfCastGuardrail.ReadAsync(postgres, ServerId, now, new PerfCastGuardrailSetting(2), ct);
             Assert.False(atTwo.Tripped, atTwo.Sentence);
-            Assert.Equal((0, 5), (atTwo.MissedOfLast5, atTwo.Checks));
+            Assert.Equal((0, 6), (atTwo.Missed, atTwo.Checks));
             Assert.True((await DarlingMcpPerfCastGuardrail.ReadAsync(postgres, ServerId, now, new PerfCastGuardrailSetting(1), ct)).Tripped);
             Assert.Equal(0, (await PerfCastProjectionCheckStore.ReadFactsAsync(postgres, [id], 2, 30, ct))[id].ChecksMissed);
             Assert.All(await ChecksAsync(postgres, id, ct), k => Assert.False(k.Missed));
