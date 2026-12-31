@@ -73,6 +73,18 @@ public sealed class JobHistoryCollector : CollectorDefinitionBase<JobHistoryColl
         return kept;
     }
 
+    /// <summary>
+    /// Only an unstored row at or below the watermark is an identity regression (#14316). When the target's newest rows were
+    /// deleted, its remaining ids are below the watermark too, and every one of them is stored.
+    /// </summary>
+    public void MeasureUnstored(List<Row> unstoredRows, CollectorContext context)
+    {
+        context.WithdrawMeasurement(IdentityRegressionsMeasurement);
+        context.WithdrawMeasurement(IdentityWatermarkMeasurement);
+        context.WithdrawMeasurement(IdentityTargetRowMeasurement);
+        MeasureIdentityRegression(unstoredRows, context);
+    }
+
     private JobHistoryCollector()
     {
     }
@@ -321,7 +333,7 @@ AND   (
     /// <summary>The store watermark the regressed target fell below, on the run that detected it.</summary>
     public const string IdentityWatermarkMeasurement = "job_history_identity_store_watermark";
 
-    /// <summary>The first target <c>instance_id</c> read on the run that detected the regression — the new epoch's floor.</summary>
+    /// <summary>The first unstored target <c>instance_id</c> at or below the watermark on the run that detected the regression — the new epoch's floor.</summary>
     public const string IdentityTargetRowMeasurement = "job_history_identity_target_row";
 
     public override string Name => "job_history";
@@ -445,7 +457,8 @@ AND   (
 
     /// <summary>
     /// Reads rows and detects identity regression (#3885): a row at or below
-    /// <see cref="CollectorContext.NumericWatermark"/> can only come from the bounded-window arm. Reported once per run.
+    /// <see cref="CollectorContext.NumericWatermark"/> can only come from the bounded-window arm. Reported once per run, and
+    /// corrected by <see cref="MeasureUnstored"/> once the host knows which rows are stored.
     /// An empty window says nothing until a later run finds a row.
     /// <para>The count goes to the <c>collection_log</c> note (<see cref="IdentityRegressionsMeasurement"/>, #3161), the
     /// sentence to the discontinuity queue (#3653). Not <see cref="ServerEpoch.ObserveInstance"/>: an epoch change forgets
@@ -455,7 +468,6 @@ AND   (
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
         var rows = new List<Row>();
-        var regressionReported = false;
         /* #4348: a job step's message can echo the statement it ran; it goes through the statement filter where it
            first enters a row. */
         var scrub = context.BeginStatementScrub();
@@ -463,24 +475,6 @@ AND   (
         while (await reader.ReadAsync(cancellationToken))
         {
             var instanceId = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
-
-            if (!regressionReported
-                && context.NumericWatermark.HasValue
-                && instanceId <= context.NumericWatermark.Value)
-            {
-                regressionReported = true;
-                context.Measure(IdentityRegressionsMeasurement, 1);
-                /* The two numbers an operator needs, on the same note: the watermark the store remembered and the
-                   first id the target now holds. Counts on the measurement seam are the definition's only channel
-                   to the run record, and these two are honest as numbers (#3161). */
-                context.Measure(IdentityWatermarkMeasurement, context.NumericWatermark.Value);
-                context.Measure(IdentityTargetRowMeasurement, instanceId);
-                /* The measurement IS the marker: the run's collection_log note renders identity_regressions=1 and
-                   the host's cycle line carries it, so the store and the log both say the reseed happened on this
-                   run. No ClearGroups/ClearServer: job_history keeps no delta baselines and the forget API is
-                   reserved for the epoch comparator and the host remove paths (MeasurementContractCensusTests
-                   rule 3) - a note is not a forget. */
-            }
 
             rows.Add(new Row
             {
@@ -500,7 +494,24 @@ AND   (
             });
         }
 
+        MeasureIdentityRegression(rows, context);
         return rows;
+    }
+
+    /// <summary>
+    /// The three identity measurements, from the first row at or below the watermark. They are counts on the run's
+    /// <c>collection_log</c> note and never a forget call: job_history keeps no delta baselines.
+    /// </summary>
+    private static void MeasureIdentityRegression(List<Row> rows, CollectorContext context)
+    {
+        if (context.NumericWatermark is not { } watermark || rows.Find(r => r.InstanceId <= watermark) is not { } first)
+        {
+            return;
+        }
+
+        context.Measure(IdentityRegressionsMeasurement, 1);
+        context.Measure(IdentityWatermarkMeasurement, watermark);
+        context.Measure(IdentityTargetRowMeasurement, first.InstanceId);
     }
 
     public override void WritePayload(Row row, ICollectorRowWriter writer, CollectorContext context)
