@@ -56,15 +56,16 @@ public sealed class McpToolGuideHeadsAgStoreTests
         Assert.Contains("collection_time can be stale after an AG is dropped.", served, StringComparison.Ordinal);
     }
 
-    /// <summary>D9: <c>get_ag_health</c> answers TWO different miss words for two different causes. Empty is a
-    /// real "nothing collected" (fleet-wide or for the named server); not_collected fires only when the caller
+    /// <summary>D9: <c>get_ag_health</c> answers three miss words for three causes. Empty is no rows, unavailable
+    /// is a named server whose collector never succeeded, and not_collected fires only when the caller
     /// scoped to one server whose engine never runs AG collection at all (Azure SQL Database, PostgreSQL). A
     /// fleet-wide read never returns not_collected, because no one engine speaks for the whole fleet.</summary>
     [Fact]
     public void AgHealthHead_SeparatesEmptyFromNotCollected()
     {
         var served = McpToolGuideTests.Served("get_ag_health").Served;
-        Assert.Contains("Empty: none collected fleet-wide or on the server.", served, StringComparison.Ordinal);
+        Assert.Contains("Empty:", served, StringComparison.Ordinal);
+        Assert.Contains("unavailable", served, StringComparison.Ordinal);
         Assert.Contains("Scoped to a server whose engine never runs AG collection: not_collected.", served, StringComparison.Ordinal);
     }
 

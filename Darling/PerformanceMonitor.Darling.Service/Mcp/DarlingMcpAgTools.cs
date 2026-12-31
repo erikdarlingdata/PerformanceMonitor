@@ -43,8 +43,8 @@ public sealed class DarlingMcpAgTools
         "state (queue KB, rate KB/s, lag sec, drain min, suspension). One row per REPLICA's view: " +
         "a multi-replica AG appears once per replica, not merged. Severities restate DMV verdicts only, " +
         "un-banded on lag/queue depth; lag reads 0 while suspended, so check secondary_lag_seconds and " +
-        "is_suspended yourself. collection_time can be stale after an AG is dropped. Empty: none collected " +
-        "fleet-wide or on the server. Scoped to a server whose engine never runs AG collection: not_collected. " +
+        "is_suspended yourself. collection_time can be stale after an AG is dropped. Empty: no rows. " +
+        "Server never read: unavailable. Scoped to a server whose engine never runs AG collection: not_collected. " +
         "<<GUIDE>> Gets Always On Availability Group health across the monitored fleet from the latest collection per " +
         "server (with as_of, the newest in the 48 hours up to it): every AG with its replicas (role, connected/operational state, synchronization health, " +
         "availability and failover mode, endpoint) and its per-database secondary state (synchronization state, " +

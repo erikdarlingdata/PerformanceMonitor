@@ -35,7 +35,9 @@ public sealed class McpToolGuideHeadsPvsTests
         ("get_pvs_stats", "Cleaner times are de-skewed to UTC, like as_of."),
         ("get_pvs_stats", "pct_of_database is null only if PVS size is unmeasured (pvs_measured false) or database size is missing or 0"),
         ("get_pvs_stats", "else measured 0 MB = 0.00"),
-        ("get_pvs_stats", "No rows: not_collected if this engine can't collect PVS, else empty"),
+        ("get_pvs_stats", "not_collected"),
+        ("get_pvs_stats", "unavailable"),
+        ("get_pvs_stats", "else empty"),
     ];
 
     [Fact]

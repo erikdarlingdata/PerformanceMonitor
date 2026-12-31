@@ -299,16 +299,22 @@ public sealed partial class DarlingMcpFinOpsTools
         var read = await DarlingFinOpsIndexAnalysisReader.GetIndexAnalysisWithSnapshotTimesAsync(
             postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, logger, ct);
         var result = read.Result;
-        string? notCollected = null;
+        string? emptyStatus = null;
         if (result.DatabaseRollups.Count == 0)
         {
-            notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(
+            emptyStatus = await DarlingEngineCapability.NotCollectedStatusAsync(
                 postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", ct);
+            /* A clean run that found no table is a true negative. Left-out databases have rows, so they keep their own answer. */
+            if (emptyStatus is null && read.OmittedDatabases is not { Count: > 0 })
+            {
+                emptyStatus = await DarlingMcpObjectStatsTools.HealthyEmptyAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "index statistics", null, ct);
+            }
         }
 
         /* #5633 review (finding D): a page with rows or without names the databases the read left out, in the envelope. */
         return McpHelpers.WithDatabasesLeftOut(
-            BuildIndexAnalysisPayload(resolved.DisplayName, result, limit, databaseName, fullText, notCollected, read.SnapshotTimes, read.OmittedDatabases?.Count ?? 0, read.LeftOverDatabaseIds),
+            BuildIndexAnalysisPayload(resolved.DisplayName, result, limit, databaseName, fullText, emptyStatus, read.SnapshotTimes, read.OmittedDatabases?.Count ?? 0, read.LeftOverDatabaseIds),
             read.OmittedDatabases)!;
     }
 }

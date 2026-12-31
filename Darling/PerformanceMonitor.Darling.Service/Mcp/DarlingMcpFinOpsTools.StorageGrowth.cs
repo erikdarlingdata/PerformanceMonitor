@@ -336,7 +336,7 @@ public sealed partial class DarlingMcpFinOpsTools
 
         if (dbGate != null && objectGate != null) return dbGate;
         if (IsBareEmpty([databases.Count, objects.Count], [dbGate, objectGate]))
-            return McpHelpers.Status("unavailable", "No database size snapshot or object size data was found for this server, so there is no storage growth to show. Check get_collection_health for the database_size_stats and index_object_stats collectors.");
+            return McpHelpers.Status("unavailable", $"No database size snapshot was found for this server, and no object sizes for {databaseName} in the last {windowDays} days, so there is no storage growth to show. Check get_collection_health for the database_size_stats and index_object_stats collectors.");
 
         if (!objectsLevel && objectGate != null) return objectGate;
 
