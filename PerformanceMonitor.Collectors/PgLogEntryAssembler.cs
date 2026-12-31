@@ -200,7 +200,7 @@ public static class PgLogEntryAssembler
 
     /* Matches an empty field too: a prefix that has the fields names its user and database there or nowhere. */
     private static readonly Regex s_userOrDatabaseField = new(
-        @"(?<![\w.-])(?:user|db)=",
+        @"(?<![\w.-])(?:user|(?<db>db))=",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /* user@db is read only without the fields, or as the whole value of a user= field with no db= beside it (`user=%u@%d`). */
@@ -208,12 +208,14 @@ public static class PgLogEntryAssembler
     {
         var pair = s_userAtDatabase.Match(prefixRest);
 
-        if (s_userOrDatabaseField.IsMatch(prefixRest))
+        var fields = s_userOrDatabaseField.Matches(prefixRest);
+
+        if (fields.Count > 0)
         {
             var user = FieldValue(s_userField, prefixRest);
             var database = FieldValue(s_databaseField, prefixRest);
 
-            if (!pair.Success || database is not null || user != pair.Value)
+            if (!pair.Success || fields.Any(field => field.Groups["db"].Success) || user != pair.Value)
             {
                 return (user, database);
             }

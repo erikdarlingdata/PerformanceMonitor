@@ -103,5 +103,10 @@ public sealed class PgLogEntryAssemblerPgBadgerPrefixTests
 
         var mail = Only("2026-09-29 10:15:00 UTC [4506]: user=me@example.com,db=orders ERROR:  boom");
         Assert.Equal(("me@example.com", "orders"), (mail.UserName, mail.DatabaseName));
+
+        /* A replication connection renders no database. */
+        var replication = Only("2026-09-29 10:15:00 UTC [4506]: user=me@example.com,db= ERROR:  boom");
+        Assert.Equal("me@example.com", replication.UserName);
+        Assert.Null(replication.DatabaseName);
     }
 }
