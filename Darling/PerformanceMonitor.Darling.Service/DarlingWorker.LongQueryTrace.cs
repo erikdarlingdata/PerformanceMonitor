@@ -221,7 +221,7 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// The other registrations with the client-timeout collector on that use this install's session where <paramref name="config"/>
     /// reaches (#14257). On Azure SQL Database: those <see cref="LongQueryTraceDatabases.KeptElsewhere"/> counts, with no database
-    /// scope, because the always-on sessions have none.
+    /// scope, because the always-on sessions have none, and with a database's own entry taking nothing from the server's entry.
     /// </summary>
     internal static DarlingXeSessions.AttentionKeepers AttentionKeepersFor(
         MonitoredServer config,
@@ -235,7 +235,8 @@ public sealed partial class DarlingWorker
                 config.Host,
                 new[] { database },
                 LongQueryTraceRegistrations(config.Host, live, attentionOn, databaseScope: _ => Array.Empty<string>()),
-                LongQueryTraceServerSeparatelyMonitored(config.Host, live)).Count > 0);
+                /* Unlike the long-query trace, a server entry's attention collector also reads databases that have their own entry. */
+                separatelyMonitored: Array.Empty<string>()).Count > 0);
 
     /// <summary>
     /// #8528: the Capture Down self-alert's input: the loop state's report as of now, with each capture collector's effective
