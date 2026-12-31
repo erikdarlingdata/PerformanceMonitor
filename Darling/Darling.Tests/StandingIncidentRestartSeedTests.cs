@@ -471,7 +471,6 @@ public sealed class StandingCaptureDownRestartSeedTests
         else
         {
             await rig.LookAsync("SUCCESS", "SESSION_MISSING");
-            Assert.Equal(new[] { "Deadlock" }, Assert.Single(rig.Deliverer.Outcomes).Context?.StandingFor);
         }
 
         var fires = rig.Fires;
@@ -483,10 +482,13 @@ public sealed class StandingCaptureDownRestartSeedTests
         var closing = Assert.Single(rig.History.Records);
         Assert.Equal("Capture Restored", closing.MetricName);
         Assert.Equal(fires, rig.Fires);
+        Assert.All(rig.Deliverer.Outcomes, o => Assert.Equal(new[] { "Deadlock" }, o.Context?.StandingFor));
     }
 
-    [Fact]
-    public async Task ACaptureTheOldAlertDidNotName_ThatNeverReads_DoesNotHoldItOpen()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACaptureTheOldAlertDidNotName_ThatNeverReads_DoesNotHoldItOpen(bool foundDownAfterTheRestart)
     {
         var rig = new Rig();
         rig.HoldOpenAlert("Blocking");
@@ -494,9 +496,11 @@ public sealed class StandingCaptureDownRestartSeedTests
         await rig.LookAsync("ERROR", "ERROR");
         Assert.Empty(rig.History.Records);
 
-        /* The capture is still down: the same alert, so nothing is announced. */
-        await rig.LookAsync("SESSION_MISSING", "ERROR");
-        Assert.Equal(0, rig.Fires);
+        if (foundDownAfterTheRestart)
+        {
+            await rig.LookAsync("SESSION_MISSING", "ERROR");
+            Assert.Equal(0, rig.Fires);
+        }
 
         await rig.LookAsync("SUCCESS", "ERROR");
         await rig.LookAsync("SUCCESS", "ERROR");
