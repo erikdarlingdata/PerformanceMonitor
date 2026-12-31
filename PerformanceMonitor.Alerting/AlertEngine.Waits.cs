@@ -46,6 +46,9 @@ public sealed partial class AlertEngine
         var readClock = Stopwatch.StartNew();
         try
         {
+            await SeedOpenRunnableQueueAsync(key, now, ct);
+            readClock.Restart();
+
             var samples = await _readAdapter.GetRunnableQueueSamplesAsync(key, RunnableQueueEvaluator.ReadLookbackMinutes, ct);
             readClock.Restart();
 
@@ -55,24 +58,8 @@ public sealed partial class AlertEngine
             var reading = RunnableQueueEvaluator.Read(samples, now);
             if (reading is null)
             {
-                if (_activeRunnableQueueAlert.TryGetValue(key, out var standing) && standing
-                    && _lastRunnableQueueEvaluation.TryGetValue(key, out var lastEvaluated)
-                    && now - lastEvaluated >= TimeSpan.FromMinutes(RunnableQueueEvaluator.StaleIncidentMinutes))
-                {
-                    /* Round 1 of #5709: the collector was disabled, slowed past the window, or keeps failing while the
-                       alert stood, so no reading can ever clear it. It resolves through the normal resolve path with
-                       the reason in the text; never a silent clear. */
-                    _activeRunnableQueueAlert[key] = false;
-                    _runnableQueueEscalation.Close(key);
-                    _lastRunnableQueueEvaluation.TryRemove(key, out _);
-                    await ClearAsync(new AlertResolution(
-                        key, serverName, RunnableQueueEvaluator.MetricName,
-                        EscalationSeed.RunnableQueueClearedTitle,
-                        string.Create(CultureInfo.InvariantCulture,
-                            $"{serverName}: Runnable Queue alert resolved - no fresh scheduler data for {RunnableQueueEvaluator.StaleIncidentMinutes} minutes, so the queue could not be re-checked (the cpu_scheduler_stats collector may be disabled, slow or failing)"),
-                        NotRechecked: true), suppressed, now, ct);
-                    readClock.Restart();
-                }
+                await EndUncheckedRunnableQueueAsync(key, serverName, suppressed, now, ct);
+                readClock.Restart();
                 return;
             }
 
@@ -103,6 +90,11 @@ public sealed partial class AlertEngine
                    repeating a CPU incident that had already paged, and the 4 real pages were all Critical. A Warning is held:
                    recorded as a digest row with the reason, sent nowhere. */
                 bool holdWarning = finding.Severity != AlertSeverityLevel.Critical;
+                if (holdWarning && !suppressed)
+                {
+                    /* The tier a later Critical rises from, also when the cooldown of an ended alert still runs. */
+                    _runnableQueueEscalation.Record(key, finding.Severity);
+                }
 
                 if (!suppressed && !holdWarning && hasFreshCollection
                     && EscalationOpensGate(RunnableQueueEvaluator.MetricName, key, escalation, _lastRunnableQueueAlert, now, alertCooldown))
@@ -233,7 +225,60 @@ public sealed partial class AlertEngine
         {
             LogCheckFailure(key, "runnable queue", ex, "Failed to check runnable queue for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
             _readFailures?.RecordReadFailure(key, "runnable queue", readClock.ElapsedMilliseconds);
+            await EndUncheckedRunnableQueueAsync(key, serverName, suppressed, now, ct);
         }
+    }
+
+    /// <summary>
+    /// Takes over the alert a restart left open, once per server. A failed history read is tried again on the next sweep. The 30
+    /// minutes without a reading start here, because the time of the last one is not stored.
+    /// </summary>
+    private async Task SeedOpenRunnableQueueAsync(string key, DateTime now, CancellationToken ct)
+    {
+        if (_activeRunnableQueueAlert.ContainsKey(key)
+            || await ReadStandingAsync(key, RunnableQueueEvaluator.MetricName, EscalationSeed.RunnableQueueClearedTitle, ct) is not { } standing)
+        {
+            return;
+        }
+
+        /* An alert that ended while the server was silenced has no clear row from before the start. */
+        var open = standing.NewestOpen() is not null
+            && !_clearedSinceStart.ContainsKey((key, RunnableQueueEvaluator.MetricName, null))
+            && !(_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == RunnableQueueEvaluator.MetricName));
+        _activeRunnableQueueAlert[key] = open;
+        if (open)
+        {
+            _lastRunnableQueueEvaluation[key] = now;
+            if (_runnableQueueEscalation.Highest(key) is null)
+            {
+                /* Only a Critical pages, so a dip to Warning and back is not a rise. */
+                _runnableQueueEscalation.Record(key, AlertSeverityLevel.Critical);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ends an alert that no usable reading has checked for <see cref="RunnableQueueEvaluator.StaleIncidentMinutes"/>, with the
+    /// reason in the text: the collector is off, slow or failing, or its samples cannot be read.
+    /// </summary>
+    private async Task EndUncheckedRunnableQueueAsync(string key, string serverName, bool suppressed, DateTime now, CancellationToken ct)
+    {
+        if (!_activeRunnableQueueAlert.TryGetValue(key, out var standing) || !standing
+            || !_lastRunnableQueueEvaluation.TryGetValue(key, out var lastEvaluated)
+            || now - lastEvaluated < TimeSpan.FromMinutes(RunnableQueueEvaluator.StaleIncidentMinutes))
+        {
+            return;
+        }
+
+        _activeRunnableQueueAlert[key] = false;
+        _runnableQueueEscalation.Close(key);
+        _lastRunnableQueueEvaluation.TryRemove(key, out _);
+        await ClearAsync(new AlertResolution(
+            key, serverName, RunnableQueueEvaluator.MetricName,
+            EscalationSeed.RunnableQueueClearedTitle,
+            string.Create(CultureInfo.InvariantCulture,
+                $"{serverName}: Runnable Queue alert resolved - no fresh scheduler data for {RunnableQueueEvaluator.StaleIncidentMinutes} minutes, so the queue could not be re-checked (the cpu_scheduler_stats collector may be disabled, slow or failing)"),
+            NotRechecked: true), suppressed, now, ct);
     }
 
     /* ---------------- wait pile-up (#10153) ---------------- */

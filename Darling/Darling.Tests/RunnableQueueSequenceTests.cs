@@ -96,7 +96,7 @@ public sealed class RunnableQueueSequenceTests
         /// <summary>The cooldowns are in memory. An alert that only held rows know is not open after a restart, and nobody was told of it.</summary>
         public void Restart(DateTime now)
         {
-            (_open, _warned, _lastUsable) = (_paged, false, now);
+            (_open, _warned, _lastUsable) = (_open && _paged, false, now);
             (_failures, _nextPage, _nextHeld, _pagedOn, _heldOn) = (0, default, default, null, null);
         }
 
@@ -319,10 +319,30 @@ public sealed class RunnableQueueSequenceTests
 
     private const string Paged = "queue:20 queue:20 queue:20";
 
+    [Fact]
+    public async Task AnAlertFromBeforeTheRestart_Clears_AfterTheHistoryCouldNotBeReadOnce()
+    {
+        var h = new Harness();
+        h.Settings.RunnableQueueEnabled = true;
+        var reads = 0;
+        h.OpenFireReader = (_, _) => ++reads == 1
+            ? throw new InvalidOperationException("history read failed")
+            : Task.FromResult(AlertHistoryStanding.Of(new AlertHistoryFire(h.Now.AddMinutes(-20), 20, CriticalContext)));
+        var engine = h.Build();
+        for (var i = 0; i < 2; i++)
+        {
+            h.Now = h.Now.AddMinutes(1);
+            h.Adapter.RunnableQueue = Enumerable.Range(0, 3).Select(m => new RunnableQueueSample(h.Now.AddMinutes(-m), 2, 8, 4)).ToList();
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
+
+        Assert.False(Assert.Single(h.Resolutions, r => r.MetricName == RunnableQueueEvaluator.MetricName).ReachedNobody);
+    }
+
     [Theory]
     /* The alert ends after a restart, by a quiet reading or by 30 minutes without a usable one. */
-    [InlineData(Paged + " restart queue:2 queue:2 queue:2 queue:2 queue:2 queue:2")]
-    [InlineData(Paged + " restart pass:15 pass:15")]
+    [InlineData(Paged + " pass:15 restart queue:2 queue:2 queue:2")]
+    [InlineData(Paged + " pass:15 restart pass:15 pass:15")]
     /* The reads fail for 30 minutes. */
     [InlineData(Paged + " readfails pass:15 pass:15")]
     /* A second alert inside the cooldown of the first one rises from Warning to Critical. */
