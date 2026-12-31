@@ -392,6 +392,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
         ViewerServerTab.UpdateTruncationBanner(BlockingLaneDataStartBanner, start, startUtc);
     }
 
+    private const int MaxJudgedAtOnce = 6;
+
     private async Task<int> ShowUnwatchedLanesAsync(
         List<(ScottPlot.WPF.WpfPlot Chart, (string, string?)[] Sides)> emptyLanes, DateTime startUtc, DateTime endUtc, System.Threading.CancellationToken cancel)
     {
@@ -408,17 +410,28 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             ViewerLogger.Warn("CorrelatedLanes", $"server read for the empty lanes failed: {ex.Message}");
         }
 
-        foreach (var (chart, sides) in emptyLanes)
+        var width = Math.Min(emptyLanes.Sum(lane => lane.Sides.Length), Math.Min(MaxJudgedAtOnce, ViewerReadFanOut.MaxConcurrentReads));
+        using var fanOut = ViewerReadFanOut.Of(width);
+        using var gate = new System.Threading.SemaphoreSlim(width);
+        var sentences = emptyLanes.Select(lane => SentenceAsync(lane.Chart, lane.Sides)).ToList();
+        var all = Task.WhenAll(sentences);
+        await ((Task)all).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        for (var i = 0; i < sentences.Count && !cancel.IsCancellationRequested; i++)
         {
-            var sentence = await _dataService!.EmptyLaneSentenceAsync(server, _serverId, startUtc, endUtc, ViewerServerTab.BannerTime, sides);
-            if (sentence is null && chart == BlockingChart && !cancel.IsCancellationRequested)
-                sentence = await _dataService!.BlockingLaneLossSentenceAsync(_serverId, EmptySentence(chart), startUtc, endUtc, ViewerServerTab.BannerTime);
-            if (cancel.IsCancellationRequested)
-                return 0;
-            ShowUnwatchedLane(chart, sentence);
+            if (sentences[i].IsCompletedSuccessfully)
+                ShowUnwatchedLane(emptyLanes[i].Chart, sentences[i].Result);
         }
 
-        return emptyLanes.Count;
+        await all; // a lane that failed is reported after the others have their sentence
+        return cancel.IsCancellationRequested ? 0 : emptyLanes.Count;
+
+        async Task<string?> SentenceAsync(ScottPlot.WPF.WpfPlot chart, (string, string?)[] sides)
+        {
+            var sentence = await _dataService!.EmptyLaneSentenceAsync(server, _serverId, startUtc, endUtc, ViewerServerTab.BannerTime, gate, sides);
+            return sentence is null && chart == BlockingChart && !cancel.IsCancellationRequested
+                ? await _dataService!.BlockingLaneLossSentenceAsync(_serverId, EmptySentence(chart), startUtc, endUtc, ViewerServerTab.BannerTime, gate)
+                : sentence;
+        }
     }
 
     internal void UpdateBlockingLane(List<(double Time, double Value)> blockingData,

@@ -95,6 +95,7 @@ public partial class ViewerServerTab : IDisposable
         DisposeQueriesTabHelpers();
         DisposePlanHelpers();
         DisposeSystemHealthChartHelpers();
+        DisposePickerDataStartRead();
     }
 
     /// <summary>

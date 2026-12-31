@@ -529,6 +529,12 @@ public partial class ViewerServerTab : UserControl
                 await Task.WhenAll(clockRead, dataStartRead);
             }
 
+            /* The range picker's own data start runs beside the load, and is on the load's clock like the two reads below. */
+            if (!PickerDataStartRead.IsCompleted)
+            {
+                _ = Timed(timer, "picker data start read", PickerDataStartRead);
+            }
+
             ClientStep(timer, "apply server clock", ApplyServerClockToHelper);
 
             /* Refresh the toolbar freshness readout in the same pass (after the offset is applied so it renders
