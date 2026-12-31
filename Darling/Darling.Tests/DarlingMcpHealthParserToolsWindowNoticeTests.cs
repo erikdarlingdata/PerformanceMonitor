@@ -378,6 +378,8 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0, 'ring_buffer_truncated=1 ring_buff
             Assert.Contains("773 events are hidden", message, StringComparison.Ordinal);
             Assert.Contains("5 h 23 min old", message, StringComparison.Ordinal);
             Assert.DoesNotContain("nothing happened in this window", message, StringComparison.Ordinal);
+            /* The page shows this line in the panel, and an empty strip holds about 110 characters. */
+            Assert.InRange(root.GetProperty("hints").GetProperty("range_line").GetString()!.Length, 1, 110);
         });
 
     /// <summary>The note the collector itself writes for a truncated read: its own measurement labels through the same render the run's note takes.</summary>
@@ -407,7 +409,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0, $6)",
             note ?? $"ring_buffer_truncated=1 ring_buffer_events_hidden={hidden} newest_visible_event_age_s=19380");
     }
 
-    private static string Minute(DateTime at) => at.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) + " UTC";
+    private static string Minute(DateTime at) => at.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + " UTC";
 
     /* #6827: the truncation check reads the runs INSIDE the read's window, not the collector's newest run. Four windows over
        the same seeded history (clean runs every 30 minutes for 8 days). Before the fix the first two were answered backwards

@@ -376,7 +376,10 @@ public partial class ViewerServerTab
 
         if (range is { } asked && rowCount == 0)
         {
-            var note = await EmptyRangeNoteAsync(collectorName, asked.StartUtc, asked.EndUtc);
+            /* #14230: only system_health_events logs a cut-off ring buffer, so the config and default-trace grids get no extra read. */
+            var note = collectorName == "system_health_events"
+                ? await EmptyCaptureNoteAsync(collectorName, ownText, asked.StartUtc, asked.EndUtc)
+                : await EmptyRangeNoteAsync(collectorName, asked.StartUtc, asked.EndUtc);
             /* A load that a newer one replaced writes nothing over its message. */
             ViewerReadScope.Current.ThrowIfCancellationRequested();
             PerformanceMonitor.Ui.EmptyState.SetMessage(message, note ?? ownText);

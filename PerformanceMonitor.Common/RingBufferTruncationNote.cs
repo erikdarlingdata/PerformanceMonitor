@@ -95,6 +95,9 @@ public static class RingBufferTruncationNote
             FormatAge(ageSeconds));
     }
 
+    /// <summary>The one line a web panel shows for that answer (#14230). Its full text stands behind "More detail".</summary>
+    public const string PanelLine = "SQL Server cut off the ring buffer that was read for this range, so some events may be missing.";
+
     /// <summary>
     /// The health-parser reads' answer (Lite and Darling) for an empty category when the window's system_health runs say the ring buffer
     /// was truncated (#6441). With <paramref name="eventsRead"/> above 0 the first clause says so, with
@@ -167,8 +170,9 @@ public static class RingBufferTruncationNote
         }
     }
 
+    /* With seconds: the web page leaves a stamp without them in UTC (localizeIsoText). */
     private static string FormatStamp(DateTime utc) =>
-        utc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC";
+        utc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC";
 
     /// <summary>An age in seconds as <c>5 h 23 min</c>, <c>20 min</c> or <c>45 s</c>.</summary>
     public static string FormatAge(long seconds)
