@@ -141,10 +141,31 @@ public partial class RemoteCollectorService
         {
             database = await OpenAlwaysOnXeDatabaseAsync(server, databaseName, c => connection = c, cancellationToken);
 
+            /* #14274: the removal's drop can find no session here while this connection opens. */
+            if (IsRemovalBegun(server))
+            {
+                return;
+            }
+
             var current = _alwaysOnChoices.Get(server.Id, databaseName, kind);
             var result = await AlwaysOnXeAzureEnsure.RunAsync(
                 database, kind, AlwaysOnOwnSessionName(kind), current, cancellationToken, InstallIdFailure(), App.XeRingBufferMaxEvents);
             _alwaysOnChoices.Set(server.Id, databaseName, kind, result.Choice);
+
+            /* #14274: a removal that began during the ensure can have looked for this session before it existed. */
+            if (result.Choice == AlwaysOnXeChoice.Own
+                && IsRemovalBegun(server)
+                && AlwaysOnOwnSessionName(kind) is { } ownName)
+            {
+                if (!OwnDatabasesOfOtherRegistrations(server, kind).Contains(databaseName))
+                {
+                    await AlwaysOnXeAzureEnsure.DropOwnSessionAsync(database, kind, ownName, cancellationToken);
+                }
+
+                _alwaysOnChoices.Set(server.Id, databaseName, kind, AlwaysOnXeChoice.Shared);
+                return;
+            }
+
             _alwaysOnReadOnlyRefusedAt.TryRemove(refusalKey, out _);
             _alwaysOnCreateRefused.TryRemove(refusalKey, out _);
             _alwaysOnChoices.ClearReadOnlyRefusal(server.Id, databaseName, kind);
