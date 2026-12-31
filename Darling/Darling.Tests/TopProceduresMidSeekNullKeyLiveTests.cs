@@ -7,9 +7,12 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -325,6 +328,77 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
                 }
             });
 
+    /// <summary>#14244: a page of 120 procedures reads the raw rows once, not once per procedure, with the same sums and order. A procedure with a
+    /// winner's name in another winner's database stays out.</summary>
+    [Fact]
+    public async Task ALongPage_ReadsTheRowsOnce()
+    {
+        using var plans = new PlanLog();
+        const int named = 117;
+        await WithMidStoreAsync(
+            [
+                .. Enumerable.Range(1, named).SelectMany(p => new Seed[]
+                {
+                    new(36, 10, "Sales", "dbo", $"usp_{p:0000}", "P", 1, 1000 + p, 1500),
+                    new(6, 0, "Sales", "dbo", $"usp_{p:0000}", "P", 2, 2000, 2500),
+                }),
+                new(6, 0, "Other", "dbo", "usp_Big", "P", 1, 9000, 9500),
+                new(5, 0, null, "dbo", "usp_NullDb", "P", 1, 8000, 8500),
+                new(5, 0, "Other", "dbo", "usp_0050", "P", 1, 5, 6),
+            ],
+            async (source, start, end, ct) =>
+            {
+                await PlanMidAsync(source, start, end, ct);
+                var result = await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(
+                    source, ServerId, start, end, named + 3, DatabaseFilter.All, TopRanking.Cpu, ct);
+
+                Assert.True(result.ServedByHourlyMid);
+                (string, string, long, long)[] expected =
+                [
+                    ("Other", "usp_Big", 1, 9000),
+                    ("", "usp_NullDb", 1, 8000),
+                    .. Enumerable.Range(1, named).Reverse().Select(p => ("Sales", $"usp_{p:0000}", 3L, 3000L + p)),
+                    ("Sales", "usp_Keyed", 5, 1200),
+                ];
+                Assert.Equal(expected, result.Rows.Select(r => (r.DatabaseName, r.ObjectName, r.TotalExecutions, r.TotalCpuUs)));
+
+                var wide = Assert.Single(plans.Messages, m => m.Contains("the winners' wide rows", StringComparison.Ordinal));
+                var loops = Regex.Matches(wide, @"Scan[^\n]* on (?:_hyper_\w+|procedure_stats)[^\n]*loops=(\d+)").Select(m => int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture)).ToList();
+                Assert.NotEmpty(loops);
+                Assert.InRange(loops.Max(), 1, 5);
+            },
+            loggerFactory: plans,
+            options: "-c session_preload_libraries=auto_explain -c auto_explain.log_min_duration=0 -c auto_explain.log_analyze=on -c auto_explain.log_level=notice");
+    }
+
+    /// <summary>Keeps every message the driver logs, a statement's plan among them.</summary>
+    private sealed class PlanLog : ILoggerFactory, ILogger
+    {
+        public ConcurrentQueue<string> Messages { get; } = new();
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public void AddProvider(ILoggerProvider provider)
+        {
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (formatter(state, exception) is var message && message.Contains("Query Text:", StringComparison.Ordinal))
+            {
+                Messages.Enqueue(message);
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
     /// <summary>#14024: a batch stored after the winners are ranked and before their rows are read changes neither the page's order nor its sums.</summary>
     [Theory]
     [InlineData(false)]
@@ -500,7 +574,7 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
     /// </summary>
     private static async Task WithMidStoreAsync(
         Seed[] extra, Func<NpgsqlDataSource, DateTime, DateTime, CancellationToken, Task> body, string? searchPath = null, int hours = 48,
-        ILoggerFactory? loggerFactory = null)
+        ILoggerFactory? loggerFactory = null, string? options = null)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -543,6 +617,8 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
             {
                 connectionString.SearchPath = searchPath;
             }
+
+            connectionString.Options = options;
 
             await using var source = new NpgsqlDataSourceBuilder(connectionString.ConnectionString).UseLoggerFactory(loggerFactory).Build();
             await body(source, start, end, ct);
