@@ -75,8 +75,8 @@ public sealed class WebActionsSharedNameLiveTests
             }
 
             var execute = ViewerGrantReplay.BatchStatements().First(s =>
-                s.StartsWith("GRANT EXECUTE ON FUNCTION config." + function, StringComparison.Ordinal)
-                && s.TrimEnd().EndsWith(" TO web", StringComparison.Ordinal));
+                s.StartsWith("GRANT EXECUTE ON FUNCTION config." + function + "(", StringComparison.Ordinal)
+                && s[s.LastIndexOf(" TO ", StringComparison.Ordinal)..].Contains("web", StringComparison.Ordinal));
             await ExecAsync(owner, execute[..execute.LastIndexOf(" TO ", StringComparison.Ordinal)] + " TO " + roleName, ct);
 
             await using var webLogin = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
@@ -87,10 +87,12 @@ public sealed class WebActionsSharedNameLiveTests
                 Pooling = false,
             }.ConnectionString);
 
-            /* The lookup itself, inside a grant that holds only the server that shows the name. */
-            var (_, outsideGrant) = await DarlingServerResolver.ReadWebScopeAsync(new[] { DisplayedId }, Array.Empty<int>(),
-                () => DarlingServerResolver.ResolveOrErrorAsync(webLogin, SharedName, ct, NameClash.StoredNameWins));
-            Assert.NotNull(outsideGrant);
+            /* Inside a grant the lookup sees only the granted servers: the name finds the one that shows it, never the stored one. */
+            Task<((int ServerId, string ServerName, string DisplayName) resolved, string? error)> LookupAsync(int granted) =>
+                DarlingServerResolver.ReadWebScopeAsync(new[] { granted }, Array.Empty<int>(),
+                    () => DarlingServerResolver.ResolveOrErrorAsync(webLogin, SharedName, ct, NameClash.StoredNameWins));
+            Assert.Equal(DisplayedId, (await LookupAsync(DisplayedId)).resolved.ServerId);
+            Assert.NotNull((await LookupAsync(999)).error);
 
             var seat = new DarlingWebSeat("other-only", false, TokenName: "other-only", AllowedTagIds: new[] { 41 });
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
