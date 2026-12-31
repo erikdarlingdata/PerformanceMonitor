@@ -77,6 +77,7 @@ public sealed class ViewerPostgresTabSectionsTests
     [Fact]
     public void SectionsWithManyReads_NeverHoldMoreThanTheReadLimit_AndAllRun()
     {
+        using var shippedPool = ViewerStorePool.Use(ViewerSettings.ManagedMaxPoolSize);
         var limit = ViewerReadFanOut.MaxConcurrentReads;
         var inFlight = 0;
         var peak = 0;

@@ -102,8 +102,7 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
                 await DarlingMcpTestData.AgeRowsAsync(Connection, Ct, table, minutes);
             }
 
-            var stamps = (ConcurrentDictionary<string, DateTime>)typeof(DarlingWorker)
-                .GetField("_lastPgStandingAlert", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Worker)!;
+            var stamps = Worker.PgStandingAlertsForTests.LastSentForTests;
             foreach (var key in stamps.Keys)
             {
                 stamps[key] = DateTime.UtcNow.AddHours(-1);
@@ -120,8 +119,7 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
 
         public void MarkStanding(string metric, string subject)
         {
-            var standing = (ConcurrentDictionary<string, bool>)typeof(DarlingWorker)
-                .GetField("_pgStandingSubjects", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Worker)!;
+            var standing = Worker.PgStandingAlertsForTests.StandingForTests;
             standing[string.Create(CultureInfo.InvariantCulture, $"{ServerId}|{metric}|{subject}")] = true;
         }
     }

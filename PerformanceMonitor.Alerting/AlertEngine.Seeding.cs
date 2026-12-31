@@ -183,6 +183,7 @@ public sealed partial class AlertEngine
                 if (tempDbPersistence.Value.State.Firing)
                 {
                     _lastTempDbSpaceAlert[key] = _utcNow();
+                    _restoredOpen[(key, TempDbSpacePersistenceMetric)] = true;
                 }
             }
         }, ct);
@@ -198,6 +199,7 @@ public sealed partial class AlertEngine
                 if (tempDbLogPersistence.Value.State.Firing)
                 {
                     _lastTempDbLogSpaceAlert[key] = _utcNow();
+                    _restoredOpen[(key, TempDbLogSpacePersistenceMetric)] = true;
                 }
             }
         }, ct);

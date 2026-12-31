@@ -82,8 +82,7 @@ VALUES ($1, $2, $3, 'patroni', $4, '7000000000000000001', $5, FALSE, $6, $7, $8)
         public async Task LetPassAsync(int minutes)
         {
             await DarlingMcpTestData.AgeRowsAsync(Connection, Ct, "pg_patroni_cluster", minutes);
-            var stamps = (ConcurrentDictionary<string, DateTime>)typeof(DarlingWorker)
-                .GetField("_lastPgStandingAlert", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Worker)!;
+            var stamps = Worker.PgStandingAlertsForTests.LastSentForTests;
             foreach (var key in stamps.Keys)
             {
                 stamps[key] = DateTime.UtcNow.AddHours(-1);
