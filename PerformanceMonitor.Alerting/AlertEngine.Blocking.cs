@@ -926,7 +926,7 @@ public sealed partial class AlertEngine
                     key, serverName, DeadlockWatermarkMetric,
                     EscalationSeed.DeadlocksClearedTitle,                                            /* :267 */
                     deadlockUnread is null
-                        ? $"{serverName}: No deadlocks in the last hour"            /* :268 */
+                        ? DeadlocksClearedText(serverName, effectiveDeadlockCount, deadlockThreshold)
                         : $"{serverName}: Deadlock alert resolved - {deadlockUnread}",
                     NotRechecked: deadlockUnread is not null), suppressed, now, ct);
             }
