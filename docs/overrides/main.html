@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+
+{# The same links as the header of https://stats.erikdarling.com/. #}
+{% block announce %}
+<nav class="site-nav" aria-label="erikdarling.com">
+  <a class="site-nav__logo" href="https://erikdarling.com/"><img src="{{ 'images/darling-data-logo.png' | url }}" alt="Darling Data" width="85" height="40"></a>
+  <ul>
+    <li><a href="https://erikdarling.com/blog/">Blog</a></li>
+    <li><a href="https://erikdarling.com/work-with-your-databases-the-way-i-do/">AI Course</a></li>
+    <li><a href="https://erikdarling.com/ai-for-database-teams-workshop/">Workshop</a></li>
+    <li><a href="https://erikdarling.com/sql-server-performance-consulting/">Consulting</a></li>
+    <li><a href="https://erikdarling.com/sql-server-training/">Training</a></li>
+    <li><a href="https://erikdarling.com/free-sql-server-performance-monitoring/">Monitoring</a></li>
+    <li><a href="https://erikdarling.com/request-a-call/">Request a Call</a></li>
+  </ul>
+</nav>
+{% endblock %}
