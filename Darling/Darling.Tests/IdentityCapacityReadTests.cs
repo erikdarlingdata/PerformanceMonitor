@@ -969,6 +969,41 @@ VALUES ($1,$2,$3,$4,$5,'dbo',$6,'Id',$7,$8,$9::numeric,$10::numeric,$11::numeric
         });
     }
 
+    /// <summary>#14256: the alerted database's last scan leaves the window while another database is still scanned. The alert stays open while the server
+    /// still has the database, and clears once the newest snapshot no longer lists it.</summary>
+    [Fact]
+    public async Task TheAlert_ForADatabaseWhoseLastScanLeftTheWindow_StaysOpen_UntilTheDatabaseIsDropped()
+    {
+        var now = DateTime.UtcNow;
+        var h = new DarlingSelfAlertTests.Harness { IdentityCapacityEnabled = true, Now = now.AddDays(-8) };
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await Marker(c, ct, DataId, DataServer, "Sales", now.AddDays(-8).AddHours(-1));
+            await Column(c, ct, "Sales", "Orders", "int", 10, "2147483647", "1", "1", 100.0, now.AddDays(-8).AddHours(-1));
+            await Marker(c, ct, DataId, DataServer, "Audit", now.AddHours(-1));
+            await State(c, ct, "Sales", "ONLINE", now.AddMinutes(-40));
+            await State(c, ct, "Audit", "ONLINE", now.AddMinutes(-40));
+        }, async (postgres, ct) =>
+        {
+            var e = h.Build();
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Single(h.Deliverer.Outcomes);
+
+            h.Now = now;
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Empty(h.History.Records);
+
+            await using (var connection = new NpgsqlConnection(_storeConnectionString))
+            {
+                await connection.OpenAsync(ct);
+                await State(connection, ct, "Audit", "ONLINE", now.AddMinutes(-10));
+            }
+
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Single(h.History.Records);
+        });
+    }
+
     /// <summary>#10247 review: a database RECOVERING (a restart or failover passing through) keeps its last scan, so an open alert neither clears nor
     /// fires again when the next snapshot says ONLINE. Only OFFLINE leaves a database out.</summary>
     [Fact]
