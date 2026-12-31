@@ -19,8 +19,9 @@ if not pwsh:
 failures = []
 
 LISTS = {
-    "SHA256SUMS.txt": ["PerformanceMonitorLite-9.9.9.zip", "PerformanceMonitorDarling-9.9.9.zip"],
-    "SHA256SUMS-linux.txt": ["PerformanceMonitorDarling-linux-x64-9.9.9.tar.gz"],
+    "SHA256SUMS.txt": ["PerformanceMonitorLite-9.9.9.zip", "PerformanceMonitorDarling-9.9.9.zip", "PerformanceMonitorDarlingExport-9.9.9-win-x64.zip"],
+    "SHA256SUMS-linux.txt": ["PerformanceMonitorDarling-linux-x64-9.9.9.tar.gz", "PerformanceMonitorDarling-compose-9.9.9.tar.gz",
+                             "PerformanceMonitorDarlingExport-9.9.9-linux-x64.zip"],
     "releases.lite.json": ["PerformanceMonitorLite-9.9.9-lite-full.nupkg", "PerformanceMonitorLite-9.9.9-lite-delta.nupkg"],
     "releases.darlingviewer.json": ["PerformanceMonitorDarlingViewer-9.9.9-darlingviewer-full.nupkg"],
 }
@@ -31,8 +32,8 @@ INSTALLERS = [
 EVERY_FILE = [*LISTS, *INSTALLERS, *(n for names in LISTS.values() for n in names)]
 
 
-def run(drop=(), change=None, lists=None):
-    """Exit code and output for a release without `drop`, with `change` {name: fields} and `lists` {file: names} laid over it."""
+def run(drop=(), change=None, lists=None, add=(), tag="v9.9.9"):
+    """Exit code and output for a release with `add` and without `drop`, with `change` {name: fields} and `lists` {file: names} laid over it."""
     contents = {**LISTS, **(lists or {})}
     with tempfile.TemporaryDirectory(prefix="release-assets-") as folder:
         for name, names in contents.items():
@@ -41,11 +42,11 @@ def run(drop=(), change=None, lists=None):
                     json.dump({"Assets": [{"FileName": n, "Size": 5} for n in names]}, f)
                 else:
                     f.write("".join(f"{'a' * 64}  {n}\n" for n in names))
-        assets = [{"name": n, "state": "uploaded", "size": 5, **(change or {}).get(n, {})} for n in EVERY_FILE if n not in drop]
+        assets = [{"name": n, "state": "uploaded", "size": 5, **(change or {}).get(n, {})} for n in [*EVERY_FILE, *add] if n not in drop]
         listing = os.path.join(folder, "assets.json")
         with open(listing, "w", encoding="utf-8") as f:
             json.dump(assets, f)
-        done = subprocess.run([pwsh, "-NoProfile", "-File", script, "-Tag", "v9.9.9", "-Repository", "owner/repo", "-AssetsJson", listing],
+        done = subprocess.run([pwsh, "-NoProfile", "-File", script, "-Tag", tag, "-Repository", "owner/repo", "-AssetsJson", listing],
                               capture_output=True, text=True, timeout=120)
     return done.returncode, done.stdout + done.stderr
 
@@ -70,6 +71,11 @@ older = "PerformanceMonitorLite-9.9.8-lite-full.nupkg"
 expect("a feed that names a file the release lacks", run(lists={"releases.lite.json": [*LISTS["releases.lite.json"], older]}), 1, older)
 expect("a feed that names nothing", run(lists={"releases.lite.json": []}), 1, "releases.lite.json")
 expect("a checksum file that names nothing", run(lists={"SHA256SUMS.txt": []}), 1, "SHA256SUMS.txt")
+compose = "PerformanceMonitorDarling-compose-9.9.9.tar.gz"
+expect("a missing archive that no list names",
+       run(drop=[compose], lists={"SHA256SUMS-linux.txt": [n for n in LISTS["SHA256SUMS-linux.txt"] if n != compose]}), 1, compose)
+expect("a feed with only the previous version's full package", run(lists={"releases.lite.json": [older]}, add=[older]), 1, "releases.lite.json")
+expect("a whole release under an rc tag", run(tag="v9.9.9-rc.1"), 0)
 expect("two faults at once", run(drop=[package], change={INSTALLERS[0]: {"size": 0}}), 1, package, INSTALLERS[0])
 
 if failures:
