@@ -301,3 +301,4 @@
 {"kind":"classes","run_id":52985722004,"attempt":1,"created_at":"2026-12-31T14:55:05Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":52987158586,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/14287-postgresql-targets-docs","head_sha":"317f71e06c1ee8079b7fbda43cd26b3923b8d4d3","pr":14288,"fork":false,"conclusion":"success","created_at":"2026-12-31T15:04:49Z","finished_at":"2026-12-31T15:05:32Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":52987158586,"attempt":1,"created_at":"2026-12-31T15:04:49Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":52987869017,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/14287-postgresql-targets-docs","head_sha":"1d2a8bbc0b4c12ed1f8a946d14379524a9deba4a","pr":14288,"fork":false,"conclusion":"success","created_at":"2026-12-31T15:09:31Z","finished_at":"2026-12-31T15:10:38Z","failed_jobs":[],"failed":[],"logs":"none"}
