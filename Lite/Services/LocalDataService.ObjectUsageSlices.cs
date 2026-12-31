@@ -34,13 +34,18 @@ public partial class LocalDataService
     /// <summary>Test seam: how long a call waits for the archive's day rows, or null for the shipped limit.</summary>
     internal TimeSpan? ObjectUsageDayRowsWaitForTests { get; set; }
 
+    /// <summary>How long a call waits for the archive's day rows before it cuts its reads at the window's midnights (#14220).</summary>
+    private static readonly TimeSpan ObjectUsageDayRowsWait = TimeSpan.FromSeconds(30);
+
     internal const string ObjectUsageExecutionsReadName = "executions";
     internal const string ObjectUsageStatementsReadName = "statements";
 
     /// <summary>One read's holds and where its time went. <paramref name="open"/> is the caller's connection, which stands for every hold.
-    /// <paramref name="canGoOn"/> says between two holds whether the read's answer can still be used.</summary>
-    private sealed class ObjectUsageHolds(string read, LockedConnection? open, Func<bool>? canGoOn)
+    /// <paramref name="canGoOn"/> says between two holds whether the read's answer can still be used. The longest hold goes to <paramref name="phases"/>.</summary>
+    private sealed class ObjectUsageHolds(string read, LockedConnection? open, Func<bool>? canGoOn, ReadPhaseSplit? phases)
     {
+        internal ReadPhaseSplit? Phases => phases;
+
         internal string Read => read;
 
         internal LockedConnection? Open => open;
@@ -54,6 +59,30 @@ public partial class LocalDataService
         internal long FetchTicks { get; set; }
 
         internal long WaitTicks { get; set; }
+    }
+
+    /// <summary>
+    /// Waits, with no lock held, until the day rows of the Query Store archive are kept (#14220). After the limit the fill goes on and the call
+    /// reads without them. The caller's cancellation ends the wait, never the fill.
+    /// </summary>
+    private async Task WaitForArchiveDayRowsAsync(CancellationToken token)
+    {
+        /* On a pool thread: DuckDB runs a statement on the thread that asks, so the limit could not end a wait for a fill started here. */
+        var fill = Task.Run(
+            () =>
+            {
+                ReadScope.Clear();
+                return _duckDb.WarmArchiveDayRowsAsync(CancellationToken.None, _archiveReadLimiter);
+            },
+            CancellationToken.None);
+        try
+        {
+            await fill.WaitAsync(ObjectUsageDayRowsWaitForTests ?? ObjectUsageDayRowsWait, token);
+        }
+        catch (TimeoutException)
+        {
+            AppLogger.Info("ObjectUsage", "The archive's day rows are not read yet; get_object_usage reads the archive view one day at a time");
+        }
     }
 
     /// <summary>Runs <paramref name="work"/> in the read's next hold, after a waiting writer had its turn. False, with nothing run, when the
@@ -82,17 +111,30 @@ public partial class LocalDataService
             }
         }
 
-        using var connection = await OpenConnectionAsync();
-        InObjectUsageHoldForTests?.Invoke(holds.Read, holds.Count);
-        holds.Count++;
-        await work(connection);
-        return true;
+        long? opened = null;
+        try
+        {
+            using var connection = await OpenConnectionAsync();
+            opened = Stopwatch.GetTimestamp();
+            InObjectUsageHoldForTests?.Invoke(holds.Read, holds.Count);
+            holds.Count++;
+            await work(connection);
+            return true;
+        }
+        finally
+        {
+            if (opened is { } from)
+            {
+                holds.Phases?.NoteHold(Stopwatch.GetTimestamp() - from);
+            }
+        }
     }
 
     /// <summary>
     /// Runs <paramref name="sqlOf"/> for each slice of the window's raw rows, each in its own hold, and hands every row to <paramref name="addRow"/>.
-    /// With a <paramref name="sliceDatabase"/> the days and the files are those that hold that database's rows. With no kept day rows, or on
-    /// the caller's connection, there is one slice over the archive view. False when the store changed between two slices.
+    /// With a <paramref name="sliceDatabase"/> the days and the files are those that hold that database's rows. With no kept day rows
+    /// the slices are the window's days up to <paramref name="throughUtc"/>, read over the archive view. On the caller's connection, or with no
+    /// <paramref name="throughUtc"/> either, there is one slice over the view. False when the store changed between two slices.
     /// </summary>
     private async Task<bool> ReadObjectUsageSlicesAsync(
         ObjectUsageHolds holds, int serverId, string databaseName, string? sliceDatabase, DateTime start, ObjectUsageDayPlan plan, DateTime? throughUtc,
@@ -109,6 +151,10 @@ public partial class LocalDataService
                 if (index == 0 && kept is not null)
                 {
                     slices = ObjectUsageSlice.Between(kept.SliceCuts(serverId, start, throughUtc, plan.SummedDays, sliceDatabase));
+                }
+                else if (index == 0 && holds.Open is null && throughUtc is { } through && !DuckDbInitializer.ArchiveViewDedups("query_store_stats"))
+                {
+                    slices = ObjectUsageSlice.Between(ObjectUsageSlice.CalendarCuts(start, through, plan.SummedDays));
                 }
 
                 var sql = sqlOf(slices[index]);
@@ -197,6 +243,15 @@ internal sealed record ObjectUsageSlice(DateTime? FromUtc, DateTime? ToUtc)
     internal static List<ObjectUsageSlice> Between(IReadOnlyList<DateTime> cuts) =>
         Enumerable.Range(0, cuts.Count + 1)
             .Select(i => new ObjectUsageSlice(i == 0 ? null : cuts[i - 1], i == cuts.Count ? null : cuts[i]))
+            .ToList();
+
+    /// <summary>The midnights that cut the days from <paramref name="start"/> to <paramref name="through"/> into slices of one day each, without the
+    /// summed days (#14220).</summary>
+    internal static List<DateTime> CalendarCuts(DateTime start, DateTime through, IReadOnlyCollection<DateOnly> summedDays) =>
+        Enumerable.Range(0, Math.Max(0, (through.Date - start.Date).Days + 1))
+            .Select(i => start.Date.AddDays(i))
+            .Where(day => !summedDays.Contains(DateOnly.FromDateTime(day)))
+            .Skip(1)
             .ToList();
 
     /// <summary>True when a row with a time from <paramref name="lowest"/> to <paramref name="highest"/>, or one of <paramref name="withoutTime"/> rows with none, can be in the slice.</summary>

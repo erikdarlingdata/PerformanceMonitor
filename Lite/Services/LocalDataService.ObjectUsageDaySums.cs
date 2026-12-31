@@ -202,6 +202,7 @@ FROM ";
     /// A changed summed day or archive view, or a Query Store write (#12715), reruns the split read once, then the one-transaction read runs.
     /// A finished write or an archive change seen between two holds of one read ends the try at once.
     /// Both reads take their raw rows up to the newest finished Query Store run (#12648, #12758).
+    /// Right after a start it first waits for the archive's day rows, which cut the reads into slices (#14220).
     /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/> and <paramref name="betweenBoundReads"/> are test seams.
     /// </summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
@@ -209,6 +210,9 @@ FROM ";
         Func<Task>? afterPlan = null, Func<Task>? betweenReads = null, Func<Task>? betweenBoundReads = null)
     {
         var token = ReadScope.Effective(CancellationToken.None);
+        var waitStarted = Stopwatch.GetTimestamp();
+        await WaitForArchiveDayRowsAsync(token);
+        phases?.Add("day rows wait", Stopwatch.GetTimestamp() - waitStarted);
         for (var attempt = 0; attempt < SplitReadTries; attempt++)
         {
             var generation = _duckDb.ArchiveViewGeneration;
