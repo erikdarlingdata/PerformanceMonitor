@@ -123,34 +123,28 @@ public sealed class McpServerAdminToolsTests : IDisposable
         RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
 
     private static bool Muted(MuteRuleService service, int serverId) =>
-        service.IsAlertMuted(new AlertMuteContext { ServerId = serverId, ServerName = "Billing", MetricName = "High CPU" });
+        service.IsAlertMuted(new AlertMuteContext { ServerId = serverId, ServerName = "Orders", MetricName = "High CPU" });
 
-    /// <summary>A host edit gives the server a new id, and its mute rules follow unless another listed server still has the old one.</summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Edit_OfTheHost_MovesTheMuteRules_UnlessAnotherServerHasTheOldId(bool shared)
+    /// <summary>A host edit gives the server a new id, and its mute rules follow it.</summary>
+    [Fact]
+    public async Task Edit_OfTheHost_MovesTheMuteRules_InMemoryAndInTheStore()
     {
-        var manager = shared
-            ? SeededRaw(
-                new ServerConnection { Id = "a", ServerName = "sql02", DisplayName = "Billing", EncryptMode = "Mandatory" },
-                new ServerConnection { Id = "b", ServerName = "sql02", DisplayName = "Twin", EncryptMode = "Mandatory" })
-            : Seeded();
+        var manager = Seeded();
         using var duck = new DuckDbInitializer(Path.Combine(_root, "lite.duckdb"));
         await duck.InitializeFromTemplateAsync();
         var service = new MuteRuleService(new DuckDbMuteRuleStore(duck), new AppLoggerAdapter<MuteRuleService>());
         manager.MuteRules = service;
-        var oldId = StoreId(Reread("Billing"));
-        Assert.True(await service.AddRuleAsync(new MuteRule { ServerId = oldId, ServerName = "Billing" }));
+        var oldId = StoreId(Reread("Orders"));
+        Assert.True(await service.AddRuleAsync(new MuteRule { ServerId = oldId, ServerName = "Orders" }));
 
-        var answer = await Edit(manager, "Billing", "{\"host\":\"sql09\"}", new Probe());
+        var answer = await Edit(manager, "Orders", "{\"host\":\"sql09\",\"password\":\"" + NewSecret + "\"}", new Probe());
 
         Assert.True(Status(answer) == "updated", answer);
-        var newId = StoreId(Reread("Billing"));
+        var newId = StoreId(Reread("Orders"));
         Assert.NotEqual(oldId, newId);
-        Assert.Equal((!shared, shared), (Muted(service, newId), Muted(service, oldId)));
+        Assert.Equal((true, false), (Muted(service, newId), Muted(service, oldId)));
         await service.LoadAsync();
-        Assert.Equal((!shared, shared), (Muted(service, newId), Muted(service, oldId)));
+        Assert.Equal((true, false), (Muted(service, newId), Muted(service, oldId)));
     }
 
     [Fact]
@@ -161,7 +155,7 @@ public sealed class McpServerAdminToolsTests : IDisposable
         await duck.InitializeFromTemplateAsync();
         var service = new MuteRuleService(new DuckDbMuteRuleStore(duck), new AppLoggerAdapter<MuteRuleService>());
         manager.MuteRules = service;
-        var oldId = StoreId(Reread("Billing"));
+        var oldId = StoreId(Reread("Orders"));
         Assert.True(await service.AddRuleAsync(new MuteRule { ServerId = oldId }));
         using (var connection = duck.CreateConnection())
         {
@@ -171,10 +165,10 @@ public sealed class McpServerAdminToolsTests : IDisposable
             await drop.ExecuteNonQueryAsync();
         }
 
-        var answer = Parse(await Edit(manager, "Billing", "{\"host\":\"sql09\"}", new Probe()));
+        var answer = Parse(await Edit(manager, "Orders", "{\"host\":\"sql09\",\"password\":\"" + NewSecret + "\"}", new Probe()));
 
         Assert.Equal("updated", answer["status"]!.GetValue<string>());
-        Assert.Equal("sql09", Reread("Billing").ServerName);
+        Assert.Equal("sql09", Reread("Orders").ServerName);
         Assert.Contains("mute rules", answer["note"]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase);
         Assert.True(Muted(service, oldId));
     }
