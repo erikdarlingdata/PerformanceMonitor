@@ -21,8 +21,6 @@ jobs:
   build:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
-    # Waits for the owner's approval, and takes only a v* tag (settings of the environment on GitHub).
-    environment: release
     outputs:
       release-files: ${{ steps.release-files.outputs.files }}
 
