@@ -331,8 +331,8 @@ public sealed class StoreLockWaitsLiveTests
     }
 
     /// <summary>A line from the scenario's waiter at an offset from the wait's start.</summary>
-    private static async Task<string> WaiterLineAsync(Scenario s, double afterStartMs, string message, CancellationToken ct) =>
-        Line(await LogStampAsync(s.Owner, s.SeenUtc.AddSeconds(-1).AddMilliseconds(afterStartMs), ct), s.WaiterPid, "lw-waiter-app", "LOG", message);
+    private static async Task<string> WaiterLineAsync(Scenario s, double afterStartMs, string message, CancellationToken ct, string severity = "LOG") =>
+        Line(await LogStampAsync(s.Owner, s.SeenUtc.AddSeconds(-1).AddMilliseconds(afterStartMs), ct), s.WaiterPid, "lw-waiter-app", severity, message);
 
     private static string Acquired(Scenario s, double ms) =>
         $"process {s.WaiterPid} acquired AccessShareLock on relation {s.RelationOid} of database {s.DatabaseOid} after {ms.ToString("0.000", CultureInfo.InvariantCulture)} ms";
@@ -595,21 +595,22 @@ public sealed class StoreLockWaitsLiveTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AnEndRetriedAfterTheSweep_LeavesTheNextWaitOfTheProcessOpen(bool otherLock)
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task AnEndRetriedAfterTheSweep_LeavesTheNextWaitOfTheProcessOpen(bool otherLock, bool endGivesItsLength)
     {
         await WithScenarioAsync(holderEndsBeforeTheSweep: false, async (s, ct) =>
         {
             /* No open row exists when the end is read, so only the retry can meet the wait that opens after it. */
-            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null, new FixedLog(await EndThenNextWaitAsync(s, otherLock, ct)), s.Map, ct);
+            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null, new FixedLog(await EndThenNextWaitAsync(s, otherLock, ct, endGivesItsLength)), s.Map, ct);
 
             Assert.Equal(StoreLockWaits.Waiting, Assert.Single(await RawRowsAsync(s, ct)).Outcome);
         });
     }
 
     /// <summary>The end of the scenario's wait at 9000 ms, then the opening line of a wait of the same process that starts at that moment.</summary>
-    private static async Task<string> EndThenNextWaitAsync(Scenario s, bool otherLock, CancellationToken ct)
+    private static async Task<string> EndThenNextWaitAsync(Scenario s, bool otherLock, CancellationToken ct, bool endGivesItsLength = true)
     {
         var next = StillWaiting(s, 1000);
         if (otherLock)
@@ -617,7 +618,10 @@ public sealed class StoreLockWaitsLiveTests
             next = next.Replace($"relation {s.RelationOid} of", $"tuple (0,1) of relation {s.RelationOid} of", StringComparison.Ordinal);
         }
 
-        return await WaiterLineAsync(s, 9000, Acquired(s, 9000), ct) + await WaiterLineAsync(s, 10000, next, ct);
+        var end = endGivesItsLength
+            ? await WaiterLineAsync(s, 9000, Acquired(s, 9000), ct)
+            : await WaiterLineAsync(s, 9000, "canceling statement due to lock timeout", ct, "ERROR");
+        return end + await WaiterLineAsync(s, 10000, next, ct);
     }
 
     [Fact]
