@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
 using DuckDB.NET.Data;
@@ -1962,6 +1963,32 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         var bytes = CheckpointedSumsBytes();
         var needed = Enumerable.Range(1, ObjectUsageDaySums.NeededDays).ToArray();
         Assert.All(others.Prepend(ServerId), s => Assert.Equal(needed, DaysOf(s)));
+        Assert.True(bytes <= target, $"the sums take {bytes} bytes of a target of {target}");
+    }
+
+    /// <summary>The kept days leave less room than the largest size a first day is expected to have.</summary>
+    [Fact]
+    public async Task AServerWithFewStatements_ReadWhenTheKeptDaysOfOthersTakeMostOfTheTarget_GetsItsNewestDay()
+    {
+        await OpenStoreAsync();
+        var others = new[] { OtherServerId, ThirdServerId, ServerId + 3, ServerId + 4 };
+        foreach (var server in others)
+        {
+            AddFiller(server, _today.AddDays(-1).AddHours(3), 4000, (((server - ServerId) * 1000L) + 501) * 100_000L, 4000);
+        }
+
+        Assert.Equal(others.Length, await UnboundedPassAsync());
+        var target = CheckpointedSumsBytes() / 0.8;
+        AddFiller(ServerId, _today.AddDays(-1).AddHours(3), 24_000, 501 * 100_000L, CheapStatements);
+        foreach (var server in others.Prepend(ServerId))
+        {
+            ObjectUsageDaySums.NoteAsked(_store!, server, _today.AddHours(8 + server - ServerId));
+        }
+
+        await PassesAsync(LimitWithTarget(target), 4);
+
+        var bytes = CheckpointedSumsBytes();
+        Assert.All(others.Prepend(ServerId), s => Assert.Equal([1], DaysOf(s)));
         Assert.True(bytes <= target, $"the sums take {bytes} bytes of a target of {target}");
     }
 
