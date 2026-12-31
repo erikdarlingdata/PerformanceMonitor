@@ -98,7 +98,7 @@ internal static partial class DarlingDataReader
     /// WAITFOR trim. $1 server_id, $2/$3 window (naive UTC), $4 top, $5 database (NULL = all), $6 execution outcome
     /// (NULL = all), $7 module_name (NULL = all, applied before ranking and cap) (#3953).
     /// </summary>
-    public const string QueryStoreTopSql = QueryStoreTopRawPrefix + QueryStoreTopSuffix;
+    public static readonly string QueryStoreTopSql = QueryStoreTopRawPrefix + QueryStoreTopSuffix;
 
     /// <summary>
     /// The raw read's head (#3953): the interval dedupe over the raw Query Store slice plus the $6 execution-outcome filter before the
@@ -217,7 +217,7 @@ internal static partial class DarlingDataReader
 
     /// <summary>#13200: <see cref="QueryStoreTopRankedHead"/> with one row per database and query hash: every plan, outcome and replica row of
     /// the query is summed before the ranking and the cut.</summary>
-    private const string QueryStoreTopRankedByQueryHead = $$"""
+    private static string QueryStoreTopRankedByQueryHead => $$"""
         by_query AS (
             SELECT
                 database_name,
@@ -250,8 +250,8 @@ internal static partial class DarlingDataReader
         """ + QueryStoreTopByQueryTextIdSql;
 
     /// <summary>The grouped rows with the query id whose text the tail shows: the highest, or the lowest when the text of the highest is not
-    /// stored. The collector writes a new id's runtime rows before its text.</summary>
-    private const string QueryStoreTopByQueryTextIdSql = """
+    /// stored or is of a later statement (#14177). The collector writes a new id's runtime rows before its text.</summary>
+    private static string QueryStoreTopByQueryTextIdSql => $$"""
         ranked AS (
             SELECT
                 g.database_name,
@@ -263,6 +263,7 @@ internal static partial class DarlingDataReader
                               AND   x.database_name = g.database_name
                               AND   x.query_id = g.query_id
                               AND   x.query_sql_text IS NOT NULL
+                              AND   {{QueryStoreTextStore.OfThisStatement("x", "g.last_execution_time")}}
                           )
                      THEN g.query_id
                      ELSE g.lowest_query_id
@@ -287,19 +288,19 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary><see cref="QueryStoreTopTail"/> for the interval-start-hour read (#10929, <see cref="QueryStoreTopStartHours.BuildSql"/>), which shares it.</summary>
-    internal const string QueryStoreTopTailSql = QueryStoreTopTail;
+    internal static string QueryStoreTopTailSql => QueryStoreTopTail;
 
     /// <summary>The outer read from <c>txt AS</c> (#10417) down: the batch text lookup, the WAITFOR self-exclusion,
     /// the final <c>ORDER BY</c> and <c>LIMIT $4</c>. It reads only <c>ranked</c>'s column list, so
     /// <see cref="QueryStoreTopSuffix"/> (the raw and the interval-table reads) and <see cref="QueryStoreTopDailyTableSql"/>
     /// (the daily-summary read) share this one text and cannot drift apart below <c>ranked</c>.</summary>
-    private const string QueryStoreTopTail = $$"""
+    private static string QueryStoreTopTail => $$"""
         /* #10417: the text of every candidate key, resolved once for the whole set, not once for each row the page reaches.
            txt is the collect.query_store_text row by key (one row per query_id, where the collector lands text once the separate fetch
            is on), and fb is the newest inline text collected inside the read's own window ($2 through $3) for the keys txt has none for,
            which is where text lived before the cutover. Both are MATERIALIZED so each runs once. A key with neither stays NULL. */
         txt AS MATERIALIZED (
-            SELECT k.database_name, k.query_id, x.query_sql_text AS t1
+            SELECT k.database_name, k.query_id, x.query_sql_text AS t1, x.first_compiled
             FROM (SELECT DISTINCT database_name, query_id FROM ranked) AS k
             LEFT JOIN query_store_text AS x
                    ON x.server_id = $1
@@ -353,14 +354,16 @@ internal static partial class DarlingDataReader
                one t.query_text: the query_store_text row first, else the newest inline text (txt and fb above). A key with a NULL
                database or query id matches nothing in either, so its text is NULL. */
             LEFT JOIN (
-                SELECT txt.database_name, txt.query_id, COALESCE(txt.t1, fb.query_text) AS query_text
+                SELECT txt.database_name, txt.query_id, COALESCE(txt.t1, fb.query_text) AS query_sql_text, txt.first_compiled
                 FROM txt
                 LEFT JOIN fb
                        ON fb.database_name = txt.database_name
                       AND fb.query_id = txt.query_id
-            ) AS t
-                   ON t.database_name = r.database_name
-                  AND t.query_id = r.query_id
+            ) AS s
+                   ON s.database_name = r.database_name
+                  AND s.query_id = r.query_id
+            /* #14177: a row that last ran before the stored statement was first compiled is of an earlier statement of its query id. */
+            CROSS JOIN LATERAL (SELECT {{QueryStoreTextStore.TextFor("s", "r.last_execution_time")}} AS query_text) AS t
             /* #6665: the monitor's own statement is left out here too, before the LIMIT, by the shared read-side predicate
                (QueryStoreSelfStatement): on Darling its row is stored, because the collector's drop tests an inline text column
                that the separate text fetch leaves empty, and the marker is only in the text resolved above. */
@@ -427,7 +430,7 @@ internal static partial class DarlingDataReader
 
     /// <summary><see cref="QueryStoreTopRankedHead"/> + <see cref="QueryStoreTopTail"/>: byte-identical to the single
     /// string it was before the tail was split off for <see cref="QueryStoreTopDailyTableSql"/>.</summary>
-    private const string QueryStoreTopSuffix = QueryStoreTopRankedHead + QueryStoreTopTail;
+    private static string QueryStoreTopSuffix => QueryStoreTopRankedHead + QueryStoreTopTail;
 
     /// <summary>
     /// <see cref="QueryStoreTopDailyTableSql"/>'s days, <c>[S, E)</c> of <c>query_store_top_daily</c>, as
@@ -530,7 +533,7 @@ internal static partial class DarlingDataReader
     /// <summary>#13200: <see cref="QueryStoreTopDailyRankedSql"/> with one row per database and query hash, as
     /// <see cref="QueryStoreTopRankedByQueryHead"/> is for the other statements. The self-statement test is on a query id, which is no key
     /// here, so both steps carry it.</summary>
-    private const string QueryStoreTopDailyRankedByQuerySql = """
+    private static string QueryStoreTopDailyRankedByQuerySql => """
         top_keys AS (
             SELECT database_name, query_hash
             FROM parts

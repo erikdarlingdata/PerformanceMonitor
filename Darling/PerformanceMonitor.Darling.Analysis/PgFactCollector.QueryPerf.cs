@@ -640,7 +640,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
        so it is never the newest or cheapest plan. The final SELECT ends with the two hashes the compare named (latest_hash, best_hash), which the
        plan input check reads against each stored plan's own hash. The raw and interval table reads aggregate in one level, and so does the daily
        read. The interval table read runs with enable_sort and enable_incremental_sort off (PlanRegressionTableReadSettingsSql says why). */
-    public const string PlanRegressionSql = PlanRegressionRawPrefix + PlanRegressionSuffix;
+    public static readonly string PlanRegressionSql = PlanRegressionRawPrefix + PlanRegressionSuffix;
 
     /// <summary>
     /// The raw read's head (#3953): the interval dedup over the server's raw Query Store slice, then <c>plan_agg</c> over it.
@@ -767,7 +767,7 @@ plan_agg AS
     /// <see cref="PlanRegressionSuffix"/>. Over the same snapshots it returns the raw read's result, and it reaches the full 14-day window where
     /// raw has purged intervals. Chosen per server and pass by <see cref="QueryStoreIntervalLatest.ReadsTableAsync"/>.
     /// </summary>
-    public const string PlanRegressionTableSql = PlanRegressionTablePrefix + PlanRegressionSuffix;
+    public static readonly string PlanRegressionTableSql = PlanRegressionTablePrefix + PlanRegressionSuffix;
 
     private const string PlanRegressionTablePrefix = PlanRegressionTableHead + PlanRegressionTableTail;
 
@@ -836,7 +836,7 @@ WITH ";
     /// <see cref="PlanRegressionSql"/> for a pass anchored at an instant (<c>AnalysisContext.AsOfUtc</c>). $4 is the window's end:
     /// no snapshot stored after it is read, so each interval answers with the newest snapshot the store held at that instant.
     /// </summary>
-    internal const string PlanRegressionAsOfSql = PlanRegressionRawHead + @"    AND   collection_time <= $4
+    internal static readonly string PlanRegressionAsOfSql = PlanRegressionRawHead + @"    AND   collection_time <= $4
 " + PlanRegressionRawTail + PlanRegressionSuffix;
 
     /// <summary>
@@ -915,14 +915,14 @@ WITH ";
     /// totals only if the totals the read sees made it valid. $4 stays a bound parameter so a hypertable drops chunks while
     /// planning.</para>
     /// </summary>
-    internal const string PlanRegressionDailySql = PlanRegressionDailyPrefix + PlanRegressionSuffix;
+    internal static readonly string PlanRegressionDailySql = PlanRegressionDailyPrefix + PlanRegressionSuffix;
 
     /// <summary>
     /// <see cref="PlanRegressionDailySql"/> reading whole valid blocks for the days they cover (#9225), and the daily rows for the others.
     /// $7 the days no block covers (date[]), $8 the block starts (date[]). Used only when <see cref="PlanRegressionBlock.ReadValidBlocksAsync"/>
     /// found a block it may use.
     /// </summary>
-    internal const string PlanRegressionDailyBlocksSql = PlanRegressionDailyBlocksHead + PlanRegressionDailyTail + PlanRegressionSuffix;
+    internal static readonly string PlanRegressionDailyBlocksSql = PlanRegressionDailyBlocksHead + PlanRegressionDailyTail + PlanRegressionSuffix;
 
     private const string PlanRegressionDailyPrefix = PlanRegressionDailyHead + PlanRegressionDailyTail;
 
@@ -1206,7 +1206,7 @@ WITH statement_split AS
     internal static readonly System.Threading.AsyncLocal<Action<IReadOnlyList<DateOnly>, IReadOnlyList<DateOnly>>?> TestOnlyBlockPlan = new();
 
     /// <summary>Everything from <c>plan_dedup</c> down, shared by both PLAN_REGRESSION reads.</summary>
-    private const string PlanRegressionSuffix = @"moving AS
+    private static string PlanRegressionSuffix => @"moving AS
 (
     -- #11408: the queries whose statement hash moves. A plan key (database, query_id, plan_id, replica, plan hash) belongs to one query in a
     -- Query Store generation, so a key whose rows carry two or more statement hashes, or a NULL one (plan_agg's pick is NULL then), is one
@@ -1309,6 +1309,8 @@ compared AS
         -- #3953: when the best plan last ran, so the advice can state its age. The window reaches a full 14 days
         -- on both SKUs, so a best plan can be two weeks old.
         b.last_exec AS best_last_exec,
+        -- #14177: when the latest plan last ran, which tells whether the stored text is of this statement.
+        l.last_exec AS latest_last_exec,
         -- #5630: the two plans to compare are picked below, for the surviving candidates only (#8570). The two hash
         -- groups and the replica carry the key for that pick.
         l.replica_role,
@@ -1342,6 +1344,7 @@ candidates AS
                       WHERE x.server_id = $1
                         AND x.database_name = compared.database_name
                         AND x.query_id = compared.query_id
+                        AND " + PerformanceMonitor.Darling.Storage.QueryStoreTextStore.OfThisStatement("x", "compared.latest_last_exec") + @"
                         AND (lower(x.query_sql_text) ~ '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"'
                           -- #6665: or the monitor's own statement (its collector-side drop never fires on Darling)
                           OR " + PerformanceMonitor.Darling.Storage.QueryStoreSelfStatement.SelfOfStoredText + @"))
@@ -1449,9 +1452,9 @@ LEFT JOIN query_store_text AS x
   ON  x.server_id = $1
   AND x.database_name = c.database_name
   AND x.query_id = c.query_id
-  -- #10262: the text row is per query_id, so after a renumbering it holds the newer statement. When its hash is known and is not the row's
-  -- statement hash, the row carries no text (the input check counts it unverified, as a missing text).
-  AND (x.query_hash IS NULL OR c.query_hash IS NULL OR x.query_hash = c.query_hash)
+  -- #10262, #14177: the text row is per query_id. A row that last ran before the stored statement was first compiled is of an earlier
+  -- statement and carries no text (the input check counts it unverified, as a missing text). A living statement's hash can change.
+  AND " + PerformanceMonitor.Darling.Storage.QueryStoreTextStore.OfThisStatement("x", "c.latest_last_exec") + @"
 -- #9353: the candidates' tail again, so the rows leave in the order the 100 were cut by.
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", c.database_name, c.query_id, c.query_hash NULLS LAST, c.replica_role NULLS LAST";
 

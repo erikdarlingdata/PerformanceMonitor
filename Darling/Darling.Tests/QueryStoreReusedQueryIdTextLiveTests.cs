@@ -7,11 +7,14 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -30,7 +33,7 @@ public sealed class QueryStoreReusedQueryIdTextLiveTests
     private static readonly DateTime Landed = new(2026, 1, 14, 6, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime Compiled = new(2026, 1, 14, 3, 0, 0, DateTimeKind.Utc);
 
-    private static async Task RunAsync(Func<NpgsqlConnection, CancellationToken, Task> body)
+    private static async Task RunAsync(Func<NpgsqlConnection, string, CancellationToken, Task> body)
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #14177 live tests.");
@@ -42,7 +45,7 @@ public sealed class QueryStoreReusedQueryIdTextLiveTests
         var bodySucceeded = false;
         try
         {
-            await body(connection, ct);
+            await body(connection, scratch.ConnectionString, ct);
             bodySucceeded = true;
         }
         finally
@@ -64,7 +67,7 @@ public sealed class QueryStoreReusedQueryIdTextLiveTests
     }
 
     [Fact]
-    public Task AFetch_ReplacesTheTextAndItsFirstCompileTimeTogether() => RunAsync(async (connection, ct) =>
+    public Task AFetch_ReplacesTheTextAndItsFirstCompileTimeTogether() => RunAsync(async (connection, _, ct) =>
     {
         /* Query 2 has no time in the first fetch, so the batch holds a NULL beside a value. */
         await QueryStoreTextWriter.WriteAsync(
@@ -86,7 +89,7 @@ public sealed class QueryStoreReusedQueryIdTextLiveTests
     });
 
     [Fact]
-    public Task OnlyFiguresOlderThanTheFirstCompile_AreOfAnotherStatement() => RunAsync(async (connection, ct) =>
+    public Task OnlyFiguresOlderThanTheFirstCompile_AreOfAnotherStatement() => RunAsync(async (connection, _, ct) =>
     {
         const string Text = "SELECT new_statement";
         await using (var insert = new NpgsqlCommand($@"
@@ -121,5 +124,87 @@ WHERE x.query_id = $1", connection);
             Assert.Equal(ofThisStatement ? Text : QueryStoreTextStore.TextNotKept, reader.GetString(0));
             Assert.Equal(ofThisStatement, reader.GetBoolean(1));
         }
+    });
+
+    /// <summary>One raw row of an interval that starts at <paramref name="start"/> and last ran five minutes later.</summary>
+    private static async Task AddRowAsync(NpgsqlConnection connection, long queryId, long planId, string hash, DateTime start, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand($@"
+INSERT INTO collect.query_store_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+     first_execution_time, last_execution_time, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads,
+     is_forced_plan, runtime_stats_interval_id, interval_start_time_utc)
+VALUES (1, $1 + interval '6 minutes', {ServerId}, 'srv', '{Db}', $2, $3, 'Regular',
+        $1, $1 + interval '5 minutes', $4, 10, 1000, 500, 10, FALSE, $3, $1)", connection);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = QueryStorePlanMap.Naive(start) });
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.AddWithValue(planId);
+        command.Parameters.AddWithValue(hash);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task AddServerAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand($"INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES ({ServerId}, 'srv', TRUE)", connection);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    [Fact]
+    public Task TheTopLists_ShowATextOnlyForItsOwnStatement() => RunAsync(async (connection, connectionString, ct) =>
+    {
+        await AddServerAsync(connection, ct);
+        /* Query 7 is reused between its two rows. Query 8 is one living statement whose hash changed. */
+        await AddRowAsync(connection, 7, 71, "0xOLD", Compiled.AddHours(-1), ct);
+        await AddRowAsync(connection, 7, 72, "0xNEW", Compiled.AddHours(1), ct);
+        await AddRowAsync(connection, 8, 81, "0xA", Compiled.AddHours(-1), ct);
+        await AddRowAsync(connection, 8, 82, "0xB", Compiled.AddHours(1), ct);
+        await QueryStoreTextWriter.WriteAsync(
+            connection, ServerId, Db,
+            [new FetchedQueryText(7, "SELECT reused", "0xNEW", Compiled), new FetchedQueryText(8, "SELECT living", "0xB", Compiled.AddDays(-7))],
+            Landed, TimeoutSeconds, cancellationToken: ct);
+
+        string[] expected = ["0xA|SELECT living", "0xB|SELECT living", "0xNEW|SELECT reused", "0xOLD|" + QueryStoreTextStore.TextNotKept];
+        var start = QueryStorePlanMap.Naive(Compiled.AddHours(-3));
+        var end = QueryStorePlanMap.Naive(Compiled.AddHours(3));
+
+        await using var source = NpgsqlDataSource.Create(connectionString);
+        var mcp = await DarlingDataReader.GetQueryStoreTopWithReachAsync(source, ServerId, start, end, 20, DatabaseFilter.All, null, null, ct);
+        Assert.Equal(expected, mcp.Rows.Select(r => r.QueryHash + "|" + r.QueryText).Order(StringComparer.Ordinal));
+
+        await using var viewer = new ViewerDataService(connectionString);
+        var page = await viewer.GetQueryStoreTopQueriesWithReachAsync(ServerId, start, end, 20, cancellationToken: ct);
+        Assert.Equal(expected, page.Rows.Select(r => r.QueryHash + "|" + r.QueryText).Order(StringComparer.Ordinal));
+    });
+
+    [Fact]
+    public Task TheComparison_ShowsTheTextOfAnIdThatWasNotReused() => RunAsync(async (connection, connectionString, ct) =>
+    {
+        await AddServerAsync(connection, ct);
+        /* Queries 1 and 2 share a hash and 1 is reused later. Query 3 is alone in its hash and reused later. */
+        foreach (var start in new[] { Compiled.AddHours(-5), Compiled.AddHours(-2) })
+        {
+            await AddRowAsync(connection, 1, 11, "0xSHARED", start, ct);
+            await AddRowAsync(connection, 2, 21, "0xSHARED", start, ct);
+            await AddRowAsync(connection, 3, 31, "0xALONE", start, ct);
+        }
+
+        await QueryStoreTextWriter.WriteAsync(
+            connection, ServerId, Db,
+            [
+                new FetchedQueryText(1, "SELECT z_reused", "0xZ", Compiled),
+                new FetchedQueryText(2, "SELECT a_living", "0xSHARED", Compiled.AddDays(-7)),
+                new FetchedQueryText(3, "SELECT z_reused_too", "0xY", Compiled),
+            ],
+            Landed, TimeoutSeconds, cancellationToken: ct);
+
+        await using var viewer = new ViewerDataService(connectionString);
+        var rows = await viewer.GetQueryStoreComparisonAsync(
+            ServerId,
+            QueryStorePlanMap.Naive(Compiled.AddHours(-3)), QueryStorePlanMap.Naive(Compiled),
+            QueryStorePlanMap.Naive(Compiled.AddHours(-6)), QueryStorePlanMap.Naive(Compiled.AddHours(-3)),
+            cancellationToken: ct);
+        Assert.Equal(
+            ["0xALONE|" + QueryStoreTextStore.TextNotKept, "0xSHARED|SELECT a_living"],
+            rows.Select(r => r.QueryHash + "|" + r.QueryText).Order(StringComparer.Ordinal));
     });
 }

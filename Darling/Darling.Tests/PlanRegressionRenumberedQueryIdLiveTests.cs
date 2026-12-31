@@ -241,8 +241,8 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
     /// <summary>
     /// The stored statement text is one row per query_id, so after a renumbering it holds the newer statement. Query 500's statement 0xQE regresses
     /// (plan 5001 at 400 us, then plan 5002 at 1,000 us), the Query Store is cleared, and 0xQF runs steadily under the same query_id, whose text the
-    /// store now holds. 0xQE's row carries no text, never 0xQF's, in the fact and in the regressed-queries drill-down; with the text row's hash
-    /// 0xQE it carries the text in both.
+    /// store now holds. 0xQE's row carries no text, never 0xQF's, in the fact and in the regressed-queries drill-down; with a text row first
+    /// compiled before the row's runs, it carries the text in both, whatever hash the text row holds (#14177).
     /// </summary>
     [Theory]
     [InlineData("raw")]
@@ -266,15 +266,15 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
             (7, 500, "0xQF", 5003, "0xF1", 20000, 400), (8, 500, "0xQF", 5003, "0xF1", 20000, 400),
         ], ct);
         await ExecAsync(connection,
-            "INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, query_hash) VALUES (@s, 'qsA', 500, 'SELECT newer', @t, '0xQF') "
-            + "ON CONFLICT (server_id, database_name, query_id) DO UPDATE SET query_sql_text = EXCLUDED.query_sql_text, query_hash = EXCLUDED.query_hash",
-            ct, ("t", TimeRangeStart));
+            "INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, query_hash, first_compiled) VALUES (@s, 'qsA', 500, 'SELECT newer', @t, '0xQF', @c) "
+            + "ON CONFLICT (server_id, database_name, query_id) DO UPDATE SET query_sql_text = EXCLUDED.query_sql_text, query_hash = EXCLUDED.query_hash, first_compiled = EXCLUDED.first_compiled",
+            ct, ("t", TimeRangeStart), ("c", T0.AddDays(6)));
 
         var row = Assert.Single(await FactRowsAsync(connection, route, ct)).Split('|');
         Assert.Equal("500|5002|5001|<null>", $"{row[0]}|{row[10]}|{row[11]}|{row[12]}");
         Assert.Equal(["500|0xX1|"], await DrillDownTextsAsync(postgres, route, ct));
 
-        await ExecAsync(connection, "UPDATE collect.query_store_text SET query_hash = '0xQE' WHERE server_id = @s", ct);
+        await ExecAsync(connection, "UPDATE collect.query_store_text SET first_compiled = @c WHERE server_id = @s", ct, ("c", T0.AddDays(-30)));
         row = Assert.Single(await FactRowsAsync(connection, route, ct)).Split('|');
         Assert.Equal("500|5002|5001|SELECT newer", $"{row[0]}|{row[10]}|{row[11]}|{row[12]}");
         Assert.Equal(["500|0xX1|SELECT newer"], await DrillDownTextsAsync(postgres, route, ct));
