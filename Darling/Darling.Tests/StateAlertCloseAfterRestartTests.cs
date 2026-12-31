@@ -169,6 +169,99 @@ public sealed class StateAlertCloseAfterRestartTests
         Assert.Single(h.Deliverer.Outcomes);
     }
 
+    private static DatabaseProtectionRead CheckDbs(DateTime now, params (string Name, string State)[] databases)
+    {
+        var capture = now.AddMinutes(-5);
+        return new DatabaseProtectionRead(
+            databases.Select(d =>
+            {
+                var fact = Database(d.Name, capture, TimeSpan.FromDays(1), TimeSpan.FromMinutes(10), TimeSpan.FromDays(d.State == "overdue" ? 90 : 3),
+                    d.State == "unread" ? DatabaseProtectionCollector.CheckDbUnknown : DatabaseProtectionCollector.CheckDbChecked);
+                return d.State == "unread" ? fact with { LastGoodCheckDbTime = null } : fact;
+            }).ToArray(),
+            capture);
+    }
+
+    [Fact]
+    public async Task AnOverdueAlertSeededAfterARestart_StaysOpen_WhileAnUnjudgedDatabaseMayBeItsReason()
+    {
+        var h = NewHarness();
+        await h.Build().ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "overdue"), ("Hr", "good")), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "unread"), ("Hr", "overdue")), Ct);
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "unread"), ("Hr", "good")), Ct);
+        Assert.Empty(h.History.Records);
+
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "good"), ("Hr", "good")), Ct);
+        Assert.Equal("CHECKDB Overdue Cleared", Assert.Single(h.History.Records).MetricName);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task AnOverdueAlertOpenInTheHistory_IsNotSentAgain_WhenTheFirstLookCouldNotJudgeItsDatabase()
+    {
+        var h = NewHarness();
+        await h.Build().ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "overdue")), Ct);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "unread")), Ct);
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "overdue")), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Empty(h.History.Records);
+    }
+
+    [Fact]
+    public async Task AFleetGateAlertOpenInTheHistory_IsNotSentAgain_AfterAQuietLookWhoseHistoryReadFailed()
+    {
+        var h = NewHarness();
+        DarlingSelfAlertEvaluator.FleetGateReport Report(long run, long skipped) =>
+            new(run, skipped, QueueWaits: 12, QueueWaitTotal: TimeSpan.FromSeconds(6), QueueWaitMax: TimeSpan.FromSeconds(2), GateWidth: 4, WindowEndUtc: h.Now);
+
+        await h.Build().EvaluateFleetGateAsync(Report(300, 100), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        h.History.OpenFireThrows = true;
+        await restarted.EvaluateFleetGateAsync(Report(2000, 0), Ct);
+
+        h.History.OpenFireThrows = false;
+        h.Now = h.Now.AddMinutes(5);
+        await restarted.EvaluateFleetGateAsync(Report(300, 100), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Empty(h.History.Records);
+    }
+
+    [Fact]
+    public async Task AServerDisabledDuringTheHistoryRead_GetsItsClosingNotice_WhenItIsEnabledAgain()
+    {
+        var h = NewHarness();
+        await LookAsync(h.Build(), DarlingSelfAlertEvaluator.AgentDownMetric, h.Now, broken: true);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        Task RunningAsync() => restarted.ApplyAgentNotRunningAsync(ServerId, Name, true, true, Ct, sweepGeneration: restarted.GenerationOf(ServerId));
+
+        var answer = h.History.StandingFor!;
+        h.History.StandingFor = (server, metric) =>
+        {
+            restarted.Forget(ServerId);
+            return answer(server, metric);
+        };
+        await RunningAsync();
+        Assert.Empty(h.History.Records);
+
+        h.History.StandingFor = answer;
+        await RunningAsync();
+        await RunningAsync();
+        Assert.Equal("Agent Restarted", Assert.Single(h.History.Records).MetricName);
+    }
+
     [Fact]
     public async Task AServerBackBeforeTheFirstConnect_IsReportedRestoredOnce_AlsoAfterAFailedHistoryRead()
     {
