@@ -288,7 +288,7 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The pass: merges the oldest ready groups of the four rollups and the five raw event tables (<see cref="EventMergeTables"/>), one transaction each, until none is left or <see cref="TimeShare"/> is spent.
+    /// The pass: merges the ready groups, oldest first and those that failed before last, of the four rollups and the five raw event tables (<see cref="EventMergeTables"/>), one transaction each, until none is left or <see cref="TimeShare"/> is spent.
     /// Never throws for a lock, a vanished chunk or a failed merge. Shutdown propagates.
     /// </summary>
     public static Task<MergePassResult> MergeWeeksAsync(NpgsqlDataSource dataSource, ILogger? logger, DateTime nowUtc, CancellationToken cancellationToken)
@@ -373,8 +373,9 @@ LIMIT 1";
             }
         }
 
-        /* Oldest week first across the four rollups and the five event tables, so the longest-waiting weeks go first and a pass that runs out of time leaves the newest. */
-        var queue = ready.OrderBy(r => r.MergeGroup.Start).ThenBy(r => r.Order).Select(r => r.MergeGroup).ToList();
+        /* Oldest week first across the four rollups and the five event tables, so a pass that runs out of time leaves the newest.
+           A group whose last merge failed goes behind all the others, so it cannot use up every pass. */
+        var queue = ready.OrderBy(r => FailedGroups.ContainsKey((r.MergeGroup.View, r.MergeGroup.Start))).ThenBy(r => r.MergeGroup.Start).ThenBy(r => r.Order).Select(r => r.MergeGroup).ToList();
 
         var merged = 0;
         var failed = 0;
@@ -391,12 +392,14 @@ LIMIT 1";
             switch (await TryMergeAsync(connection, group, lockMs, logger, cancellationToken).ConfigureAwait(false))
             {
                 case MergeOutcome.Merged:
+                    FailedGroups.TryRemove((group.View, group.Start), out _);
                     merged++;
                     break;
                 case MergeOutcome.LeftForNextPass:
                     lockSkipped++;
                     break;
                 default:
+                    FailedGroups[(group.View, group.Start)] = 0;
                     failed++;
                     break;
             }
@@ -412,6 +415,9 @@ LIMIT 1";
         LeftForNextPass,
         Failed,
     }
+
+    /// <summary>The groups (table or rollup, week start) whose merge failed in this process and has not succeeded since.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string View, DateTime Start), byte> FailedGroups = new();
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> LoggedUnmergeable = new(StringComparer.Ordinal);
 

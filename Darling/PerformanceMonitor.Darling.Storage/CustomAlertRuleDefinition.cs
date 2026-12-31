@@ -249,9 +249,10 @@ public sealed record CustomAlertRuleDefinition(
     public static (CustomAlertRuleDefinition? Definition, string? Error) TryParse(string definitionJson, bool enforceWriteRules = true)
     {
         JsonObject? root;
+        bool repeatedKey;
         try
         {
-            root = JsonNode.Parse(definitionJson) as JsonObject;
+            root = CustomViewValidation.ParseUniqueKeys(definitionJson, out repeatedKey) as JsonObject;
         }
         catch (JsonException ex)
         {
@@ -260,6 +261,11 @@ public sealed record CustomAlertRuleDefinition(
         catch (ArgumentException)
         {
             return (null, "definition is not valid JSON.");
+        }
+
+        if (repeatedKey)
+        {
+            return (null, "definition has the same key twice in one object. Keep one of them.");
         }
 
         if (root is null)

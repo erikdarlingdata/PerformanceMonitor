@@ -372,13 +372,19 @@ public sealed class DarlingMcpCustomViewTools
         try
         {
             JsonNode? root;
+            bool repeatedKey;
             try
             {
-                root = JsonNode.Parse(spec);
+                root = CustomViewValidation.ParseUniqueKeys(spec, out repeatedKey);
             }
             catch (JsonException ex)
             {
                 return Outcome("invalid", JsonParseError.Describe("spec", ex));
+            }
+
+            if (repeatedKey)
+            {
+                return Outcome("invalid", "spec has the same key twice in one object. Keep one of them.");
             }
 
             if (root is not JsonObject body)
