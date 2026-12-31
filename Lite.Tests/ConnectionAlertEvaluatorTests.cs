@@ -15,7 +15,7 @@ using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using Xunit;
 
-namespace Lite.Tests;
+namespace ;
 
 /// <summary>A server that came back while Lite was closed gets the "Server Restored" the earlier run still owes it.</summary>
 public sealed class ConnectionAlertEvaluatorTests : IClassFixture<SharedDuckDbFixture>
