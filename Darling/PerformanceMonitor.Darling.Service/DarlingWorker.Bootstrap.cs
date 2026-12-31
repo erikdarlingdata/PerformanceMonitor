@@ -751,6 +751,14 @@ public sealed partial class DarlingWorker
             RefusedNotYetValid: snapshot?.RefusedNotYetValid ?? false,
             LoadRefusal: snapshot?.LoadRefusal);
 
+    /// <summary>The report of a listener's published state, which also says whether its host has settled yet.</summary>
+    internal static DarlingSelfAlertEvaluator.WebTlsCertReport ReadWebTlsCertReport(ListenerTlsCertificateState state)
+    {
+        /* Settled first: read the other way round, a certificate published in between would look like a proven "none". */
+        var settled = state.HostSettled;
+        return BuildWebTlsCertReport(state.Read()) with { HostSettled = settled };
+    }
+
     /// <summary>
     /// Maps the fleet gate's last-hour counts to the report the "Collection Falling Behind" arm consumes (#4732).
     /// Pure and static, the <see cref="BuildWebTlsCertReport"/> precedent, so the mapping pins in a unit test.

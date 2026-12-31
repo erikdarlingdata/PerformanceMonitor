@@ -3803,6 +3803,29 @@ public sealed class AlertEngineTests
         Assert.Equal("1", Assert.Single(h.Deliverer.Outcomes).CurrentValue);
     }
 
+    [Fact]
+    public async Task Deadlock_ClearBelowTheThreshold_DoesNotCountExcludedDatabases()
+    {
+        var h = new Harness();
+        h.Settings.DeadlockEnabled = true;
+        h.Settings.DeadlockCountThreshold = 3;
+        h.Settings.ExcludedDatabasesList.Add("ExcludedDb");
+        var engine = h.Build();
+
+        h.Adapter.Deadlocks.AddRange([DeadlockRow(), DeadlockRow(), DeadlockRow()]);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Adapter.Deadlocks.Clear();
+        h.Adapter.Deadlocks.AddRange([DeadlockRow(), DeadlockRow("ExcludedDb")]);
+        h.Now = h.Now.AddMinutes(6);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var cleared = Assert.Single(h.Resolutions, r => r.MetricName == AlertEngine.DeadlockWatermarkMetric);
+        Assert.Contains(" 1 ", cleared.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(" 2 ", cleared.Message, StringComparison.Ordinal);
+    }
+
     /* ---------------- deadlocks: the #3653 (A8e) grade ---------------- */
 
     /// <summary>
