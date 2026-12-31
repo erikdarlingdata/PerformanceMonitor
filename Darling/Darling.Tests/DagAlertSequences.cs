@@ -83,10 +83,6 @@ internal static class DagAlertSequences
             {
                 /* An alert that reached nobody may report its end. */
                 allowed.AddRange(_failed.Except(_told).Select(s => ("clear", s)));
-                if (_told.Count == 0)
-                {
-                    allowed.Add(("clear", server));
-                }
 
                 /* Not documented: each server that sent the alert gets the end of it. */
                 var clears = _told.Select(s => ("clear", s)).ToList();
