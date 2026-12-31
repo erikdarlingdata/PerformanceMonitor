@@ -14,6 +14,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -65,6 +66,11 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
         if (answer == "timeout")
         {
             throw new TimeoutException("the read timed out");
+        }
+
+        if (answer == "reset")
+        {
+            throw SqlExceptionFactory.Create(10054);
         }
 
         var set = new DataSet();
@@ -153,6 +159,20 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
 
         Assert.NotEqual("master", ex.DatabaseName);
         Assert.Empty(await new LocalDataService(_initializers[0]).GetIndexUsageAsync(serverId));
+    }
+
+    /// <summary>#14214: a lost connection ends the run ahead of a missing grant.</summary>
+    [Theory]
+    [InlineData("lack", "reset")]
+    [InlineData("reset", "lack")]
+    public async Task ALostConnection_EndsTheRunAheadOfAMissingGrant(string alphaAnswer, string zetaAnswer)
+    {
+        var (service, server, _) = await BuildAsync(new() { ["master"] = "lack", ["alpha"] = alphaAnswer, ["zeta"] = zetaAnswer });
+
+        var ex = await Assert.ThrowsAsync<SqlException>(
+            () => service.RunCollectorDefinitionAsync(IndexObjectStatsCollector.Instance, server, CancellationToken.None));
+
+        Assert.Equal(10054, ex.Number);
     }
 
     /// <summary>#14214: a database that outlives its wall-clock budget is as unread as one whose statement times out.</summary>

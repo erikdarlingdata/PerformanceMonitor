@@ -93,4 +93,11 @@ public static class SqlErrorClassification
     /// </summary>
     public static bool IsConnectionFailure(int errorNumber) =>
         TransientErrorNumbers.Contains(errorNumber) || SingleDatabaseFallbackErrorNumbers.Contains(errorNumber);
+
+    /// <summary>
+    /// True when the network connection itself could not be made or was dropped (#14214). A timeout (-2) and the errors Azure SQL
+    /// answers with are not in it: there the server was reached.
+    /// </summary>
+    public static bool IsConnectionLost(int errorNumber) =>
+        errorNumber is -1 or 2 or 53 or 233 or 10053 or 10054 or 10060 or 10061;
 }

@@ -7,10 +7,13 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Data.Common;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
 
@@ -152,11 +155,13 @@ public sealed class AzureDatabaseGrantMissingException : Exception
 /// (<see cref="IsMastersMissingGrant"/>), and <see cref="MissingGrant"/> gives the failure for a run that read no user database
 /// even when master answered, because master's empty answer is no evidence about the user databases.
 /// </summary>
-public sealed class AzureGrantFanout
+/// <param name="errorNumbersOf">Reads the SQL error numbers off an exception. Each app supplies it: no SqlClient here.</param>
+public sealed class AzureGrantFanout(Func<Exception, IEnumerable<int>> errorNumbersOf)
 {
     private int _userAttempted;
     private int _userFailed;
     private int _userLackingGrant;
+    private bool _connectionLost;
     private AzureDatabaseGrantMissingException? _firstUserFailure;
 
     /// <summary>True for the grant failure of master: not a failed database and not an attempt (it holds no user objects to hide).</summary>
@@ -181,6 +186,7 @@ public sealed class AzureGrantFanout
         }
 
         _userFailed++;
+        _connectionLost |= errorNumbersOf(failure).Any(SqlErrorClassification.IsConnectionLost);
         if (failure is AzureDatabaseGrantMissingException grant)
         {
             _userLackingGrant++;
@@ -190,9 +196,9 @@ public sealed class AzureGrantFanout
 
     /// <summary>
     /// The first user database's grant failure when no user database was read and at least one lacked the grant, else null. The run
-    /// ends with it, ahead of the other failures. A pass its budget stopped did not ask every database (#13661), so there only a pass
+    /// ends with it, ahead of the other failures except a lost connection, which the host must see to reconnect. A pass its budget stopped did not ask every database (#13661), so there only a pass
     /// whose every user database lacked the grant gives it.
     /// </summary>
     public AzureDatabaseGrantMissingException? MissingGrant(bool passStopped) =>
-        (passStopped ? _userLackingGrant : _userFailed) == _userAttempted ? _firstUserFailure : null;
+        !_connectionLost && (passStopped ? _userLackingGrant : _userFailed) == _userAttempted ? _firstUserFailure : null;
 }

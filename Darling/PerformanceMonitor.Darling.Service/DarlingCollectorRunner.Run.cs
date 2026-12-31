@@ -817,7 +817,7 @@ public sealed partial class DarlingCollectorRunner
 
             /* #10202: the grant probe's accounting. master's missing grant is not a failed database, and the run is all-failed
                when every user database lacks it. Mirrors Lite. */
-            var grantFanout = new AzureGrantFanout();
+            var grantFanout = new AzureGrantFanout(DarlingXeSessions.ErrorNumbersOf);
 
             /* #1875: this path reads the trailing probe-failure set once PER DATABASE, so the note and the
                log cap are decided for the cycle after the loop rather than inside it — see

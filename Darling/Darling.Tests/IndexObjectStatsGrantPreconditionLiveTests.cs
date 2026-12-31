@@ -13,6 +13,7 @@ using System.Data.Common;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Collectors;
@@ -188,6 +189,36 @@ public sealed class IndexObjectStatsGrantPreconditionLiveTests
         }
     }
 
+    /// <summary>#14214: a lost connection ends the run ahead of a missing grant, so the worker drops the runtime and reconnects.</summary>
+    [Theory]
+    [InlineData("alpha:lack,zeta:reset,master:lack")]
+    [InlineData("alpha:reset,zeta:lack,master:lack")]
+    public async Task ALostConnection_EndsTheRunAheadOfAMissingGrant(string answers)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live grant precondition test.");
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator())
+        {
+            TargetProviderOverrideForTests = _ => new BatchProvider(ParseAnswers(answers)),
+            AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "master", "alpha", "zeta" }),
+        };
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = "t", Host = "h" },
+            ConnectionString = "Server=azure;Database=master",
+            Target = new CollectorTargetInfo { IsAzureSqlDb = true, Engine = CollectorTargetEngine.SqlServer },
+            StorageName = "h",
+            ServerId = RunnerServerId,
+        };
+
+        var ex = await Assert.ThrowsAsync<SqlException>(
+            () => runner.RunAsync(IndexObjectStatsCollector.Instance, server, TestContext.Current.CancellationToken));
+
+        Assert.Equal(10054, ex.Number);
+    }
+
     /// <summary>#14214: a database that outlives its wall-clock budget is as unread as one whose statement times out.</summary>
     [Fact]
     public async Task ADatabaseOverItsBudget_AndOneWithoutTheGrant_EndTheRunAsTheMissingGrant()
@@ -292,6 +323,11 @@ public sealed class IndexObjectStatsGrantPreconditionLiveTests
         if (answer == "timeout")
         {
             throw new TimeoutException("the read timed out");
+        }
+
+        if (answer == "reset")
+        {
+            throw LongQueryTraceReadOnlyIntentTests.SqlExceptionFactory.Create(10054, 20, "the connection was reset");
         }
 
         var set = new DataSet();
