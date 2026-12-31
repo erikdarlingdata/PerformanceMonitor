@@ -1744,7 +1744,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 if (!seen && await SeedStandingStateAsync(
                         new ConcurrentDictionary<string, DateTime>(), key, key, Key(serverId), AgDatabaseSuspendedMetric, cancellationToken,
                         ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
-                        ownsClear: clear => AgAlertContexts.OwnsResumedClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)))
+                        ownsClear: clear => AgAlertContexts.OwnsResumedClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)) is not null)
                 {
                     (seen, wasSuspended) = (true, true);
                     _openAlertServers.Fired(AgDatabaseSuspendedMetric, key, serverId, serverName);

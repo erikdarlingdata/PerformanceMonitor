@@ -202,9 +202,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private async Task SeedStandingDiskPressureAsync(CancellationToken cancellationToken)
     {
         if (await SeedStandingStateAsync(
-                _lastDiskPressureAlert, DiskKey, DiskKey, StoreKey(DiskKey), DiskPressureMetric, cancellationToken)
-            && _standingReads.TryGetValue(StateRetryKey(DiskPressureMetric, StoreKey(DiskKey)), out var rows)
-            && rows.OpenFor(_ => true, null) is { } standing)
+                _lastDiskPressureAlert, DiskKey, DiskKey, StoreKey(DiskKey), DiskPressureMetric, cancellationToken) is { } standing)
         {
             _lastAlertedDiskPressurePercent[DiskKey] = standing.CurrentValue;
         }
