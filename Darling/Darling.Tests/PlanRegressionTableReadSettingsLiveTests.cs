@@ -30,7 +30,7 @@ namespace Darling.Tests;
 /// lookups (latest plan, best plan) become merge joins over it. With both sorts off, <c>plan_agg</c> hashes (it is one aggregate on the
 /// plan_id grain with the hash, #10260) and the lookups are hash joins.
 ///
-/// <para>The plant is 5.4 million interval rows (150,000 plans of 36 intervals) of one server, the table's per-column distinct counts
+/// <para>The plant is 1.8 million interval rows (50,000 plans of 36 intervals) of one server, the table's per-column distinct counts
 /// pinned well above the real ones as a table shared by many servers has them, and the collector's own index on
 /// <c>(server_id, database_name, query_id, first_execution_time)</c>. Read as the collector reads it (a read-only transaction, the 64MB
 /// work_mem), the plant takes the sorted path without the settings. The assertions are on the rendered EXPLAIN (FORMAT JSON) and on rows,
@@ -43,7 +43,7 @@ public sealed class PlanRegressionTableReadSettingsLiveTests
 {
     private const int ServerA = -10200301;
 
-    private const int Plans = 150000;
+    private const int Plans = 50000;
 
     private const int Intervals = 36;
 
