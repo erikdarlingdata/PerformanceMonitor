@@ -1574,6 +1574,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, bool> _activeStoreSettings = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastStoreSettingsAlert = new();
 
+    /// <summary>True while the standing alert was sent before the start: the condition that caused it is not known, so only a look at
+    /// the managed file ends it.</summary>
+    private volatile bool _storeSettingsFromHistory;
+
     /// <summary>The fixed key for the fleet-level store-settings edge (not a real server); non-numeric so the
     /// deliverer's #1236 int.TryParse override no-ops on it, like <see cref="StaleMuteKey"/>.</summary>
     private const string StoreSettingsKey = "storesettings";
@@ -1697,12 +1701,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (reasons.Count == 0)
         {
             var confProven = report.ConfWriteRan || report.Verification?.Status == ManagedConfVerificationStatus.Verified;
-            if ((confProven || _activeStoreSettings.ContainsKey(StoreSettingsKey))
+            if ((confProven || (_activeStoreSettings.ContainsKey(StoreSettingsKey) && !_storeSettingsFromHistory))
                 && SawStateClear(StoreSettingsMetric, StoreSettingsKey)
                 && await EpisodeEndedAsync(
                     _activeStoreSettings, StoreSettingsKey, StoreSettingsMetric, StoreKey(StoreSettingsKey), cancellationToken))
             {
                 _lastStoreSettingsAlert.TryRemove(StoreSettingsKey, out _);
+                _storeSettingsFromHistory = false;
                 await RecordResolutionAsync(new AlertResolution(
                     StoreKey(StoreSettingsKey), _storeLabel, StoreSettingsMetric, StoreSettingsResolvedMetric,
                     "darling-managed.conf started clean, carries no kept-in-force hand edit, and PostgreSQL "
@@ -1713,8 +1718,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         _activeStoreSettings[StoreSettingsKey] = true;
-        await SeedStandingStateAsync(
-            _lastStoreSettingsAlert, StoreSettingsKey, StoreSettingsKey, StoreKey(StoreSettingsKey), StoreSettingsMetric, cancellationToken);
+        if (await SeedStandingStateAsync(
+            _lastStoreSettingsAlert, StoreSettingsKey, StoreSettingsKey, StoreKey(StoreSettingsKey), StoreSettingsMetric, cancellationToken) is not null)
+        {
+            _storeSettingsFromHistory = true;
+        }
 
         /* Standing condition: fire on entry, re-state only per StoreSettingsRefire while any fact still
            holds — its OWN interval rather than the shared cooldown, the StaleMuteRefire reasoning: none of
@@ -2358,7 +2366,8 @@ WHERE c.is_enabled";
     /// The other fields mean something only when <paramref name="Configured"/> is true.
     /// <paramref name="RefusedNotYetValid"/> is the load-time verdict (#3517), not re-derived from the date.
     /// <paramref name="LoadRefusal"/> says why the certificate could not load (#5288). Its date fields are then blank.
-    /// <paramref name="HostSettled"/> is false while the host has not started its listener yet, so "not configured" proves nothing.
+    /// <paramref name="HostSettled"/> is false until the host's listener was up or the store disabled it. Until then "not configured"
+    /// proves nothing, and a configured certificate is loaded but not served.
     /// </summary>
     internal sealed record WebTlsCertReport(
         bool Configured,
@@ -2472,12 +2481,13 @@ WHERE c.is_enabled";
 
         if (healthy)
         {
-            if ((report.Configured || report.HostSettled || _activeListenerTlsCert.ContainsKey(tls.Key))
+            if ((report.HostSettled || (_activeListenerTlsCert.ContainsKey(tls.Key) && !_listenerTlsCertFromHistory.ContainsKey(tls.Key)))
                 && SawStateClear(tls.ExpiryMetric, tls.Key)
                 && await EpisodeEndedAsync(_activeListenerTlsCert, tls.Key, tls.ExpiryMetric, StoreKey(tls.Key), cancellationToken))
             {
                 _lastListenerTlsCertAlert.TryRemove(tls.Key, out _);
                 _lastListenerTlsCertAlert.TryRemove(tls.Key + LoadRefusalStampSuffix, out _);
+                _listenerTlsCertFromHistory.TryRemove(tls.Key, out _);
                 /* The configured-and-healthy line names BOTH facts the family alerts on — served, and outside
                    the window — because the active alert it clears may have been either arm (#3517): a
                    dashboard toggled off and on within one supervisor tick re-publishes a now-usable
@@ -2499,6 +2509,11 @@ WHERE c.is_enabled";
         _activeListenerTlsCert[tls.Key] = true;
         var standing = await SeedStandingStateAsync(
             _lastListenerTlsCertAlert, tls.Key, tls.Key, StoreKey(tls.Key), tls.ExpiryMetric, cancellationToken);
+        if (standing is not null)
+        {
+            _listenerTlsCertFromHistory[tls.Key] = true;
+        }
+
         if (standing is not null && (expired || refusedNotYetValid)
             && AlertContextSerializer.TryReadSeverity(standing.ContextJson) != AlertSeverityLevel.Critical)
         {
