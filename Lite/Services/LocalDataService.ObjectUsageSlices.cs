@@ -31,6 +31,9 @@ public partial class LocalDataService
     /// <summary>Test seam: runs inside each hold before its statement, with the read's name and the hold's number from 0.</summary>
     internal Action<string, int>? InObjectUsageHoldForTests { get; set; }
 
+    /// <summary>Test seam: how long a call waits for the archive's day rows, or null for the shipped limit.</summary>
+    internal TimeSpan? ObjectUsageDayRowsWaitForTests { get; set; }
+
     internal const string ObjectUsageExecutionsReadName = "executions";
     internal const string ObjectUsageStatementsReadName = "statements";
 
