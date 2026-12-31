@@ -43,8 +43,8 @@ public sealed class DarlingMcpAgTools
         "state (queue KB, rate KB/s, lag sec, drain min, suspension). One row per REPLICA's view: " +
         "a multi-replica AG appears once per replica, not merged. Severities restate DMV verdicts only, " +
         "un-banded on lag/queue depth; lag reads 0 while suspended, so check secondary_lag_seconds and " +
-        "is_suspended yourself. collection_time can be stale after an AG is dropped. Empty: none collected " +
-        "fleet-wide or on the server. Scoped to a server whose engine never runs AG collection: not_collected. " +
+        "is_suspended yourself. collection_time can be stale after an AG is dropped. Empty: no rows. " +
+        "Server never read: unavailable. Scoped to a server whose engine never runs AG collection: not_collected. " +
         "<<GUIDE>> Gets Always On Availability Group health across the monitored fleet from the latest collection per " +
         "server (with as_of, the newest in the 48 hours up to it): every AG with its replicas (role, connected/operational state, synchronization health, " +
         "availability and failover mode, endpoint) and its per-database secondary state (synchronization state, " +
@@ -126,11 +126,19 @@ public sealed class DarlingMcpAgTools
 
                 /* The message names the RESOLVED storage name, not the caller's spelling — one condition, and a
                    partial or differently-cased argument reads back as the server it actually matched. */
-                return McpHelpers.Status(
+                var none = McpHelpers.Status(
                     "empty",
                     resolvedName is null
                         ? "No Availability Groups have been collected from any monitored server. The AG collectors write no rows for an instance that hosts none, and they do not run against Azure SQL Database."
                         : $"No Availability Groups have been collected from {resolvedName}. The AG collectors write no rows for an instance that hosts none, and they do not run against Azure SQL Database.");
+                if (serverIdFilter is not int id || resolvedName is null)
+                {
+                    return none;
+                }
+
+                /* Only a run that succeeded can say the server hosts no Availability Group. */
+                return await DarlingRuntimePrecondition.NoRunSucceededAsync(postgres, id, resolvedName, "ag_replica_states",
+                    await DarlingRuntimePrecondition.NeverRanAsync(postgres, id, resolvedName, "ag_replica_states", none, cancellationToken), cancellationToken);
             }
 
             return JsonSerializer.Serialize(result, DarlingAgReader.JsonOptions);

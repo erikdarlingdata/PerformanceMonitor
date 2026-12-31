@@ -304,6 +304,46 @@ CROSS JOIN (SELECT DISTINCT at FROM seed_rows) t");
         await SeedHealthParserEventsAsync(connection, ct);
     }
 
+    /// <summary>
+    /// Adds one enabled server of <paramref name="engine"/> that nothing was ever stored for: every collector of its engine ran each hour from
+    /// before the wide window until now, and every run failed. Not part of the seed, because one more server changes the fleet reads.
+    /// </summary>
+    public async Task<string> AddServerWithOnlyFailedRunsAsync(string engine, CancellationToken ct)
+    {
+        var id = FirstServerId - 90 - Array.IndexOf(Engines, engine);
+        var name = ServerName(engine, "failed");
+        await using var connection = new NpgsqlConnection(_scratch!.ConnectionString);
+        await connection.OpenAsync(ct);
+        await ExecAsync(connection, ct,
+            "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, engine_kind, sql_major_version, postgres_major_version, created_date, modified_date) "
+            + (engine == SqlServer ? "SELECT $1, $2, $2, TRUE, engine_kind, 16, NULL, $3, $3 FROM collect.servers WHERE server_name = $4"
+                                   : "SELECT $1, $2, $2, TRUE, engine_kind, NULL, 16, $3, $3 FROM collect.servers WHERE server_name = $4"),
+            id, name, Naive(WindowStart.AddDays(-1)), ServerName(engine, Full));
+        await ExecAsync(connection, ct, @"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+SELECT $1::bigint * 1000000 - row_number() OVER (), $1, $2, c.name, t.at, 100, 'ERROR', 0, 'the connection timed out'
+FROM unnest($3::text[]) c(name)
+CROSS JOIN generate_series($4::timestamp, now() AT TIME ZONE 'UTC', interval '1 hour') t(at)",
+            id, name,
+            CollectorCatalog.All.Where(c => (c.TargetEngine == CollectorTargetEngine.SqlServer) == (engine == SqlServer)).Select(c => c.Name).ToArray(),
+            Naive(WindowStart.AddHours(-WideHours)));
+        return name;
+    }
+
+    /// <summary>
+    /// Drops every table a collector stores rows in, with the views over them. A read that still answers the same afterwards never needed
+    /// collected data. Nothing else in this store can be asked once it ran.
+    /// </summary>
+    public async Task DropCollectedTablesAsync(CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(_scratch!.ConnectionString);
+        await connection.OpenAsync(ct);
+        foreach (var table in CollectorCatalog.All.Select(c => c.TargetTable).Distinct(StringComparer.Ordinal))
+        {
+            await ExecAsync(connection, ct, $"DROP TABLE IF EXISTS collect.{table} CASCADE");
+        }
+    }
+
     /// <summary>The event types the nine health parser reads ask for, one or more per read.</summary>
     private static readonly string[] s_healthParserEventTypes =
     [

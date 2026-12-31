@@ -233,10 +233,10 @@ public sealed class FinOpsIndexAnalysisViewTests
     }
 
     [Fact]
-    public void NoRollups_AnswersTheCapabilityStatusWhenGiven_ElseEmpty()
+    public void NoRollups_AnswersTheCapabilityStatusWhenGiven_ElseUnavailable()
     {
         var none = new IndexCleanupAnalysisResult();
-        Assert.Equal("empty", DarlingMcpTestData.StatusOf(DarlingMcpFinOpsTools.BuildIndexAnalysisPayload("srv", none, 10, null, false, null)));
+        Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(DarlingMcpFinOpsTools.BuildIndexAnalysisPayload("srv", none, 10, null, false, null)));
         Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(DarlingMcpFinOpsTools.BuildIndexAnalysisPayload("srv", none, 10, null, false, McpHelpers.Status("not_collected", "x"))));
     }
 

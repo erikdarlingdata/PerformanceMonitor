@@ -334,8 +334,8 @@ ORDER BY lower(database_name), database_name, capture_time DESC";
         return succeeded
             ? answer
             : McpHelpers.NeverRanUnavailable(answer, serverName, collectorName,
-                $"Every {collectorName} run in the retained collection log for {serverName} failed (timed out or errored), so nothing has been read from the server and this is NOT an all-clear. "
-                + "get_collection_log names the failures. Check that the collector can complete against this server before concluding nothing changed.");
+                $"No {collectorName} run in the retained collection log for {serverName} finished successfully, so nothing has been read from the server and this is NOT an all-clear. "
+                + "get_collection_log shows how each run ended. Check that the collector can complete against this server before concluding nothing changed.");
     }
 
     /// <summary>
