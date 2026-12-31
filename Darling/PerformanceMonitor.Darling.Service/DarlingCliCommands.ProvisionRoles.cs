@@ -458,8 +458,7 @@ public static partial class DarlingCliCommands
     /// that was there before, with that file's permissions.</summary>
     internal static void WriteOwnerOnlyFile(string path, string content)
     {
-        var temporary = path + ".tmp";
-        File.Delete(temporary);
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             using (var stream = CreateOwnerOnlyFile(temporary))
