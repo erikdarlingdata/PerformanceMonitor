@@ -29,10 +29,10 @@ public static class MuteRuleDuplicates
             .FirstOrDefault();
 
     /// <summary>ORDINAL on the text fields: the spelling a caller sent is the spelling the rule keeps and shows, so a
-    /// case-only difference is a different rule, not a repeat.</summary>
+    /// case-only difference is a different rule, not a repeat. With an id set, the server name is only a label.</summary>
     private static bool SameScopeAndExpiry(MuteRule a, MuteRule b) =>
-        string.Equals(a.ServerName, b.ServerName, StringComparison.Ordinal)
-        && a.ServerId == b.ServerId
+        a.ServerId == b.ServerId
+        && (a.ServerId is not null || string.Equals(a.ServerName, b.ServerName, StringComparison.Ordinal))
         && string.Equals(a.MetricName, b.MetricName, StringComparison.Ordinal)
         && string.Equals(a.ExternalSource, b.ExternalSource, StringComparison.Ordinal)
         && string.Equals(a.DatabasePattern, b.DatabasePattern, StringComparison.Ordinal)

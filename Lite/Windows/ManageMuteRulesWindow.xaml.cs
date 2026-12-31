@@ -24,18 +24,22 @@ namespace PerformanceMonitorLite.Windows;
 public partial class ManageMuteRulesWindow : Window
 {
     private readonly MuteRuleService _muteRuleService;
-    private readonly ObservableCollection<MuteRule> _rules;
+    private readonly Func<SharedServerNames> _sharedNames;
+    private readonly ObservableCollection<MuteRuleRow> _rules = new();
 
     /// <param name="sharedNames">The labels of the listed servers, read again on each refresh.</param>
     public ManageMuteRulesWindow(MuteRuleService muteRuleService, Func<SharedServerNames> sharedNames)
     {
         InitializeComponent();
         _muteRuleService = muteRuleService;
-        _rules = new ObservableCollection<MuteRule>(_muteRuleService.GetRules());
+        _sharedNames = sharedNames;
+        RefreshList();
         RulesGrid.ItemsSource = _rules;
         _rules.CollectionChanged += (_, _) => ShowEmptyState();
         ShowEmptyState();
     }
+
+    private MuteRule? SelectedRule => (RulesGrid.SelectedItem as MuteRuleRow)?.Rule;
 
     /// <summary>An empty grid says so, in place of a bare header row.</summary>
     private void ShowEmptyState() =>
@@ -46,40 +50,41 @@ public partial class ManageMuteRulesWindow : Window
         if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
         var dialog = new MuteRuleDialog { Owner = this };
         dialog.Save = () => PendingRestoreNotice.MuteAddRefusalAsync(_muteRuleService, dialog.Rule);
-        if (dialog.ShowDialog() == true) _rules.Add(dialog.Rule);
+        if (dialog.ShowDialog() == true) _rules.Add(new MuteRuleRow(dialog.Rule, _sharedNames()));
     }
 
     private void EditRule_Click(object sender, RoutedEventArgs e)
     {
         if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
-        if (RulesGrid.SelectedItem is not MuteRule selected) return;
+        if (SelectedRule is not { } selected) return;
         var opened = selected.Clone();
         var dialog = new MuteRuleDialog(selected) { Owner = this };
         dialog.Save = () => PendingRestoreNotice.MuteEditRefusalAsync(_muteRuleService, dialog.Rule, opened);
         dialog.ShowDialog();
         /* After a refused save too: the list still holds the rule as it was, and a second try on it would be refused again. */
         RefreshList();
-        RulesGrid.SelectedItem = _rules.FirstOrDefault(r => r.Id == selected.Id);
+        RulesGrid.SelectedItem = _rules.FirstOrDefault(r => r.Rule.Id == selected.Id);
     }
 
     private async void ToggleRule_Click(object sender, RoutedEventArgs e)
     {
         if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
-        if (RulesGrid.SelectedItem is not MuteRule selected) return;
+        if (SelectedRule is not { } selected) return;
         var saved = await _muteRuleService.SetRuleEnabledAsync(selected.Id, !selected.Enabled);
         if (!saved) PendingRestoreNotice.SaveFailed(this);
         RefreshList();
-        RulesGrid.SelectedItem = _rules.FirstOrDefault(r => r.Id == selected.Id);
+        RulesGrid.SelectedItem = _rules.FirstOrDefault(r => r.Rule.Id == selected.Id);
         RulesGrid.Focus();
     }
 
     private async void DeleteRule_Click(object sender, RoutedEventArgs e)
     {
         if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
-        if (RulesGrid.SelectedItem is not MuteRule selected) return;
+        if (RulesGrid.SelectedItem is not MuteRuleRow row) return;
+        var selected = row.Rule;
         var index = RulesGrid.SelectedIndex;
         var result = MessageBox.Show(
-            $"Delete this mute rule?\n\n{selected.Summary}",
+            $"Delete this mute rule?\n\n{row.Summary}",
             "Confirm Delete",
             MessageBoxButton.YesNo,
             MessageBoxImage.Question);
@@ -94,7 +99,7 @@ public partial class ManageMuteRulesWindow : Window
                 PendingRestoreNotice.SaveFailed(this);
                 return;
             }
-            _rules.Remove(selected);
+            _rules.Remove(row);
             if (_rules.Count > 0)
                 RulesGrid.SelectedIndex = Math.Min(index, _rules.Count - 1);
             RulesGrid.Focus();
@@ -120,7 +125,7 @@ public partial class ManageMuteRulesWindow : Window
     /* The button says what it will do to the selected rule (#12805). The access key avoids Edit's and Purge's. */
     private void RulesGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        var verb = (RulesGrid.SelectedItem as MuteRule)?.ToggleVerb ?? "Pause";
+        var verb = SelectedRule?.ToggleVerb ?? "Pause";
         ToggleButton.Content = verb.Insert(verb == "Pause" ? 2 : 1, "_");
     }
 
@@ -135,10 +140,37 @@ public partial class ManageMuteRulesWindow : Window
 
     private void RefreshList()
     {
+        var names = _sharedNames();
         _rules.Clear();
         foreach (var rule in _muteRuleService.GetRules())
-            _rules.Add(rule);
+            _rules.Add(new MuteRuleRow(rule, names));
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
+}
+
+/// <summary>One row of the Manage Mute Rules list: what the grid shows of <see cref="Rule"/>, which is the rule that is edited and saved.</summary>
+public sealed class MuteRuleRow(MuteRule rule, SharedServerNames names)
+{
+    public MuteRule Rule { get; } = rule;
+
+    /// <summary>The rule's server, with its address when another server has that name too. A rule without a server id covers every server
+    /// of that name, so it shows the name alone.</summary>
+    public string? ServerName { get; } = rule.ServerName is { } name ? names.CurrentLabelOf(rule.ServerId, name) : null;
+
+    public string StatusDisplay => Rule.StatusDisplay;
+
+    public string? MetricName => Rule.MetricName;
+
+    public string Summary => Rule.SummaryNaming(ServerName);
+
+    public string? Reason => Rule.Reason;
+
+    public string ExpiresDisplay => Rule.ExpiresDisplay;
+
+    public DateTime? ExpiresAtUtc => Rule.ExpiresAtUtc;
+
+    public string CreatedDisplay => Rule.CreatedDisplay;
+
+    public DateTime CreatedAtUtc => Rule.CreatedAtUtc;
 }

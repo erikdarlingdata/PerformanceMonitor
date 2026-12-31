@@ -60,11 +60,11 @@ public sealed class ManageWindowsEmptyStateTests
             var window = new ManageMuteRulesWindow(service, () => SharedServerNames.None);
             DialogWalkTestHost.Show(window);
             var grid = (DataGrid)window.FindName("RulesGrid");
-            grid.Items.SortDescriptions.Add(new SortDescription(nameof(MuteRule.StatusDisplay), ListSortDirection.Ascending));
+            grid.Items.SortDescriptions.Add(new SortDescription(nameof(MuteRuleRow.StatusDisplay), ListSortDirection.Ascending));
             grid.SelectedIndex = 0;
-            var selected = ((MuteRule)grid.SelectedItem).Id;
+            var selected = ((MuteRuleRow)grid.SelectedItem).Rule.Id;
             ((Button)window.FindName("ToggleButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            var result = (selected, (grid.SelectedItem as MuteRule)?.Id, grid.SelectedIndex);
+            var result = (selected, (grid.SelectedItem as MuteRuleRow)?.Rule.Id, grid.SelectedIndex);
             window.Close();
             return result;
         }));

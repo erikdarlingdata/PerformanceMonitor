@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 
@@ -36,6 +37,7 @@ public class MuteRuleService
     private readonly object _lock = new object();
     /* The rules an edit is writing now: the cache shows that edit only after its store write, so a second one is refused. */
     private readonly HashSet<string> _editsInProgress = new();
+    private Task _lastServerMove = Task.CompletedTask;
     private List<MuteRule> _rules = new();
     private readonly Func<DateTime> _utcNow;
 
@@ -198,7 +200,21 @@ public class MuteRuleService
 
     /// <summary>Points the rules for one server id at another, when an edit gives the server a new id.</summary>
     /// <returns>True when no rule has the old id any more; false when a rule kept it because its write was refused.</returns>
-    public async Task<bool> MoveServerRulesAsync(int fromServerId, int toServerId)
+    /// <remarks>Moves run off the caller's thread, one after another in the order of the calls, so a move finds the rules the one before
+    /// it brought (#14276).</remarks>
+    public Task<bool> MoveServerRulesAsync(int fromServerId, int toServerId)
+    {
+        lock (_lock)
+        {
+            /* A continuation also runs after a move that failed. */
+            var move = _lastServerMove.ContinueWith(_ => MoveServerRulesNowAsync(fromServerId, toServerId),
+                CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+            _lastServerMove = move;
+            return move;
+        }
+    }
+
+    private async Task<bool> MoveServerRulesNowAsync(int fromServerId, int toServerId)
     {
         List<MuteRule> opened;
         lock (_lock)

@@ -76,7 +76,6 @@ internal static class ServerEditSave
             return Task.FromResult(true);
         }
 
-        /* The store write waits for the write lock an archival can hold, so it stays off the UI thread. */
-        return Task.Run(() => rules.MoveServerRulesAsync(oldId, newId));
+        return rules.MoveServerRulesAsync(oldId, newId);
     }
 }

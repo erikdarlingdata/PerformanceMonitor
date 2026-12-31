@@ -148,11 +148,16 @@ public sealed partial class McpAlertTools
                 expiresAtUtc = parsed;
             }
 
-            /* An id of no listed server would make a rule that mutes nothing. */
+            /* An id of no listed server would make a rule that mutes nothing. One that a stored rule has is a removed server's, not a typo. */
             string? registeredName = null;
             if (server_id is { } id && !KnownServer(id, serverNames, out registeredName))
             {
-                return Invalid("server_id", UnknownServerId(id));
+                if (service.GetRules().FirstOrDefault(r => r.ServerId == id) is not { } sibling)
+                {
+                    return Invalid("server_id", UnknownServerId(id));
+                }
+
+                registeredName = sibling.ServerName;
             }
 
             var rule = new MuteRule
@@ -442,7 +447,7 @@ public sealed partial class McpAlertTools
                         {
                             error = "'server_id' must be a whole number, or null to scope the rule by server_name.";
                         }
-                        else if (!KnownServer(id, serverNames, out _))
+                        else if (!KnownServer(id, serverNames, out _) && FindMute(service, rule_id)?.ServerId != id)
                         {
                             error = UnknownServerId(id);
                         }

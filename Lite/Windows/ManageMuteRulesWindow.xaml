@@ -41,14 +41,14 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="Metric" Binding="{Binding MetricName}" Width="130">
+                <DataGridTextColumn Header="Metric" Binding="{Binding MetricName, Mode=OneWay}" Width="130">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="Server" Binding="{Binding ServerName}" Width="120">
+                <DataGridTextColumn Header="Server" Binding="{Binding ServerName, Mode=OneWay}" Width="120">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
@@ -62,14 +62,14 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="*">
+                <DataGridTextColumn Header="Reason" Binding="{Binding Reason, Mode=OneWay}" Width="*">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{DynamicResource ForegroundDimBrush}"/>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="Expires" Binding="{Binding ExpiresDisplay}" Width="120" SortMemberPath="ExpiresAtUtc">
+                <DataGridTextColumn Header="Expires" Binding="{Binding ExpiresDisplay, Mode=OneWay}" Width="120" SortMemberPath="ExpiresAtUtc">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{DynamicResource ForegroundDimBrush}"/>
