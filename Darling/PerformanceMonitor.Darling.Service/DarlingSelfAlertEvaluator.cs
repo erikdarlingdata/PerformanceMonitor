@@ -1040,6 +1040,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal const string AgReplicaReconnectedMetric = AgAlertPolicy.ReplicaReconnectedMetric;
     internal const string AgSyncFellBehindMetric = AgAlertPolicy.SyncFellBehindMetric;
     internal const string AgDatabaseSuspendedMetric = AgAlertPolicy.DatabaseSuspendedMetric;
+    internal const string AgDataMovementResumedMetric = "AG Data Movement Resumed";
 
     /// <summary>
     /// Separates the parts of a composite AG state key. A UNIT SEPARATOR (U+001F) because delimited SQL Server

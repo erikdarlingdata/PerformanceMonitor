@@ -190,14 +190,15 @@ public partial class LiteAlertForwardingTests
     public async Task Deliverer_DeliverAndReportAsync_ReturnsTheDeliveryTheSendAnswered_OnTheDirectAndSummaryRoads()
     {
         var failed = FailedByEmail();
+        var shown = failed with { ReachedSomebody = true };
         var (deliverer, _, sends) = BuildReportingDeliverer(() => failed);
 
         /* The direct road: every metric but the three that carry incidents. */
-        Assert.Same(failed, await deliverer.DeliverAndReportAsync(Outcome("High CPU")));
+        Assert.Equal(shown, await deliverer.DeliverAndReportAsync(Outcome("High CPU")));
 
         /* The Summary road: an incident-carrying alert sends once, combined. */
         App.AlertDeliveryMode = AlertNotificationMode.Summary;
-        Assert.Same(failed, await deliverer.DeliverAndReportAsync(Outcome("Blocking Detected", context: TwoBlockedIncidents())));
+        Assert.Equal(shown, await deliverer.DeliverAndReportAsync(Outcome("Blocking Detected", context: TwoBlockedIncidents())));
 
         Assert.Equal(2, sends.Count);
         Assert.True(FailedSendBackoff.EveryChannelFailed(failed));

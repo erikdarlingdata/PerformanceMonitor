@@ -96,6 +96,7 @@ public sealed record AlertDelivery
         Sent = sent;
         Channel = channel;
         SendError = sendError;
+        ReachedSomebody = sent;
     }
 
     /// <summary>Whether a channel actually delivered this alert. A measurement on every row — never a
@@ -113,6 +114,10 @@ public sealed record AlertDelivery
     /// delivered send must keep seeding it. Persisted as <c>send_error</c>. Null is not a discriminator: use
     /// <see cref="Channel"/> to tell throttled from folded.</summary>
     public string? SendError { get; }
+
+    /// <summary>Whether a person could see this alert: a remote channel sent it, or Lite showed its toast. A failed email beside
+    /// a shown toast is true here and still retried. In memory only, never stored.</summary>
+    public bool ReachedSomebody { get; init; }
 
     private IReadOnlyList<RosterTicket>? EmailTickets { get; init; }
 

@@ -271,16 +271,13 @@ public sealed partial class AlertEngine
                 _openLongRunningQueryAlert.TryRemove(key, out _);
                 await ClearOccurrencesAsync(key, LongRunningQueryWatermarkMetric);                          /* :397 */
                 readClock.Restart();
-                if (!suppressed)                                                    /* :398 */
-                {
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, "Long-Running Query",
-                        "Long-Running Queries Cleared",                             /* :401 */
-                        standing.Reason is null
-                            ? $"{serverName}: No queries over threshold"            /* :402 */
-                            : $"{serverName}: Long-Running Query alert resolved - {standing.Reason}",
-                        NotRechecked: standing.Reason is not null), ct);
-                }
+                await ClearAsync(new AlertResolution(
+                    key, serverName, "Long-Running Query",
+                    "Long-Running Queries Cleared",                             /* :401 */
+                    standing.Reason is null
+                        ? $"{serverName}: No queries over threshold"            /* :402 */
+                        : $"{serverName}: Long-Running Query alert resolved - {standing.Reason}",
+                    NotRechecked: standing.Reason is not null), suppressed, now, ct);
             }
             _checkFailures.Succeeded((key, "long-running queries"));
         }
@@ -341,6 +338,8 @@ public sealed partial class AlertEngine
                from the first sub-threshold read, though with TempDbSpaceClearSamples = 1 that is the same
                instant it always was. The in-memory active flag is gone; the record's Firing bit is the one
                "incident open" fact, and it survives a restart. */
+            await DropRestoredCooldownIfUnsentAsync(key, TempDbSpacePersistenceMetric, TempDbSpaceResolvedTitle, _lastTempDbSpaceAlert, ct);
+            readClock.Restart();
             bool breaching = tempDb.ReservedPercent >= tempDbThreshold; /* :420 */
             var (outcome, incidentOpen) = await ObservePersistenceAsync(
                 _tempDbPersistence, TempDbSpacePersistenceMetric, key, tempDb.CollectionTimeUtc, breaching,
@@ -395,16 +394,13 @@ public sealed partial class AlertEngine
             else if (outcome == PersistenceOutcome.Resolve)                          /* :456 */
             {
                 /* The falling edge, from the gate: produced exactly once, on the first fresh clear sample of
-                   an open incident (TempDbSpaceClearSamples). Still gated on !suppressed, exactly as before.
+                   an open incident (TempDbSpaceClearSamples).
                    The "N/A" arm of the old message is gone with the null-resolve above — tempDb is non-null
                    here by construction, so the percentage is always the one that was measured. */
-                if (!suppressed)                                                    /* :459 */
-                {
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, "tempdb Space",
-                        "tempdb Space Resolved",                                    /* :463 */
-                        $"{serverName}: tempdb reserved space back to {tempDb.ReservedPercent:F0}%"), ct); /* :461,:464 */
-                }
+                await ClearAsync(new AlertResolution(
+                    key, serverName, "tempdb Space",
+                    TempDbSpaceResolvedTitle,                                   /* :463 */
+                    $"{serverName}: tempdb reserved space back to {tempDb.ReservedPercent:F0}%"), suppressed, now, ct); /* :461,:464 */
             }
             _checkFailures.Succeeded((key, "TempDB space"));
         }
@@ -464,6 +460,8 @@ public sealed partial class AlertEngine
                holdup: the log can be reused and tempdb writes are not stopped. Such a sample is a clearing one. An unknown reuse wait
                (null or empty) is never read as NOTHING, so those rows keep judging on the percent alone. */
             bool logReusable = IsTempDbLogReusableWithNoHolder(tempDb);
+            await DropRestoredCooldownIfUnsentAsync(key, TempDbLogSpacePersistenceMetric, TempDbLogSpaceResolvedTitle, _lastTempDbLogSpaceAlert, ct);
+            readClock.Restart();
             bool breaching = usedPercent >= logThreshold && !logReusable;
             var (outcome, incidentOpen) = await ObservePersistenceAsync(
                 _tempDbLogPersistence, TempDbLogSpacePersistenceMetric, key, tempDb.CollectionTimeUtc, breaching,
@@ -500,15 +498,12 @@ public sealed partial class AlertEngine
             }
             else if (outcome == PersistenceOutcome.Resolve)
             {
-                if (!suppressed)
-                {
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, TempDbLogSpacePersistenceMetric,
-                        "tempdb Log Space Resolved",
-                        logReusable && usedPercent >= logThreshold
-                            ? $"{serverName}: tempdb log can be reused again (Log Reuse Wait NOTHING, no transaction holding it, {usedPercent:F0}% of its size is the active part)"
-                            : $"{serverName}: tempdb log back to {usedPercent:F0}% of its size"), ct);
-                }
+                await ClearAsync(new AlertResolution(
+                    key, serverName, TempDbLogSpacePersistenceMetric,
+                    TempDbLogSpaceResolvedTitle,
+                    logReusable && usedPercent >= logThreshold
+                        ? $"{serverName}: tempdb log can be reused again (Log Reuse Wait NOTHING, no transaction holding it, {usedPercent:F0}% of its size is the active part)"
+                        : $"{serverName}: tempdb log back to {usedPercent:F0}% of its size"), suppressed, now, ct);
             }
             _checkFailures.Succeeded((key, "TempDB log space"));
         }
@@ -633,13 +628,10 @@ public sealed partial class AlertEngine
             {
                 /* The incident ended: the next breach is a new episode with no memory, as the cooldown clock's does. */
                 _lastAlertedTempDbGrowthFitCollection.TryRemove(key, out _);
-                if (!suppressed)
-                {
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, TempDbGrowthFitPersistenceMetric,
-                        "tempdb Growth Fit Resolved",
-                        $"{serverName}: the next tempdb growth fits on its volume again"), ct);
-                }
+                await ClearAsync(new AlertResolution(
+                    key, serverName, TempDbGrowthFitPersistenceMetric,
+                    "tempdb Growth Fit Resolved",
+                    $"{serverName}: the next tempdb growth fits on its volume again"), suppressed, now, ct);
             }
             _checkFailures.Succeeded((key, "TempDB growth fit"));
         }
@@ -841,19 +833,16 @@ public sealed partial class AlertEngine
                 await ClearOccurrencesAsync(key, VolumeFreeSpaceWatermarkMetric);                                   /* :540 */
                 readClock.Restart();
                 _lastAlertedLowDisk.TryRemove(key, out var toldVolumes);     /* :541 */
-                if (!suppressed)                                                    /* :542 */
-                {
-                    /* #13309: a told volume that the newest readings lack did not recover, as far as anyone knows. */
-                    var unread = (toldVolumes?.Keys ?? Enumerable.Empty<string>())
-                        .Where(Unread).Order(StringComparer.OrdinalIgnoreCase).ToList();
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, "Volume Free Space",
-                        EscalationSeed.VolumeFreeSpaceResolvedTitle,                               /* :545 */
-                        unread.Count == 0
-                            ? $"{serverName}: All volumes back above threshold"     /* :546 */
-                            : $"{serverName}: Volume Free Space alert resolved - no current reading for {string.Join(", ", unread)}, so the free space there could not be re-checked",
-                        NotRechecked: unread.Count > 0), ct);
-                }
+                /* #13309: a told volume that the newest readings lack did not recover, as far as anyone knows. */
+                var unread = (toldVolumes?.Keys ?? Enumerable.Empty<string>())
+                    .Where(Unread).Order(StringComparer.OrdinalIgnoreCase).ToList();
+                await ClearAsync(new AlertResolution(
+                    key, serverName, "Volume Free Space",
+                    EscalationSeed.VolumeFreeSpaceResolvedTitle,                               /* :545 */
+                    unread.Count == 0
+                        ? $"{serverName}: All volumes back above threshold"     /* :546 */
+                        : $"{serverName}: Volume Free Space alert resolved - no current reading for {string.Join(", ", unread)}, so the free space there could not be re-checked",
+                    NotRechecked: unread.Count > 0), suppressed, now, ct);
             }
             _checkFailures.Succeeded((key, "volume free space"));
         }
@@ -1106,14 +1095,11 @@ public sealed partial class AlertEngine
                 await ClearOccurrencesAsync(key, PvsWatermarkMetric);
                 readClock.Restart();
                 _lastAlertedPvsPercent.TryRemove(key, out _);
-                if (!suppressed)
-                {
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, "Version Store (PVS)",
-                        "Version Store (PVS) Resolved",
-                        clear.Reason is null ? $"{serverName}: All version stores back below threshold" : $"{serverName}: {clear.Reason}",
-                        NotRechecked: clear.Reason is not null), ct);
-                }
+                await ClearAsync(new AlertResolution(
+                    key, serverName, "Version Store (PVS)",
+                    "Version Store (PVS) Resolved",
+                    clear.Reason is null ? $"{serverName}: All version stores back below threshold" : $"{serverName}: {clear.Reason}",
+                    NotRechecked: clear.Reason is not null), suppressed, now, ct);
             }
             _checkFailures.Succeeded((key, "PVS pressure"));
         }
@@ -1317,15 +1303,12 @@ public sealed partial class AlertEngine
                 await ClearOccurrencesAsync(key, FileGrowthWatermarkMetric);
                 readClock.Restart();
 
-                if (!suppressed)
-                {
-                    var unread = FileGrowthWindow.UnreadReason(breachedDatabases, files, fileGrowthLookback);
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, "Database File Growth",
-                        "Database File Growth Resolved",
-                        $"{serverName}: {unread ?? "no file is growing past the threshold or filling its volume"}",
-                        NotRechecked: unread is not null), ct);
-                }
+                var unread = FileGrowthWindow.UnreadReason(breachedDatabases, files, fileGrowthLookback);
+                await ClearAsync(new AlertResolution(
+                    key, serverName, "Database File Growth",
+                    "Database File Growth Resolved",
+                    $"{serverName}: {unread ?? "no file is growing past the threshold or filling its volume"}",
+                    NotRechecked: unread is not null), suppressed, now, ct);
             }
             _checkFailures.Succeeded((key, "database file growth"));
         }

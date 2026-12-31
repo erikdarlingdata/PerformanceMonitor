@@ -248,8 +248,19 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
             return AlertHistoryStanding.Empty;
         }
 
-        return await ReadStandingAsync(sid.Value, null, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted);
+        return await ReadStandingAsync(sid.Value, null, metricName, resolutionMetricNames, sinceUtc, untilUtc, StandingFilter(countMuted));
     }
+
+    /// <summary>See <see cref="IAlertHistoryStore.GetReachedStandingAsync"/>.</summary>
+    public async Task<AlertHistoryStanding> GetReachedStandingAsync(
+        string serverId, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
+        DateTime? untilUtc) =>
+        AlertHistoryServerIdentity.OpenFireScope(serverId, metricName) is { } sid
+            ? await ReadStandingAsync(sid, null, metricName, resolutionMetricNames, null, untilUtc, AlertHistoryEscalationSeed.ReachedByChannelFilter)
+            : AlertHistoryStanding.Empty;
+
+    private static string StandingFilter(bool countMuted) =>
+        AlertHistoryEscalationSeed.KeepUnlessEveryChannelFailedFilter + (countMuted ? "" : AlertHistoryEscalationSeed.ExcludeMutedFilter);
 
     /// <summary>
     /// #12592: <see cref="IAlertHistoryStore.GetStandingAcrossServersAsync"/>. <c>idx_config_alert_log_time</c> leads with
@@ -259,7 +270,7 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
     public async Task<AlertHistoryStanding> GetStandingAcrossServersAsync(
         string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
         DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
-        await ReadStandingAsync(null, null, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted);
+        await ReadStandingAsync(null, null, metricName, resolutionMetricNames, sinceUtc, untilUtc, StandingFilter(countMuted));
 
     /// <summary>
     /// #7076: <see cref="IAlertHistoryStore.GetKeyedStandingAsync"/> over the <c>server_id</c> 0 bucket, narrowed to one exact <c>alert_key</c>,
@@ -271,7 +282,7 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
         DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
         string.IsNullOrEmpty(alertKey)
             ? AlertHistoryStanding.Empty
-            : await ReadStandingAsync(0, alertKey, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted);
+            : await ReadStandingAsync(0, alertKey, metricName, resolutionMetricNames, sinceUtc, untilUtc, StandingFilter(countMuted));
 
     /// <summary>
     /// <see cref="IAlertHistoryStore.GetOpenAlertKeysAsync"/> over the <c>server_id</c> 0 bucket (#14333). A key is open when no
@@ -326,7 +337,7 @@ WHERE NOT EXISTS
 
     private async Task<AlertHistoryStanding> ReadStandingAsync(
         int? sidValue, string? alertKey, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
-        DateTime? sinceUtc, DateTime? untilUtc, bool countMuted)
+        DateTime? sinceUtc, DateTime? untilUtc, string fireFilter)
     {
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
 
@@ -343,9 +354,8 @@ AND   metric_name = $2
 AND   alert_time >= COALESCE($3, '-infinity'::timestamp)
 AND   alert_time < COALESCE($4, 'infinity'::timestamp)"
             + (alertKey is null ? "" : "\nAND   alert_key = $5")
-            + AlertHistoryEscalationSeed.KeepUnlessEveryChannelFailedFilter
+            + fireFilter
             + AlertHistoryEscalationSeed.ExcludeDigestFilter
-            + (countMuted ? "" : AlertHistoryEscalationSeed.ExcludeMutedFilter)
             + "\nORDER BY alert_time DESC\nLIMIT " + StandingRowCap.ToString(CultureInfo.InvariantCulture), connection) { CommandTimeout = _commandTimeoutSeconds })
         {
             fireCommand.Parameters.AddWithValue(serverValue);
@@ -450,12 +460,18 @@ SELECT server_id FROM servers WHERE server_id IS NOT NULL", connection) { Comman
         string serverKey, string metricName, string resolutionTitle, string? subject = null,
         DateTime? firedBeforeUtc = null, CancellationToken cancellationToken = default)
     {
-        /* Same identity scope as the cooldown seeds (#3456): a key that is not a server id has no per-server rows. */
-        var sid = AlertHistoryServerIdentity.SeedScope(serverKey);
-        if (sid is null)
+        /* A key that is not a server id is stored under server_id 0. A metric with one key is found there by name, any other only by its
+           exact alert_key, so a row stored without a key never matches. The key "0" cannot be told apart and reads nothing (#3456). */
+        var sid = AlertHistoryServerIdentity.OpenFireScope(serverKey, metricName);
+        var byAlertKey = sid is null && !string.IsNullOrEmpty(serverKey)
+            && !int.TryParse(serverKey, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _);
+        if (sid is null && !byAlertKey)
         {
             return null;
         }
+
+        /* The key is the last parameter. */
+        var keyParameter = 7 + (subject is null ? 0 : 2) + (firedBeforeUtc is null ? 0 : 1);
 
         const string subjectMember = "\"" + PerformanceMonitor.Alerting.AlertResolutionRecords.ResolvesSubjectMember + "\":";
         const string firedMember = "\"" + PerformanceMonitor.Alerting.AlertResolutionRecords.FiredSubjectMember + "\":";
@@ -467,14 +483,15 @@ WHERE server_id = $1
 AND   metric_name = $2
 AND   alert_sent
 AND   NOT muted" + DigestExclusionFilter + (subject is null ? "" : "\nAND   (strpos(COALESCE(context_json, ''), $7) = 0 OR strpos(context_json, $8) > 0)")
-            + (firedBeforeUtc is null ? "" : subject is null ? "\nAND   alert_time < $7" : "\nAND   alert_time < $9") + @"
+            + (firedBeforeUtc is null ? "" : subject is null ? "\nAND   alert_time < $7" : "\nAND   alert_time < $9")
+            + (byAlertKey ? $"\nAND   alert_key = ${keyParameter}" : "") + @"
 AND   alert_time > COALESCE(
-          (SELECT MAX(r.alert_time) FROM config_alert_log AS r WHERE r.server_id = $1 AND r.metric_name = ANY($3)
+          (SELECT MAX(r.alert_time) FROM config_alert_log AS r WHERE r.server_id = $1 AND r.metric_name = ANY($3)" + (byAlertKey ? $" AND r.alert_key = ${keyParameter}" : "") + @"
            AND (strpos(COALESCE(r.context_json, ''), $5) = 0 OR strpos(r.context_json, $6) > 0)),
           '-infinity'::timestamp)
 ORDER BY alert_time DESC
 LIMIT $4", connection) { CommandTimeout = _commandTimeoutSeconds };
-        command.Parameters.AddWithValue(sid.Value);
+        command.Parameters.AddWithValue(sid ?? 0);
         command.Parameters.AddWithValue(metricName);
         command.Parameters.AddWithValue(AlertClosingTitles.For(metricName, resolutionTitle));
         command.Parameters.AddWithValue(OpenDeliveredFireRowCap);
@@ -495,6 +512,11 @@ LIMIT $4", connection) { CommandTimeout = _commandTimeoutSeconds };
             {
                 NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(before, DateTimeKind.Unspecified),
             });
+        }
+
+        if (byAlertKey)
+        {
+            command.Parameters.AddWithValue(serverKey);
         }
 
         var rows = new System.Collections.Generic.List<DeliveredFireRow>();

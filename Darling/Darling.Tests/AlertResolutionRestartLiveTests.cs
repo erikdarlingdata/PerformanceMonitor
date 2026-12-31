@@ -252,6 +252,87 @@ public sealed class AlertResolutionRestartLiveTests
         }
     }
 
+    private static async Task DeleteStoreWideAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        using var delete = new NpgsqlCommand(
+            "DELETE FROM config.config_alert_log WHERE server_id = 0 AND metric_name = ANY($1)", connection);
+        delete.Parameters.AddWithValue(new[]
+        {
+            DarlingSelfAlertEvaluator.DiskPressureMetric, DarlingSelfAlertEvaluator.DiskPressureResolvedMetric,
+            DarlingSelfAlertEvaluator.RetentionHoldMetric, DarlingSelfAlertEvaluator.RetentionHoldClearedMetric,
+        });
+        await delete.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>A store-wide alert has no server id. The real evaluator fires it, and a new evaluator and deliverer over the same
+    /// store handle each clear. With two keys of one metric open, the clear of one leaves the other open for its own clear.</summary>
+    [Theory]
+    [InlineData(DarlingSelfAlertEvaluator.DiskPressureMetric, DarlingSelfAlertEvaluator.DiskPressureResolvedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.RetentionHoldMetric, DarlingSelfAlertEvaluator.RetentionHoldClearedMetric)]
+    public async Task AStoreWideClearAfterARestart_GoesToTheRouteOfItsFire(string metric, string recoveryTitle)
+    {
+        var connectionString = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+        await using var dataSource = await MigrateAndOpenAsync(connectionString, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using (var connection = await dataSource.OpenConnectionAsync(ct))
+            {
+                await DeleteStoreWideAsync(connection, ct);
+            }
+
+            using var endpoint = new CapturingWebhookEndpoint();
+            var history = new PgAlertHistoryStore(dataSource, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, NullLogger.Instance);
+            var settings = new DarlingSelfAlertTests.Harness().Settings;
+            (settings.SelfDiskFreeWarnPercent, settings.SelfDiskFreeWarnGb) = (10, 0);
+
+            /* Every pass is a service start. It returns what the route received. */
+            async Task<List<string>> StartAndCheckAsync(bool firstStands, bool secondStands)
+            {
+                var earlier = endpoint.Bodies.Count();
+                var evaluator = new DarlingSelfAlertEvaluator(
+                    settings, Build(Config(SlackRoute(1, metric, endpoint.Url)), history), history, _ => false)
+                { HoldSelfHealth = false };
+                if (metric == DarlingSelfAlertEvaluator.DiskPressureMetric)
+                {
+                    const long gib = 1024L * 1024 * 1024;
+                    await evaluator.ApplyDiskPressureAsync((firstStands ? 5 : 50) * gib, 100 * gib, null, ct);
+                }
+                else
+                {
+                    RetentionHoldReading Policy(long id, string relation, bool held) =>
+                        new(id, relation, !held, "10 days", 3, 30 * 86400L, 10 * 86400L);
+                    await evaluator.ApplyRetentionHoldsAsync(
+                        new[] { Policy(990101, "wait_stats", firstStands), Policy(990102, "file_io_stats", secondStands) }.ToList(), ct);
+                }
+
+                return endpoint.Bodies.Skip(earlier).ToList();
+            }
+
+            var keyed = metric == DarlingSelfAlertEvaluator.RetentionHoldMetric;
+            Assert.Equal(keyed ? 2 : 1, (await StartAndCheckAsync(true, true)).Count);
+
+            var clear = Assert.Single(await StartAndCheckAsync(false, true));
+            Assert.Contains(recoveryTitle, clear, StringComparison.Ordinal);
+            if (keyed)
+            {
+                Assert.Contains("wait_stats", clear, StringComparison.Ordinal);
+                var second = Assert.Single(await StartAndCheckAsync(false, false));
+                Assert.Contains(recoveryTitle, second, StringComparison.Ordinal);
+                Assert.Contains("file_io_stats", second, StringComparison.Ordinal);
+            }
+
+            /* Everything is closed now, so another start sends nothing. */
+            Assert.Empty(await StartAndCheckAsync(false, false));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString, bodySucceeded, DeleteStoreWideAsync);
+        }
+    }
+
     [Fact]
     public async Task AClearAfterARestart_ReadsItsFireFromTheStore_AndGoesToTheRoutesCurrentDestination_OrSaysWhyNot()
     {

@@ -384,15 +384,15 @@ public sealed partial class AlertEngine
                 await ClearOccurrencesAsync(key, BlockingWatermarkMetric);
             }
 
-            if (!suppressed && _settings.BlockingEnabled)                           /* :187 */
+            if (_settings.BlockingEnabled)
             {
-                await NotifyResolutionAsync(new AlertResolution(
+                await ClearAsync(new AlertResolution(
                     key, serverName, BlockingWatermarkMetric,
                     OpenEngineAlerts.BlockingClearedTitle,                                            /* :190 */
                     blockingUnread is null
                         ? BlockingPageRule.ClearedMessage(serverName, blockingThreshold, blockingWaitBarSeconds)  /* :191, #7083 */
                         : $"{serverName}: Blocking alert resolved - {blockingUnread}",
-                    NotRechecked: blockingUnread is not null), ct);
+                    NotRechecked: blockingUnread is not null), suppressed, now, ct);
             }
         }
         else if (_settings.BlockingEnabled && blockingRows is not null
@@ -663,16 +663,13 @@ public sealed partial class AlertEngine
         async Task ResolveAsync()
         {
             ForgetEventAlert(key, BlockingWaitPersistenceMetric);
-            if (!suppressed)
-            {
-                await NotifyResolutionAsync(new AlertResolution(
-                    key, serverName, BlockingWaitPersistenceMetric,
-                    OpenEngineAlerts.BlockingWaitClearedTitle,
-                    unread is null
-                        ? $"{serverName}: Total blocked wait back under {thresholdSeconds}s"
-                        : $"{serverName}: Blocking Wait Time alert resolved - {unread}",
-                    NotRechecked: unread is not null), ct);
-            }
+            await ClearAsync(new AlertResolution(
+                key, serverName, BlockingWaitPersistenceMetric,
+                OpenEngineAlerts.BlockingWaitClearedTitle,
+                unread is null
+                    ? $"{serverName}: Total blocked wait back under {thresholdSeconds}s"
+                    : $"{serverName}: Blocking Wait Time alert resolved - {unread}",
+                NotRechecked: unread is not null), suppressed, now, ct);
         }
     }
 
@@ -923,15 +920,15 @@ public sealed partial class AlertEngine
                 await ClearOccurrencesAsync(key, DeadlockWatermarkMetric);
             }
 
-            if (!suppressed && _settings.DeadlockEnabled)                           /* :264 */
+            if (_settings.DeadlockEnabled)
             {
-                await NotifyResolutionAsync(new AlertResolution(
+                await ClearAsync(new AlertResolution(
                     key, serverName, DeadlockWatermarkMetric,
                     EscalationSeed.DeadlocksClearedTitle,                                            /* :267 */
                     deadlockUnread is null
                         ? $"{serverName}: No deadlocks in the last hour"            /* :268 */
                         : $"{serverName}: Deadlock alert resolved - {deadlockUnread}",
-                    NotRechecked: deadlockUnread is not null), ct);
+                    NotRechecked: deadlockUnread is not null), suppressed, now, ct);
             }
         }
     }
@@ -1055,15 +1052,12 @@ public sealed partial class AlertEngine
             {
                 _activePoisonWaitAlert[key] = false;                                /* :325 */
                 _poisonWaitEscalation.Close(key);                                   /* #5715 */
-                if (!suppressed)                                                    /* :326 */
-                {
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, "Poison Wait",
-                        EscalationSeed.PoisonWaitsClearedTitle,                                     /* :329 */
-                        string.Create(CultureInfo.InvariantCulture,
-                            $"{serverName}: Poison wait accumulated over the last {PoisonWaitEvaluator.WindowMinutes} minutes back below threshold")), ct); /* :330 */
-                    readClock.Restart();
-                }
+                await ClearAsync(new AlertResolution(
+                    key, serverName, "Poison Wait",
+                    EscalationSeed.PoisonWaitsClearedTitle,                                     /* :329 */
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"{serverName}: Poison wait accumulated over the last {PoisonWaitEvaluator.WindowMinutes} minutes back below threshold")), suppressed, now, ct); /* :330 */
+                readClock.Restart();
             }
             _checkFailures.Succeeded((key, "poison waits"));
         }

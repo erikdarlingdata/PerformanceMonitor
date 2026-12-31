@@ -127,7 +127,7 @@ public sealed class PgBlockingRestartWorkerLiveTests
     }
 
     private static T Field<T>(DarlingWorker worker, string name) =>
-        (T)typeof(DarlingWorker).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(worker)!;
+        (T)typeof(PgBlockingAlert).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(worker.PgBlockingAlertForTests)!;
 
     [Fact]
     public async Task AFailedWatermarkLoadOnTheFirstPass_SkipsThePass_AndTheNextPassSeedsTheSavedWatermark_LikeACleanRestart()

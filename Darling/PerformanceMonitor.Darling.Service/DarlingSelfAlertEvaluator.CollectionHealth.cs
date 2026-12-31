@@ -1738,6 +1738,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (database.IsSuspended is bool suspended)
             {
                 bool seen = _agDatabaseSuspended.TryGetValue(key, out var wasSuspended);
+
+                /* An open alert in the history makes the first reading after a start a continuation: a database that resumed while the
+                   service was down still gets its end. The marker holds no time, so the seeded stamp is not kept. */
+                if (!seen && await SeedStandingStateAsync(
+                        new ConcurrentDictionary<string, DateTime>(), key, key, Key(serverId), AgDatabaseSuspendedMetric, cancellationToken,
+                        ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                        ownsClear: clear => AgAlertContexts.OwnsResumedClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)))
+                {
+                    (seen, wasSuspended) = (true, true);
+                    _openAlertServers.Fired(AgDatabaseSuspendedMetric, key, serverId, serverName);
+                }
+
                 var suspension = AgAlertPolicy.DecideSuspension(seen ? wasSuspended : null, suspended);
 
                 /* #4795: the same put-back-and-hold as the failover edge above. The suspended marker moves
@@ -1792,7 +1804,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 {
                     await RecordRecoveryAsync(
                         AgDatabaseSuspendedMetric, key, serverId, serverName,
-                        "AG Data Movement Resumed",
+                        AgDataMovementResumedMetric,
                         $"data movement for {database.DatabaseName} in AG {database.AgName} on replica " +
                         $"{database.ReplicaServerName} has resumed",
                         subject, cancellationToken);
@@ -1812,7 +1824,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                    recovery that names them too: two databases behind on one server each stay quiet from their own row. */
                 if (await SeedStandingStateAsync(
                         _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
-                        ownsRow: context => AgAlertContexts.OwnsSyncFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                        ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
                         ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)) is not null)
                 {
                     _openAlertServers.Fired(AgSyncFellBehindMetric, key, serverId, serverName);
@@ -1865,7 +1877,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                recovery below is written to close the row. */
             if (await SeedStandingStateAsync(
                     _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
-                    ownsRow: context => AgAlertContexts.OwnsSyncFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                    ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
                     ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)) is not null)
             {
                 _activeAgSyncBehind[key] = true;
@@ -1999,6 +2011,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName), subject, cancellationToken);
                 }
             }
+
+            if (DagAlertPolicy.IsOwnGlobalPrimary(link))
+            {
+                await EndDagLagAsync(key, serverId, serverName, link.DagName, link.MemberAgName, subject, cancellationToken);
+            }
         }
     }
 
@@ -2063,15 +2080,22 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
             else if (judgement == AgSyncJudgement.CaughtUp)
             {
-                SawStateClear(DagLagMetric, key);
-                EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
-                if (_activeDagLag.TryRemove(key, out _))
-                {
-                    await RecordRecoveryAsync(
-                        DagLagMetric, key, serverId, serverName, DagAlertPolicy.LagRecoveredMetric,
-                        DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName), subject, cancellationToken);
-                }
+                await EndDagLagAsync(key, serverId, serverName, first.DagName, first.MemberAgName, subject, cancellationToken);
             }
+        }
+    }
+
+    /// <summary>Ends a link's lag alert, with its recovery when one is open.</summary>
+    private async Task EndDagLagAsync(
+        string key, int serverId, string serverName, string dagName, string memberAgName, string subject, CancellationToken cancellationToken)
+    {
+        SawStateClear(DagLagMetric, key);
+        EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
+        if (_activeDagLag.TryRemove(key, out _))
+        {
+            await RecordRecoveryAsync(
+                DagLagMetric, key, serverId, serverName, DagAlertPolicy.LagRecoveredMetric,
+                DagAlertPolicy.LagRecoveredDetail(dagName, memberAgName), subject, cancellationToken);
         }
     }
 
@@ -2150,7 +2174,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
             active[to] = true;
         }
 
-        if (stamps.TryGetValue(from, out var sent))
+        /* The stamp of an alert that reached nobody stays behind with its retry, so the alert is sent under the new key. */
+        if (stamps.TryGetValue(from, out var sent) && _stateRetries.StampedDueUtc(StateRetryKey(metric, from)) is null)
         {
             stamps.TryAdd(to, sent);
         }

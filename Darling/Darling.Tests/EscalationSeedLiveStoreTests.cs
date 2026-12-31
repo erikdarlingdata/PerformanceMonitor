@@ -238,6 +238,10 @@ VALUES ($1, $2, 'Srv', $3, 0, 0, $4, $5, $6, $7, $8)", connection);
 
         await InsertAsync(c, Now.AddMinutes(-1), Fire, Critical, sent: false, type: "throttled");
         Assert.Equal(AlertSeverityLevel.Critical, await ReadAsync(store));
+
+        /* Only the sent row reached somebody. */
+        var reached = await store.GetReachedStandingAsync(Server.ToString(System.Globalization.CultureInfo.InvariantCulture), Fire, ["CPU Resolved"], null);
+        Assert.Equal(AlertSeverityLevel.Warning, AlertContextSerializer.TryReadSeverity(Assert.Single(reached.Fires).ContextJson));
     });
 
     [Fact]

@@ -223,22 +223,20 @@ public sealed partial class AlertEngine
                 /* The cooldown stamp belongs to the incident that just closed: a new incident in this same batch, or any time after,
                    is an opening page and must not wait out a cooldown the old incident's last page started. */
                 _lastCpuAlert.TryRemove(key, out _);
-                if (suppressed)
+                if (!suppressed)
                 {
-                    continue;
+                    _cpuEarlierPage.TryRemove(key, out _);
                 }
-
-                _cpuEarlierPage.TryRemove(key, out _);
 
                 /* The FALLING EDGE comes from the gate rather than from a single sample dropping under the
                    bar, which is the other half of #3282: the pre-gate code resolved on the first clear sample,
                    so a 93%-for-two-minutes excursion produced a fire and a resolve 147 seconds apart and an
                    operator got both before either meant anything. The gate fires this exactly once, after
-                   CpuClearSamples consecutive clears. Still gated on !suppressed, exactly as before. */
-                await NotifyResolutionAsync(new AlertResolution(
+                   CpuClearSamples consecutive clears. */
+                await ClearAsync(new AlertResolution(
                     key, serverName, CpuPersistenceMetric,
                     EscalationSeed.CpuResolvedTitle,                                                 /* :110 */
-                    $"{serverName}: {cpuMetricLabel} back to {eventValue:F0}%"), ct); /* :111 */
+                    $"{serverName}: {cpuMetricLabel} back to {eventValue:F0}%"), suppressed, now, ct); /* :111 */
             }
         }
     }
@@ -348,7 +346,7 @@ public sealed partial class AlertEngine
         AlertSeverityLevel? highest = null;
         foreach (var fire in standing.Fires)
         {
-            /* Only this incident's rows: an earlier incident that ended while alerts were suppressed wrote no clear row, so its fire
+            /* Only this incident's rows: an earlier incident's clear row can be missing (a failed history write), so its fire
                row would otherwise stand for this one. Without a stored opening instant (an incident that opened before this build)
                the read is unbounded, as it was. */
             if (!AlertHistoryEscalationSeed.IsOpen(fire.FireAtUtc, newestClear)
