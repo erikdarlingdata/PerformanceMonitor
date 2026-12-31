@@ -210,7 +210,8 @@ public sealed class EmailSendCore
                 var triageUrl = TriageLink.Build(
                     _settings.TriageBaseUrl, serverName, metricName, DateTime.UtcNow,
                     WebhookAlertService.DerivePagerDutyDedupKeyForSend(
-                        string.IsNullOrEmpty(serverId) ? serverName : serverId, metricName, render.Context, _settings));
+                        string.IsNullOrEmpty(serverId) ? serverName : serverId, metricName, render.Context, _settings),
+                    serverId);
 
                 var (htmlBody, plainTextBody) = EmailTemplateBuilder.BuildAlertEmail(
                     metricName, serverName, render.CurrentValue ?? currentValue /* #10433 */, thresholdValue, _settings.EmailCooldownMinutes, _branding,

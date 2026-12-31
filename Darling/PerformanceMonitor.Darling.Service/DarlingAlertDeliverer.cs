@@ -482,7 +482,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
             {
                 fire = new DeliveredFire(now)
                 {
-                    TriageUrl = TriageLink.Build(_settings.TriageBaseUrl, outcome.ServerName, outcome.MetricName, now, dedupKey),
+                    TriageUrl = TriageLink.Build(_settings.TriageBaseUrl, outcome.ServerName, outcome.MetricName, now, dedupKey, outcome.ServerKey),
                 };
                 _deliveredFires[key] = fire;
             }
@@ -960,7 +960,8 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
         /* The triage link the episode's first fire carried: its time and dedup key. */
         fire.TriageUrl = TriageLink.Build(
-            _settings.TriageBaseUrl, resolution.ServerName, resolution.MetricName, history.FirstFiredAtUtc, firstDedupKey);
+            _settings.TriageBaseUrl, resolution.ServerName, resolution.MetricName, history.FirstFiredAtUtc, firstDedupKey,
+            resolution.ServerKey);
         return fire;
     }
 

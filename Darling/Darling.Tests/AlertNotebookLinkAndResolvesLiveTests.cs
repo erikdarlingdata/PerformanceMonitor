@@ -137,6 +137,149 @@ VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, $
         return JsonDocument.Parse(await reader.ReadToEndAsync(ct));
     }
 
+    private static readonly string[] LinkRoutes = ["/api/alert-notebook", "/api/triage"];
+
+    /// <summary>The query of a link built by the product, as the page sends it to the service.</summary>
+    private static string SentQuery(string server, string metric, DateTime at, int? serverId)
+    {
+        var link = TriageLink.Build(
+            "http://box:5153", server, metric, at, dedupKey: null, serverId?.ToString(CultureInfo.InvariantCulture))!;
+        return link[link.IndexOf('?', StringComparison.Ordinal)..];
+    }
+
+    private static async Task<JsonDocument> OpenSentLinkAsync(Store store, string path, string query, CancellationToken ct)
+    {
+        var context = await store.Server.SendAsync(ctx =>
+        {
+            ctx.Request.Method = "GET";
+            ctx.Request.Path = path;
+            ctx.Request.QueryString = new QueryString(query);
+        }, ct);
+
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        using var reader = new StreamReader(context.Response.Body);
+        return JsonDocument.Parse(await reader.ReadToEndAsync(ct));
+    }
+
+    /// <summary>#14199: the name in the link belongs to both servers. The other server's alert is the nearer one.</summary>
+    [Theory]
+    [InlineData("Same Name")]
+    [InlineData("box-b")]
+    public async Task ASentLink_OpensTheAlertOfItsOwnServer_WhenAnotherServerHasTheName(string displayName)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        var own = anchor.AddMinutes(-5);
+        await RegisterAsync(store, Mine, "box-a", displayName, true, ct);
+        await RegisterAsync(store, Other, "box-b", "Same Name", true, ct);
+        await FireAsync(store, own, Mine, displayName, "High CPU", ct);
+        await FireAsync(store, anchor, Other, "Same Name", "High CPU", ct);
+
+        foreach (var route in LinkRoutes)
+        {
+            using var sent = await OpenSentLinkAsync(store, route, SentQuery(displayName, "High CPU", anchor, Mine), ct);
+            Assert.Equal(own, AlertTimeOf(sent.RootElement.GetProperty("alert")));
+
+            /* No alert of this metric: the page still belongs to the server of the id. */
+            using var quiet = await OpenSentLinkAsync(store, route, SentQuery(displayName, "Blocking Detected", anchor, Mine), ct);
+            Assert.Equal(JsonValueKind.Null, quiet.RootElement.GetProperty("alert").ValueKind);
+            if (route == "/api/triage")
+            {
+                Assert.Equal(Mine, quiet.RootElement.GetProperty("server_id").GetInt32());
+            }
+            else
+            {
+                Assert.Equal("box-a", quiet.RootElement.GetProperty("scope_server").GetString());
+            }
+
+            /* A link with no id, or with text that is no id, is read by its name. */
+            foreach (var suffix in new[] { "", "&sid=", "&sid=0", "&sid=box-a" })
+            {
+                using var byName = await OpenSentLinkAsync(
+                    store, route, SentQuery(displayName, "High CPU", anchor, null) + suffix, ct);
+                var alert = byName.RootElement.GetProperty("alert");
+                if (displayName == "box-b")
+                {
+                    Assert.Equal(anchor, AlertTimeOf(alert));
+                }
+                else
+                {
+                    Assert.Equal(JsonValueKind.Null, alert.ValueKind);
+                }
+            }
+        }
+    }
+
+    /// <summary>#14199: a disabled server is found by its id, not taken for the monitored server that has its name, or whose display
+    /// name is the text of that id. A server the store knows no more shows no alert.</summary>
+    [Theory]
+    [InlineData("Same Name", true)]
+    [InlineData("-1262701", true)]
+    [InlineData("-1262701", false)]
+    public async Task ASentLink_OfADisabledServer_OpensItsOwnAlert_WhenAMonitoredServerHasTheName(string otherName, bool stored)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        var own = anchor.AddMinutes(-5);
+        if (stored)
+        {
+            await RegisterAsync(store, Mine, "box-a", "Same Name", false, ct);
+            await FireAsync(store, own, Mine, "Same Name", "High CPU", ct);
+        }
+
+        await RegisterAsync(store, Other, "box-b", otherName, true, ct);
+        await FireAsync(store, anchor, Other, otherName, "High CPU", ct);
+
+        foreach (var route in LinkRoutes)
+        {
+            using var sent = await OpenSentLinkAsync(store, route, SentQuery("Same Name", "High CPU", anchor, Mine), ct);
+            var alert = sent.RootElement.GetProperty("alert");
+            DateTime? shown = alert.ValueKind == JsonValueKind.Null ? null : AlertTimeOf(alert);
+            Assert.Equal(stored ? own : (DateTime?)null, shown);
+            Assert.DoesNotContain("box-b", sent.RootElement.GetRawText(), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>#14199: a login held to some servers gets the same refusal for the id of another server as for its name, also when
+    /// the name beside the id is one it may read.</summary>
+    [Fact]
+    public async Task ASentLink_ToAServerOutsideTheLogin_IsRefused_LikeItsName()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        await RegisterAsync(store, Mine, "box-hidden", "Hidden Name", true, ct);
+        await RegisterAsync(store, Other, "box-allowed", "Allowed Name", true, ct);
+        await FireAsync(store, anchor, Mine, "Hidden Name", "High CPU", ct);
+        await DarlingMcpTestData.ExecAsync(store.Connection, ct,
+            "INSERT INTO config.server_tags (id, name) OVERRIDING SYSTEM VALUE VALUES (41, 'allowed')");
+        await DarlingMcpTestData.ExecAsync(store.Connection, ct,
+            "INSERT INTO config.server_tag_map (server_id, tag_id) VALUES ($1, 41)", Other);
+        using var server = await DarlingWebNamedTokenTests.BuildServer(
+            DarlingWebNamedTokenTests.SetFor(DarlingWebNamedTokenTests.ScopedEntry("held", DarlingWebNamedTokenTests.ReaderToken, 41)),
+            dataSource: store.Postgres);
+        var cookie = await DarlingWebNamedTokenTests.SignIn(server, DarlingWebNamedTokenTests.ReaderToken);
+        var (ping, _) = await DarlingWebNamedTokenTests.Send(server, "GET", "/api/ping", cookie);
+        Assert.Equal(StatusCodes.Status200OK, ping.Response.StatusCode);
+
+        foreach (var route in LinkRoutes)
+        {
+            var (byName, nameBody) = await DarlingWebNamedTokenTests.Send(
+                server, "GET", route + SentQuery("Hidden Name", "High CPU", anchor, null), cookie);
+            Assert.Equal(StatusCodes.Status403Forbidden, byName.Response.StatusCode);
+
+            foreach (var name in new[] { "Hidden Name", "Allowed Name" })
+            {
+                var (byId, idBody) = await DarlingWebNamedTokenTests.Send(
+                    server, "GET", route + SentQuery(name, "High CPU", anchor, Mine), cookie);
+                Assert.Equal(StatusCodes.Status403Forbidden, byId.Response.StatusCode);
+                Assert.Equal(nameBody, idBody);
+            }
+        }
+    }
+
     private static async Task<string> StatusOfAsync(Store store, string server, string metric, DateTime at, CancellationToken ct)
     {
         using var document = await OpenNotebookAsync(store, server, metric, at, ct);
