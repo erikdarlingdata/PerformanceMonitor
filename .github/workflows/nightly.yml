@@ -957,7 +957,7 @@ jobs:
   # #5616: the Lite.Tests suite, in six shards (run-lite-shard.ps1, the ONE copy build.yml's
   # lite-tests job calls too). It used to be one step of the build job, 32 to 44 minutes long, and publish waited for it. Every leg
   # fetches the Lite.Tests build from build-lite and runs a sixth of the classes, so publish waits for the slowest leg. No timing source
-  # is passed, so the cut is the class-name hash (the cut the script falls back to when the gate pins none); no
+  # is passed, so the cut is by the committed weights (lite-shard-weights.json, #14348); no
   # ci-select call is made, so every class runs, the Guard classes too (there is no Guard job here). The release
   # run in build.yml still runs the suite whole, in one log.
   # #6985: every PostgreSQL collector against a REAL PostgreSQL 10, 13, 14, 16, 17, 18 and 19 (pr.yml runs the same job when a
@@ -1093,8 +1093,8 @@ jobs:
     runs-on: windows-latest
     # From numbers (#5616): the unsharded step ran 32.4 to 44.2 minutes over the last 5 completed nightlies, so a
     # sixth is 5 to 8 minutes; build.yml's four legs ran this step for 5.6 to 19.9 minutes over the last 7
-    # successful dev pushes (the job 0.4 to 0.8 minutes longer), with the timing-packed cut. The hash cut is less even
-    # than the packed one, so allow twice the packed worst case: the step gets 40 minutes (the 19.9-minute worst case is
+    # successful dev pushes (the job 0.4 to 0.8 minutes longer), with the timing-packed cut. Allow twice that
+    # worst case: the step gets 40 minutes (the 19.9-minute worst case is
     # 50% of that, under the 70% bar) and the job 50, which leaves 10 for the setup, the build fetch and the uploads.
     timeout-minutes: 50
     strategy:
