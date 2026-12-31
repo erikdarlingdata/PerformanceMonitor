@@ -1143,7 +1143,8 @@ public sealed partial class AlertEngine
                     var pvsContext = AlertContextBuilders.BuildPvsPressureContext(fingerprintServer, ListFirst(breached, newOrWorse), pvsOccurrences.Decorate);
                     if (pvsContext is not null)
                     {
-                        pvsContext.StandingFor = open.ConvertAll(o => o.Row.DatabaseName);
+                        /* Read back after a restart as "these were told", so a database that no message named yet stays out. */
+                        pvsContext.StandingFor = open.Select(o => o.Row.DatabaseName).Where(toldLevels.ContainsKey).ToList();
                     }
 
                     pvsContext = AlertSampleAge.Stamp(pvsContext, "PVS", AlertSampleAge.Newest(breached.Select(v => v.NewestSampleUtc)), now);

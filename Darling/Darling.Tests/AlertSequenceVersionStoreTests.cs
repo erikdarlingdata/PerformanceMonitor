@@ -156,14 +156,14 @@ public sealed class AlertSequenceVersionStoreTests
                 _told[database] = level.Percent;
             }
 
-            _row = (w.Now, mode == AlertNotificationMode.PerEvent ? [] : low, _databases.Keys.ToList());
+            _row = (w.Now, mode == AlertNotificationMode.PerEvent ? [] : low, _databases.Keys.Where(_told.ContainsKey).ToList());
             return w.SendResult;
         }
 
         public void Restart() => (_restarted, _failures, _nextUtc) = (true, 0, default);
 
         /* Not documented: after a restart the newest alert row is all that is known. It names every
-           database of the alert, with whole percents for those that its card lists. The others (all of them in Per-event mode)
+           database that a message told, with whole percents for those that its card lists. The others (all of them in Per-event mode)
            count as told at the first level that is read. The cooldown goes on when it names every database that is over now. */
         private void Resume(Dictionary<int, Level> low)
         {
@@ -417,5 +417,7 @@ public sealed class AlertSequenceVersionStoreTests
     [InlineData("database:3 suppress healthy restart:2 database:3 suppress pass:6")]
     [InlineData("database:3 suppress healthy suppress restart:2 database:3 pass:6")]
     [InlineData("others:1 pass:1 restart:2 database:1 pass:6")]
+    /* The second database goes over inside the cooldown and is not read by the next run, so the next message does not name it. */
+    [InlineData("database:3 database:13 database:18 pass:6 database:5 restart:1 database:13 pass:6")]
     public async Task ADatabaseThatIsNotInTheAlert_IsTold(string steps) => Assert.Null(await RunInBothModesAsync(steps));
 }
