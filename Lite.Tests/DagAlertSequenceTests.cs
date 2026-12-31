@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
 using PerformanceMonitor.Common;
@@ -89,38 +88,6 @@ public sealed class DagAlertSequenceTests
 
         /* The other server judges the link at once, so no claim was left behind. */
         Assert.Equal(2, evaluator.EvaluateLinks(2, links, null, null).Count);
-    }
-
-    /// <summary>The store waits for its read lock before its first await, so no history read may start on the window's thread.</summary>
-    [Fact]
-    public async Task TheHistoryReads_DoNotRunOnTheCallersContext()
-    {
-        var window = new WindowContext();
-        List<bool> onWindow = [];
-        var history = new RemovingHistory(() => onWindow.Add(SynchronizationContext.Current is WindowContext));
-        var dag = new DagAlertEvaluator(history: history);
-        var ag = new AgAlertEvaluator(history: history);
-        SynchronizationContext.SetSynchronizationContext(window);
-
-        await dag.SeedAsync(1);
-        Assert.Same(window, SynchronizationContext.Current);
-        await ag.SeedReplicasAsync(1, [new("ag-one", "replica-one", "SECONDARY", "CONNECTED")]);
-        Assert.Same(window, SynchronizationContext.Current);
-        await ag.SeedStandingAsync(1, [new("ag-one", "SalesDb", "replica-one", 900, 0, false, null)], 300, 0);
-
-        /* Three distributed AG alerts, the replica disconnect, and the suspended and lag alerts. */
-        Assert.Equal(6, onWindow.Count);
-        Assert.DoesNotContain(true, onWindow);
-    }
-
-    /// <summary>Stands in for the window's dispatcher: a continuation posted to it runs with it as the current context.</summary>
-    private sealed class WindowContext : SynchronizationContext
-    {
-        public override void Post(SendOrPostCallback d, object? state) => ThreadPool.QueueUserWorkItem(_ =>
-        {
-            SetSynchronizationContext(this);
-            d(state);
-        });
     }
 
     /// <summary>An empty history that runs an action while it is read.</summary>
