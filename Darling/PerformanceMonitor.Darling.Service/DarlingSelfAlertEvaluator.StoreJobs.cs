@@ -1189,7 +1189,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     /// <summary>
     /// The policy-job self-heal machine (#1581, #3816). First detection re-arms once and fires, or escalates if the re-arm
-    /// fails. A re-hang escalates and stops re-arming. An escalated job repeats on the cooldown. Held jobs are never
+    /// fails. A re-hang escalates and stops re-arming. An escalated job repeats only per <c>connection_refire_minutes</c>. Held jobs are never
     /// re-armed. A cleared job writes one recovery row.
     /// <para>The reading is taken as fact (#3575): the guard against a false <c>-infinity</c> is upstream in
     /// <c>TimescaleSupport.ReadStuckPolicyJobsAsync</c>.</para>
@@ -1215,6 +1215,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                differently — a pass that read twelve jobs and deliberately judged none of them must not read
                like a pass that judged twelve and found nothing wrong. */
             LogPolicyJobSummary(census, rearmed: 0, fired: 0, alertsEnabled: false);
+            await ApplyPolicyJobFailuresAsync(reading.Jobs, _utcNow(), cancellationToken);
             return;
         }
 
@@ -2153,7 +2154,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             if (ranked)
             {
-                _stateSeverityRank[StateRetryKey(metric, grainKey)] =
+                var rankKey = StateRetryKey(metric, grainKey);
+                _stateSeverityRank[rankKey] = _stateDeliveredRank[rankKey] =
                     AlertContextSerializer.TryReadSeverity(standing.ContextJson) == AlertSeverityLevel.Critical ? 2 : 1;
             }
 

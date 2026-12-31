@@ -42,7 +42,7 @@ public sealed partial class AlertEngine
     /// <summary>#7068: the same read as <see cref="ReadStandingFireAsync"/> with every fire and clear row, for the alerts that judge
     /// each file or plan by its own row (<see cref="AlertHistoryStanding.OpenFor"/>). Null on no reader or a failed read.</summary>
     private async Task<AlertHistoryStanding?> ReadStandingAsync(
-        string key, string metric, string resolutionTitle, CancellationToken ct, bool countMuted = true)
+        string key, string metric, string resolutionTitle, CancellationToken ct, bool countMuted = true, bool onlyReached = false)
     {
         if (_openFireReader is null)
         {
@@ -52,7 +52,7 @@ public sealed partial class AlertEngine
         var readClock = Stopwatch.StartNew();
         try
         {
-            return await _openFireReader(new OpenFireQuery(key, metric, new[] { resolutionTitle }, _engineStartUtc, countMuted), ct);
+            return await _openFireReader(new OpenFireQuery(key, metric, new[] { resolutionTitle }, _engineStartUtc, countMuted, onlyReached), ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

@@ -194,6 +194,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
            through untouched, so nothing is judged twice. Never throws. */
         outcome = AlertStatementFilter.Apply(outcome);
 
+        var trayShown = false;
         try
         {
             var serverId = int.Parse(outcome.ServerKey, CultureInfo.InvariantCulture);
@@ -217,7 +218,6 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                gate to the others. A tray that throws (no taskbar in a session no one is signed in to) used to land in the catch
                below, so the email and webhook sends and the history row never happened and the engine retried the whole alert
                on its failed-send backoff. The gate contains the throw, and the send is told whether a balloon really appeared. */
-            var trayShown = false;
             if (!outcome.Muted)
             {
                 trayShown = _trayGate.Run(() => _showToast(
@@ -248,16 +248,16 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                neither. Every other delivery is one send with the outcome's numerics. */
             if (PerEventNotification.Splits(deliveryMode, outcome.Context))
             {
-                return await SendPerEventAsync(
+                return WithToast(await SendPerEventAsync(
                     outcome.MetricName, outcome.ServerName, outcome.ThresholdValue,
                     serverId, outcome.Context, outcome.NumericCurrentValue, outcome.NumericThresholdValue, outcome.Muted,
-                    deliveryMode, trayShown, cancellationToken);
+                    deliveryMode, trayShown, cancellationToken), trayShown);
             }
 
-            return await _sendAlert(
+            return WithToast(await _sendAlert(
                 outcome.MetricName, outcome.ServerName, outcome.CurrentValue, outcome.ThresholdValue,
                 serverId, outcome.Context, outcome.NumericCurrentValue, outcome.NumericThresholdValue,
-                outcome.Muted, detailText, deliveryMode, trayShown, cancellationToken);
+                outcome.Muted, detailText, deliveryMode, trayShown, cancellationToken), trayShown);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -269,9 +269,12 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         catch (Exception ex)
         {
             AppLogger.Error("Alerts", $"Alert delivery failed for {outcome.MetricName} on {outcome.ServerName}: {ex.Message}", ex);
-            return AlertDelivery.DelivererFailed(ex.Message);
+            return WithToast(AlertDelivery.DelivererFailed(ex.Message), trayShown);
         }
     }
+
+    private static AlertDelivery? WithToast(AlertDelivery? delivery, bool trayShown) =>
+        trayShown && delivery is { ReachedSomebody: false } ? delivery with { ReachedSomebody = true } : delivery;
 
     /// <summary>
     /// The toast icon: Error when the alert fired Critical, Warning when it fired Warning. An alert with no graded tier
@@ -310,6 +313,11 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         }
 
         /* N sends, N rows: the split reports the one delivery the engine acts on (#4822). */
-        return FailedSendBackoff.ReportForSplit(deliveries);
+        var report = FailedSendBackoff.ReportForSplit(deliveries);
+
+        /* The split reports null when nothing was attempted, and the engine reads null as delivered. */
+        return report is null && !isMuted && !trayShown && deliveries.TrueForAll(d => d is not null)
+            ? AlertDelivery.NoChannelApplies()
+            : report;
     }
 }

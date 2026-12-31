@@ -267,7 +267,13 @@ public sealed partial class AlertEngine
             _logger?.LogWarning("{Line}", entry.Line);
         }
 
-        return await _deliverer.DeliverAndReportAsync(outcome, ct);
+        var delivery = await _deliverer.DeliverAndReportAsync(outcome, ct);
+        if (!outcome.Muted && outcome.Hold is null && (delivery is null || delivery.ReachedSomebody))
+        {
+            _reachedSomebody[(outcome.ServerKey, outcome.MetricName, outcome.Subject)] = true;
+        }
+
+        return delivery;
     }
 
     /// <summary>
@@ -337,7 +343,8 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// Reports a condition-recovered transition to the optional host callback. Callback failures
+    /// Reports a condition-recovered transition to the optional host callback. Checks call
+    /// <see cref="ClearAsync"/>, which decides whether and when. Callback failures
     /// are logged and swallowed — a broken toast/log hook must not abort the sweep.
     /// </summary>
     private async Task NotifyResolutionAsync(AlertResolution resolution, CancellationToken ct)

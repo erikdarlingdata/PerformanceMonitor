@@ -91,8 +91,8 @@ VALUES ($1, $2, 'Srv', $3, 0, 0, true, 'email', NULL, false, $4, $5)", connectio
         var standing = await store.GetStandingAsync(key, "AG Sync Fell Behind", titles, null, Now);
         Assert.Equal(2, standing.Fires.Count);
         Assert.Equal("b", standing.Fires[0].DetailText); /* #12592 matches an AG replica fire on its message */
-        bool OwnsA(AlertHistoryFire f) => AgAlertContexts.OwnsSyncFire(f.ContextJson, Ag, "SalesA", Replica);
-        bool OwnsB(AlertHistoryFire f) => AgAlertContexts.OwnsSyncFire(f.ContextJson, Ag, "SalesB", Replica);
+        bool OwnsA(AlertHistoryFire f) => AgAlertContexts.OwnsDatabaseFire(f.ContextJson, Ag, "SalesA", Replica);
+        bool OwnsB(AlertHistoryFire f) => AgAlertContexts.OwnsDatabaseFire(f.ContextJson, Ag, "SalesB", Replica);
         Assert.NotNull(standing.OpenFor(OwnsA));
         Assert.NotNull(standing.OpenFor(OwnsB));
         Assert.Equal(Now.AddHours(-5), (await store.GetOpenFireAsync(key, "AG Sync Fell Behind", titles, null, Now))!.FireAtUtc);
@@ -133,7 +133,7 @@ VALUES ($1, $2, 'Srv', $3, 0, 0, true, 'email', NULL, false, $4, $5)", connectio
 
         var titles = new[] { "AG Sync Recovered" };
         var key = Server.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        bool OwnsA(AlertHistoryFire f) => AgAlertContexts.OwnsSyncFire(f.ContextJson, Ag, "SalesA", Replica);
+        bool OwnsA(AlertHistoryFire f) => AgAlertContexts.OwnsDatabaseFire(f.ContextJson, Ag, "SalesA", Replica);
         bool ClearsA(AlertHistoryClear x) => AgAlertContexts.OwnsSyncClear(x.DetailText, Ag, "SalesA", Replica);
 
         var standing = await store.GetStandingAsync(key, "AG Sync Fell Behind", titles, null, Now);

@@ -68,6 +68,7 @@ darling_reads_shard:
 # whole suite. Not part of the build job's `lite` set (those entries are covered there by the
 # Darling.Tests tree); DarlingReadsTraitGuardTests pins this list to the project's linked compiles.
 lite_linked_shard:
+  - 'Darling/Darling.Tests/AgAlertSequenceModel.cs'
   - 'Darling/Darling.Tests/ApplicationThemeGuard.cs'
   - 'Darling/Darling.Tests/CappedCostPlans.cs'
   - 'Darling/Darling.Tests/CSharpSourceWalker.cs'

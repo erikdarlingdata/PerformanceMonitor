@@ -259,22 +259,21 @@ public partial class MainWindow : Window
     /// addition to the tray balloon.
     /// <para>Metric names "Server Unreachable" / "Server Restored" are the ones the shared severity map and
     /// <see cref="PerformanceMonitor.Common.AlertMetricClassifier"/> understand.</para>
-    /// <para>Fires once per edge (<c>_previousConnectionStates</c>), with no cooldown re-fire. A standing outage comes back
-    /// only through the opt-in re-fire (#1659) or the retry of an undelivered "Server Unreachable" (#4795). Returns the
-    /// send's task so the caller can record the outcome without waiting.</para>
+    /// <para><see cref="ConnectionAlertEvaluator"/> decides when. Returns the send's task so the caller can record the outcome
+    /// without waiting.</para>
     /// <para>A mute rule flags the row muted and skips the channels, and a silenced server sends none. Never throws.</para>
     /// </summary>
     private Task<PerformanceMonitor.Notifications.AlertDelivery?> SendConnectionAlert(
-        ServerConnection server, string metricName, string currentValue, string detailText)
+        ServerConnection server, ConnectionNotice notice)
     {
+        var (metricName, currentValue, detailText) = notice;
         try
         {
             /* The name every other Lite alert keys on: the sweep's serverName is summary.DisplayName, which
                MainWindow builds from DisplayNameWithIntent — so mute rules and history rows written here
                match the ones the engine writes for the same server. */
             var serverName = server.DisplayNameWithIntent;
-            var serverId = RemoteCollectorService.GetDeterministicHashCode(
-                RemoteCollectorService.GetServerNameForStorage(server));
+            var serverId = ConnectionAlertServerId(server);
 
             /* A silenced server suppresses the channels, as it suppresses the sweep's. The tray balloon in the caller is
                left alone: it never consults the silence. */
@@ -338,38 +337,29 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>
-    /// Records what a "Server Unreachable" send reported (#4795), off the connection loop, which never waits on SMTP or a
-    /// webhook. If every channel failed, the alert is due again after the failed-send delay while the server stays down.
-    /// Runs on the UI thread after the loop stored this poll's state, and does nothing if the server came back. The loop's
-    /// <c>_connectionAlertSends</c> mark is lifted in a <c>finally</c>, so no exit leaves the server held back.
-    /// </summary>
-    private async Task NoteConnectionAlertSentAsync(string serverId, Task<PerformanceMonitor.Notifications.AlertDelivery?> send)
-    {
-        try
-        {
-            await Task.Yield();
-            var delivery = await send;
-            if (!_previousConnectionStates.TryGetValue(serverId, out var onlineNow) || onlineNow)
-            {
-                return;
-            }
+    /// <summary>The server id connection alerts are written to, and read from, the alert history under.</summary>
+    private static int ConnectionAlertServerId(ServerConnection server) =>
+        RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
 
-            if (_connectionAlertRetries.Record(
-                    serverId, delivery, DateTime.UtcNow, TimeSpan.FromMinutes(App.AlertCooldownMinutes),
-                    out var delay, out var failures))
-            {
-                AppLogger.Info("ConnectionAlerts",
-                    $"Every channel failed for the Server Unreachable alert (failure {failures}); trying again in {delay}");
-            }
-        }
-        catch (Exception ex)
+    /// <summary>
+    /// Sends the "Server Restored" of a server that came back while Lite was closed, without a tray balloon. The check does
+    /// not wait for the history read, so the server is looked up again when the read answers. Never throws.
+    /// </summary>
+    private async Task SendRestoredOfEarlierRunAsync(string connectionId, int historyServerId)
+    {
+        ServerConnection? OnlineServer() =>
+            App.AlertsEnabled && App.NotifyConnectionChanges
+            && _serverManager.GetServerById(connectionId) is { IsEnabled: true } server
+            /* An edit keeps the connection id and can point it at another server, whose outage this is not. */
+            && ConnectionAlertServerId(server) == historyServerId
+            && _serverManager.GetConnectionStatus(connectionId)?.IsOnline == true
+                ? server
+                : null;
+
+        var notice = await _connectionAlerts.EndedWhileClosedAsync(connectionId, historyServerId, () => OnlineServer() is not null);
+        if (notice is not null && OnlineServer() is { } online)
         {
-            AppLogger.Error("ConnectionAlerts", $"Recording the Server Unreachable delivery failed: {ex.Message}", ex);
-        }
-        finally
-        {
-            _connectionAlertSends.End(serverId);
+            await SendConnectionAlert(online, notice);
         }
     }
 
@@ -430,18 +420,12 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// The tray half of the engine's resolution callback (wired through <see cref="LiteAlertResolutionRecorder.Callback"/>,
-    /// which writes the resolution history row first, #6010 part 2). The engine supplies the pre-forwarding loop's exact title/message strings and already applied the
-    /// old gates (only on an active→inactive transition, never suppressed/disabled). An alert that
+    /// which writes the resolution history row first, #6010 part 2). The engine supplies the title and message, once per incident
+    /// and never while the server is silenced. An alert that
     /// ended without a re-check is an Info toast, every other resolution a Success toast (#13826).
     /// </summary>
     private Task ShowAlertResolutionToastAsync(AlertResolution resolution, CancellationToken cancellationToken)
     {
-        /* #1681: Lite logged NEITHER half — the toast is transient and nothing reached the log file, so an
-           operator reading logs after the fact saw no alert history at all. Now the engine's funnel logs the
-           firing and this logs the clear, in the shared shape, so the pair greps together. */
-        AppLogger.Info("Alerts", AlertFiringLog.Resolved(
-            resolution.ServerName, resolution.MetricName, resolution.Message));
-
         var tray = _trayService;
         if (tray != null)
         {

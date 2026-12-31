@@ -65,16 +65,13 @@ public sealed partial class AlertEngine
                     _activeRunnableQueueAlert[key] = false;
                     _runnableQueueEscalation.Close(key);
                     _lastRunnableQueueEvaluation.TryRemove(key, out _);
-                    if (!suppressed)
-                    {
-                        await NotifyResolutionAsync(new AlertResolution(
-                            key, serverName, RunnableQueueEvaluator.MetricName,
-                            EscalationSeed.RunnableQueueClearedTitle,
-                            string.Create(CultureInfo.InvariantCulture,
-                                $"{serverName}: Runnable Queue alert resolved - no fresh scheduler data for {RunnableQueueEvaluator.StaleIncidentMinutes} minutes, so the queue could not be re-checked (the cpu_scheduler_stats collector may be disabled, slow or failing)"),
-                            NotRechecked: true), ct);
-                        readClock.Restart();
-                    }
+                    await ClearAsync(new AlertResolution(
+                        key, serverName, RunnableQueueEvaluator.MetricName,
+                        EscalationSeed.RunnableQueueClearedTitle,
+                        string.Create(CultureInfo.InvariantCulture,
+                            $"{serverName}: Runnable Queue alert resolved - no fresh scheduler data for {RunnableQueueEvaluator.StaleIncidentMinutes} minutes, so the queue could not be re-checked (the cpu_scheduler_stats collector may be disabled, slow or failing)"),
+                        NotRechecked: true), suppressed, now, ct);
+                    readClock.Restart();
                 }
                 return;
             }
@@ -219,15 +216,12 @@ public sealed partial class AlertEngine
             {
                 _activeRunnableQueueAlert[key] = false;
                 _runnableQueueEscalation.Close(key);
-                if (!suppressed)
-                {
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, RunnableQueueEvaluator.MetricName,
-                        EscalationSeed.RunnableQueueClearedTitle,
-                        string.Create(CultureInfo.InvariantCulture,
-                            $"{serverName}: Runnable tasks per scheduler averaged over the last {reading.SampleCount} collections are back below threshold")), ct);
-                    readClock.Restart();
-                }
+                await ClearAsync(new AlertResolution(
+                    key, serverName, RunnableQueueEvaluator.MetricName,
+                    EscalationSeed.RunnableQueueClearedTitle,
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"{serverName}: Runnable tasks per scheduler averaged over the last {reading.SampleCount} collections are back below threshold")), suppressed, now, ct);
+                readClock.Restart();
             }
             _checkFailures.Succeeded((key, "runnable queue"));
         }
@@ -287,18 +281,15 @@ public sealed partial class AlertEngine
                 {
                     _openWaitPileup.TryRemove(key, out _);
                     _lastWaitPileupEvaluation.TryRemove(key, out _);
-                    if (!suppressed)
-                    {
-                        /* Runs evaluated inside the limit did not read the database, so the missing snapshots are not the whole reason. */
-                        var noSnapshots = now - lastEvaluated >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes);
-                        await NotifyResolutionAsync(new AlertResolution(
-                            key, serverName, WaitPileupEvaluator.MetricName,
-                            WaitPileupEvaluator.ClearedTitle,
-                            !noSnapshots ? UnreadWaitPileupMessage(serverName, standing, now) : string.Create(CultureInfo.InvariantCulture,
-                                $"{serverName}: Wait Pile-up alert resolved - no fresh active query snapshots for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked (the query_snapshots collector may be disabled, slow or failing)"),
-                            NotRechecked: true), ct);
-                        readClock.Restart();
-                    }
+                    /* Runs evaluated inside the limit did not read the database, so the missing snapshots are not the whole reason. */
+                    var noSnapshots = now - lastEvaluated >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes);
+                    await ClearAsync(new AlertResolution(
+                        key, serverName, WaitPileupEvaluator.MetricName,
+                        WaitPileupEvaluator.ClearedTitle,
+                        !noSnapshots ? UnreadWaitPileupMessage(serverName, standing, now) : string.Create(CultureInfo.InvariantCulture,
+                            $"{serverName}: Wait Pile-up alert resolved - no fresh active query snapshots for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked (the query_snapshots collector may be disabled, slow or failing)"),
+                        NotRechecked: true), suppressed, now, ct);
+                    readClock.Restart();
                 }
 
                 _checkFailures.Succeeded((key, "wait pile-up"));
@@ -372,16 +363,13 @@ public sealed partial class AlertEngine
             else if (wasOpen)
             {
                 _openWaitPileup.TryRemove(key, out _);
-                if (!suppressed)
-                {
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, WaitPileupEvaluator.MetricName,
-                        WaitPileupEvaluator.ClearedTitle,
-                        open.Count > 0 ? UnreadWaitPileupMessage(serverName, open, now) : string.Create(CultureInfo.InvariantCulture,
-                            $"{serverName}: No wait type held the Wait Pile-up bar in every one of the last {reading.RunCount} collections"),
-                        NotRechecked: open.Count > 0), ct);
-                    readClock.Restart();
-                }
+                await ClearAsync(new AlertResolution(
+                    key, serverName, WaitPileupEvaluator.MetricName,
+                    WaitPileupEvaluator.ClearedTitle,
+                    open.Count > 0 ? UnreadWaitPileupMessage(serverName, open, now) : string.Create(CultureInfo.InvariantCulture,
+                        $"{serverName}: No wait type held the Wait Pile-up bar in every one of the last {reading.RunCount} collections"),
+                    NotRechecked: open.Count > 0), suppressed, now, ct);
+                readClock.Restart();
             }
 
             _checkFailures.Succeeded((key, "wait pile-up"));
@@ -520,16 +508,13 @@ public sealed partial class AlertEngine
                     _activeAttentionAlert[key] = false;
                     _attentionEscalation.Close(key);
                     _lastAttentionEvaluation.TryRemove(key, out _);
-                    if (!suppressed)
-                    {
-                        await NotifyResolutionAsync(new AlertResolution(
-                            key, serverName, AttentionEvaluator.MetricName,
-                            EscalationSeed.ClientTimeoutsClearedTitle,
-                            overdue is not null ? $"{serverName}: Client Timeouts alert resolved - {overdue}" : string.Create(CultureInfo.InvariantCulture,
-                                $"{serverName}: Client Timeouts alert resolved - no fresh attention collector runs for {AttentionEvaluator.StaleIncidentMinutes} minutes, so the rate could not be re-checked (the attention collector may be disabled, slow or failing)"),
-                            NotRechecked: true), ct);
-                        readClock.Restart();
-                    }
+                    await ClearAsync(new AlertResolution(
+                        key, serverName, AttentionEvaluator.MetricName,
+                        EscalationSeed.ClientTimeoutsClearedTitle,
+                        overdue is not null ? $"{serverName}: Client Timeouts alert resolved - {overdue}" : string.Create(CultureInfo.InvariantCulture,
+                            $"{serverName}: Client Timeouts alert resolved - no fresh attention collector runs for {AttentionEvaluator.StaleIncidentMinutes} minutes, so the rate could not be re-checked (the attention collector may be disabled, slow or failing)"),
+                        NotRechecked: true), suppressed, now, ct);
+                    readClock.Restart();
                 }
 
                 return;
@@ -687,18 +672,15 @@ public sealed partial class AlertEngine
                 ForgetEventAlert(key, AttentionEvaluator.MetricName);
                 _activeAttentionAlert[key] = false;
                 _attentionEscalation.Close(key);
-                if (!suppressed)
-                {
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, AttentionEvaluator.MetricName,
-                        EscalationSeed.ClientTimeoutsClearedTitle,
-                        clear.Reason is { } unread
-                            ? $"{serverName}: Client Timeouts alert resolved - {unread}"
-                            : string.Create(CultureInfo.InvariantCulture,
-                                $"{serverName}: Client timeouts over the last {reading.CoveredMinutes:N0} minutes are back below threshold"),
-                        NotRechecked: clear.Reason is not null), ct);
-                    readClock.Restart();
-                }
+                await ClearAsync(new AlertResolution(
+                    key, serverName, AttentionEvaluator.MetricName,
+                    EscalationSeed.ClientTimeoutsClearedTitle,
+                    clear.Reason is { } unread
+                        ? $"{serverName}: Client Timeouts alert resolved - {unread}"
+                        : string.Create(CultureInfo.InvariantCulture,
+                            $"{serverName}: Client timeouts over the last {reading.CoveredMinutes:N0} minutes are back below threshold"),
+                    NotRechecked: clear.Reason is not null), suppressed, now, ct);
+                readClock.Restart();
             }
             _checkFailures.Succeeded((key, "client timeouts"));
         }

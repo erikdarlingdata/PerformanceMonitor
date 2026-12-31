@@ -29,7 +29,15 @@ public static class AlertResolutionRecords
     public const string FiredSubjectMember = "FiredSubject";
 
     /// <summary>The metric a stored row's <c>context_json</c> says it resolves; null when it names none.</summary>
-    public static string? ReadResolves(string? contextJson)
+    public static string? ReadResolves(string? contextJson) => ReadMember(contextJson, ResolvesMember);
+
+    /// <summary>The one subject a stored resolution row closes; null when it closes the whole metric.</summary>
+    public static string? ReadResolvesSubject(string? contextJson) => ReadMember(contextJson, ResolvesSubjectMember);
+
+    /// <summary>The one subject a stored fire row is about; null when the row names none.</summary>
+    public static string? ReadFiredSubject(string? contextJson) => ReadMember(contextJson, FiredSubjectMember);
+
+    private static string? ReadMember(string? contextJson, string name)
     {
         if (string.IsNullOrWhiteSpace(contextJson))
         {
@@ -40,7 +48,7 @@ public static class AlertResolutionRecords
         {
             using var document = JsonDocument.Parse(contextJson);
             return document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty(ResolvesMember, out var member)
+                && document.RootElement.TryGetProperty(name, out var member)
                 && member.ValueKind == JsonValueKind.String
                     ? member.GetString()
                     : null;

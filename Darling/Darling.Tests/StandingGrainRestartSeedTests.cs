@@ -393,7 +393,7 @@ public sealed class StandingGrainRestartSeedTests
         await SweepAgAsync(rig, Behind("SalesA"), Behind("SalesB"));
 
         Assert.Equal(0, rig.Fires);
-        Assert.Single(rig.History.OpenFireQuestions);
+        Assert.Single(rig.History.OpenFireQuestions, q => q.Metric == AgAlertPolicy.SyncFellBehindMetric);
     }
 
     [Fact]
@@ -474,6 +474,6 @@ public sealed class StandingGrainRestartSeedTests
         await SweepAgAsync(failing, Behind("SalesA"));
         await SweepAgAsync(failing, Behind("SalesA"));
         Assert.Equal(1, failing.Fires);
-        Assert.Single(failing.History.OpenFireQuestions);
+        Assert.Single(failing.History.OpenFireQuestions, q => q.Metric == AgAlertPolicy.SyncFellBehindMetric);
     }
 }

@@ -7,8 +7,10 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -76,6 +78,122 @@ public partial class LiteAlertForwardingTests
             Assert.Equal("High CPU", (string)context[AlertResolutionRecords.ResolvesMember]!);
         }
         finally { TearDown(db, dir); }
+    }
+
+    [Fact]
+    public async Task AClearWhoseAlertReachedNobody_WritesItsRow_AndShowsNoToast()
+    {
+        var dir = TempDb(out var db);
+        try
+        {
+            var toasts = 0;
+            var callback = LiteAlertResolutionRecorder.Callback(
+                new DuckDbAlertHistoryStore(db), (_, _) => { toasts++; return Task.CompletedTask; });
+
+            await callback(
+                new AlertResolution(Key, Name, "High CPU", "CPU Resolved", "back to 12%") { ReachedNobody = true }, CancellationToken.None);
+
+            Assert.Equal(0, toasts);
+            Assert.Equal("1", Scalar(db, "SELECT count(*) FROM config_alert_log"));
+        }
+        finally { TearDown(db, dir); }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task AClearAfterASilence_FollowsWhatTheUserSaw_NotTheRetryRule(bool toastShownAndWebhookFails, bool restarted)
+    {
+        DisableAllChecks();
+        App.AlertCpuEnabled = true;
+        var dir = TempDb(out var db);
+        try
+        {
+            var store = new DuckDbAlertHistoryStore(db);
+            var settings = new AlertWebhookCancelTests.GenericWebhookSettings(toastShownAndWebhookFails ? "http://127.0.0.1:1/hook" : "");
+            var email = new EmailAlertService(
+                settings, store, new WebhookAlertService(settings, EmailAlertService.Branding, new AppLoggerAdapter<WebhookAlertService>()),
+                new AppLoggerAdapter<EmailAlertService>());
+            var deliverer = new LiteAlertDeliverer(
+                (_, _, _, _, _) => toastShownAndWebhookFails,
+                (metric, server, value, threshold, serverId, context, numCur, numThr, muted, detail, mode, trayShown, ct) =>
+                    email.TrySendAlertEmailAsync(
+                        metric, server, value, threshold, serverId, context, numCur, numThr, muted, detail,
+                        deliveryMode: mode, trayShown: trayShown, cancellationToken: ct),
+                _ => null, recordHeld: null, trayGate: null);
+            var toasts = new List<string>();
+            var h = new Harness
+            {
+                Now = DateTime.UtcNow,
+                OpenFireReader = EscalationSeed.OpenFireReaderFor(store),
+                ResolutionHook = LiteAlertResolutionRecorder.Callback(store, (r, _) => { toasts.Add(r.Title); return Task.CompletedTask; }),
+            };
+            var engine = h.Build(deliverer);
+
+            var at = await DriveCpuAsync(engine, sqlCpu: 70, totalCpu: 92, samples: AlertEngine.SqlCpuBreachSamples, from: h.Now.AddHours(-1));
+            Assert.Equal("1", Scalar(db, "SELECT count(*) FROM config_alert_log WHERE metric_name = 'High CPU'"));
+            if (restarted)
+            {
+                h.Now = DateTime.UtcNow.AddSeconds(1);
+                engine = h.Build(deliverer);
+            }
+
+            at = await DriveCpuSuppressedAsync(engine, sqlCpu: 10, totalCpu: 12, samples: (int)AlertEngine.SqlCpuClearHold.TotalMinutes + 1, from: at);
+            Assert.Empty(toasts);
+            await DriveCpuAsync(engine, sqlCpu: 10, totalCpu: 12, samples: 1, from: at);
+
+            Assert.Equal(toastShownAndWebhookFails ? ["CPU Resolved"] : [], toasts);
+        }
+        finally { TearDown(db, dir); }
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(7)]
+    public async Task DatabasesThatRecoverInASilence_WriteOneRowEach_AndShareOneToast(int databases)
+    {
+        DisableAllChecks();
+        var enabled = App.AlertDatabaseStateEnabled;
+        App.AlertDatabaseStateEnabled = true;
+        var dir = TempDb(out var db);
+        try
+        {
+            var toasts = new List<AlertResolution>();
+            var h = new Harness
+            {
+                ResolutionHook = LiteAlertResolutionRecorder.Callback(
+                    new DuckDbAlertHistoryStore(db), (r, _) => { toasts.Add(r); return Task.CompletedTask; }),
+            };
+            var engine = h.Build();
+            h.Adapter.DatabaseStates.AddRange(Enumerable.Range(1, databases).Select(i => new DatabaseStateInfo
+                { DatabaseName = $"Db{i}", StateDesc = "OFFLINE", ExpectedState = "ONLINE", LastAlertedState = "" }));
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            Assert.Equal(databases, h.Deliverer.Outcomes.Count);
+
+            h.Adapter.DatabaseStates.Clear();
+            await engine.EvaluateServerAsync(Harness.Snapshot(suppressed: true));
+            Assert.Empty(h.Resolutions);
+            h.Now = h.Now.AddMinutes(30);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+
+            Assert.Equal(databases.ToString(CultureInfo.InvariantCulture), Scalar(db, "SELECT count(DISTINCT detail_text) FROM config_alert_log"));
+            var toast = Assert.Single(toasts);
+            Assert.Equal($"{databases} alerts cleared on {Name}", toast.Headline);
+            var lines = Enumerable.Range(1, Math.Min(databases, 5)).Select(i => $"Db{i} back to expected state (ended 2026-07-01 12:00 UTC)").ToList();
+            if (databases > 5)
+            {
+                lines.Add("and 2 more");
+            }
+
+            Assert.Equal(string.Join("\n", lines), toast.Message);
+        }
+        finally
+        {
+            App.AlertDatabaseStateEnabled = enabled;
+            TearDown(db, dir);
+        }
     }
 
     [Fact]
