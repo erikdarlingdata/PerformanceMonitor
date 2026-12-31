@@ -554,19 +554,23 @@ public static class AlertContextSerializer
     }
 
     /// <summary>The detail headings of a persisted context, empty on null, blank or unparseable JSON.</summary>
-    public static IReadOnlyList<string> ReadDetailHeadings(string? contextJson)
+    public static IReadOnlyList<string> ReadDetailHeadings(string? contextJson) =>
+        ReadDetails(contextJson).Select(d => d.Heading).ToList();
+
+    /// <summary>The heading and fields of each detail item of a persisted context, empty on null, blank or unparseable JSON.</summary>
+    public static IReadOnlyList<(string Heading, IReadOnlyList<FieldDto> Fields)> ReadDetails(string? contextJson)
     {
         if (string.IsNullOrWhiteSpace(contextJson))
-            return Array.Empty<string>();
+            return [];
 
         try
         {
-            return JsonSerializer.Deserialize<AlertContextDto>(contextJson)?.Details?.Select(d => d.Heading ?? "").ToList()
-                ?? (IReadOnlyList<string>)Array.Empty<string>();
+            return JsonSerializer.Deserialize<AlertContextDto>(contextJson)?.Details?
+                .Select(d => (d.Heading ?? "", (IReadOnlyList<FieldDto>)(d.Fields ?? []))).ToList() ?? [];
         }
         catch (JsonException)
         {
-            return Array.Empty<string>();
+            return [];
         }
     }
 
